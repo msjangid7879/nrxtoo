@@ -128,36 +128,42 @@ async function runInit() {
       ]
     );
 
-    // Seed Modules for Shop 1 (All 4 enabled)
+    // Seed Modules for Shop 1 (All 7 enabled)
     const modulesShop1 = [
-      ['mod-royal-inv-01', 'shop-nrxtoo-royal-01', 'inventory', 'Shop & Inventory', 'Jewellery, Gems, Hallmark HUID, Purchases & Sales Billing', 'Gem', true],
-      ['mod-royal-hr-02', 'shop-nrxtoo-royal-01', 'hr', 'Admin, HR & Clients', 'Staff Roster, Hierarchical Roles & Client CRM', 'Users', true],
-      ['mod-royal-acc-03', 'shop-nrxtoo-royal-01', 'accounting', 'Accounting & Billing', 'General Ledger, GST Tax Invoices & Cashbooks', 'Receipt', true],
-      ['mod-royal-eco-04', 'shop-nrxtoo-royal-01', 'ecommerce', 'Online Shop & E-Commerce', 'Online Storefront, Catalog Sync & Web Orders', 'ShoppingBag', true],
+      ['mod-royal-inv-01', 'shop-nrxtoo-royal-01', 'inventory', 'Shop & Inventory', 'Jewellery & Stones vault, Hallmark HUID, Purchases & Sales', 'Gem', true],
+      ['mod-royal-adm-05', 'shop-nrxtoo-royal-01', 'admin', 'Admin Panel', 'Users, roles, granular permissions & module visibility settings', 'ShieldCheck', true],
+      ['mod-royal-hr-02', 'shop-nrxtoo-royal-01', 'hr', 'HR Management', 'Senior/Junior HR levels, attendance, salary, leave & gatepass', 'Users', true],
+      ['mod-royal-cli-06', 'shop-nrxtoo-royal-01', 'clients', 'Client & Catalogue Portal', 'VIP client directory, private catalogue links & inquiries', 'BookOpen', true],
+      ['mod-royal-acc-03', 'shop-nrxtoo-royal-01', 'accounting', 'Accounting & Billing', 'GST invoices, delivery challans, e-way bills & general ledger', 'Receipt', true],
+      ['mod-royal-eco-04', 'shop-nrxtoo-royal-01', 'ecommerce', 'Online Shop & E-Commerce', 'Public boutique storefront, custom orders & parcel tracking', 'ShoppingBag', true],
+      ['mod-royal-fms-07', 'shop-nrxtoo-royal-01', 'fms', 'Flow Chart Management', 'Custom process flows, QC inspection stages & branching runs', 'GitBranch', true],
     ];
 
     for (const m of modulesShop1) {
       await client.query(
         `INSERT INTO shop_modules (id, shop_id, module_key, module_name, description, icon_name, is_enabled)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (shop_id, module_key) DO UPDATE SET is_enabled = EXCLUDED.is_enabled`,
+         ON CONFLICT (shop_id, module_key) DO UPDATE SET module_name = EXCLUDED.module_name, description = EXCLUDED.description, is_enabled = EXCLUDED.is_enabled`,
         m
       );
     }
 
-    // Seed Modules for Shop 2 (HR & Accounting disabled)
+    // Seed Modules for Shop 2 (HR, Clients & Accounting disabled)
     const modulesShop2 = [
       ['mod-art-inv-01', 'shop-nrxtoo-artisan-02', 'inventory', 'Shop & Inventory', 'Jewellery, Gems, Purchases & Sales Billing', 'Gem', true],
-      ['mod-art-hr-02', 'shop-nrxtoo-artisan-02', 'hr', 'Admin, HR & Clients', 'Staff Roster & Permissions', 'Users', false],
+      ['mod-art-adm-05', 'shop-nrxtoo-artisan-02', 'admin', 'Admin Panel', 'Users, roles & module settings', 'ShieldCheck', true],
+      ['mod-art-hr-02', 'shop-nrxtoo-artisan-02', 'hr', 'HR Management', 'Attendance, salary, leave & gatepass', 'Users', false],
+      ['mod-art-cli-06', 'shop-nrxtoo-artisan-02', 'clients', 'Client & Catalogue Portal', 'VIP clients & private catalogues', 'BookOpen', false],
       ['mod-art-acc-03', 'shop-nrxtoo-artisan-02', 'accounting', 'Accounting & Billing', 'Invoices & Ledger', 'Receipt', false],
       ['mod-art-eco-04', 'shop-nrxtoo-artisan-02', 'ecommerce', 'Online Shop & E-Commerce', 'Online Storefront', 'ShoppingBag', true],
+      ['mod-art-fms-07', 'shop-nrxtoo-artisan-02', 'fms', 'Flow Chart Management', 'Custom process flows, QC inspection stages & branching runs', 'GitBranch', true],
     ];
 
     for (const m of modulesShop2) {
       await client.query(
         `INSERT INTO shop_modules (id, shop_id, module_key, module_name, description, icon_name, is_enabled)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (shop_id, module_key) DO UPDATE SET is_enabled = EXCLUDED.is_enabled`,
+         ON CONFLICT (shop_id, module_key) DO UPDATE SET module_name = EXCLUDED.module_name, description = EXCLUDED.description, is_enabled = EXCLUDED.is_enabled`,
         m
       );
     }
@@ -173,7 +179,7 @@ async function runInit() {
         adminHash,
         'ADMIN',
         'DIRECTOR',
-        ['inventory:view', 'inventory:create', 'inventory:edit', 'inventory:delete', 'inventory:purchase', 'inventory:sale', 'shop:manage', 'hr:view', 'hr:manage', 'accounting:view', 'ecommerce:view'],
+        ['inventory:view', 'inventory:create', 'inventory:edit', 'inventory:delete', 'inventory:purchase', 'inventory:sale', 'shop:manage', 'admin:manage', 'hr:view', 'hr:manage', 'hr:salary', 'clients:view', 'clients:manage', 'accounting:view', 'ecommerce:view', 'fms:view', 'fms:manage'],
         'Shop Owner & Managing Director',
       ],
       [
@@ -185,7 +191,7 @@ async function runInit() {
         seniorHrHash,
         'SENIOR_HR',
         'SENIOR',
-        ['inventory:view', 'hr:view', 'hr:manage'],
+        ['inventory:view', 'hr:view', 'hr:manage', 'hr:salary', 'clients:view', 'fms:view', 'fms:manage'],
         'Head of People & HR Operations',
       ],
       [
@@ -197,7 +203,7 @@ async function runInit() {
         juniorHrHash,
         'JUNIOR_HR',
         'JUNIOR',
-        ['inventory:view', 'hr:view'],
+        ['inventory:view', 'hr:view', 'clients:view', 'fms:view'],
         'HR Assistant & Onboarding Associate',
       ],
       [
@@ -209,7 +215,7 @@ async function runInit() {
         staffHash,
         'STAFF',
         'NONE',
-        ['inventory:view', 'inventory:sale'],
+        ['inventory:view', 'inventory:sale', 'clients:view', 'fms:view'],
         'Senior Jewellery Consultant & Billing Executive',
       ],
     ];

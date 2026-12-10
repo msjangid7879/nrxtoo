@@ -1,4 +1,9 @@
 import { query } from '../../database/db.js';
+import {
+  DEFAULT_SHOP_MODULES,
+  MODULE_ORDER_SQL,
+  ensureShopModules,
+} from '../../config/modulesCatalog.js';
 
 export const getCurrentShop = async (req, res) => {
   try {
@@ -12,18 +17,13 @@ export const getCurrentShop = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Shop not found' });
     }
 
+    await ensureShopModules(shopId);
+
     const modulesResult = await query(
       `SELECT module_key, module_name, description, icon_name, is_enabled 
        FROM shop_modules 
        WHERE shop_id = $1
-       ORDER BY 
-         CASE module_key 
-           WHEN 'inventory' THEN 1 
-           WHEN 'hr' THEN 2 
-           WHEN 'accounting' THEN 3 
-           WHEN 'ecommerce' THEN 4 
-           ELSE 5 
-         END`,
+       ORDER BY ${MODULE_ORDER_SQL}`,
       [shopId]
     );
 
@@ -102,5 +102,55 @@ export const updateCurrentShop = async (req, res) => {
   } catch (err) {
     console.error('[updateCurrentShop Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to update shop profile', error: err.message });
+  }
+};
+
+export const toggleCurrentShopModule = async (req, res) => {
+  try {
+    const shopId = req.shopId;
+    const { module_key, is_enabled } = req.body;
+
+    if (!module_key || typeof is_enabled !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        message: 'module_key and boolean is_enabled are required.',
+      });
+    }
+
+    if ((module_key === 'inventory' || module_key === 'admin') && !is_enabled) {
+      return res.status(400).json({
+        success: false,
+        message: 'Core Shop & Inventory and Admin Panel modules cannot be disabled from inside the shop.',
+      });
+    }
+
+    await ensureShopModules(shopId);
+
+    const modDef = DEFAULT_SHOP_MODULES.find((m) => m.key === module_key);
+    if (!modDef) {
+      return res.status(400).json({ success: false, message: `Unknown module: ${module_key}` });
+    }
+
+    await query(
+      `UPDATE shop_modules SET is_enabled = $1, updated_at = NOW() WHERE shop_id = $2 AND module_key = $3`,
+      [is_enabled, shopId, module_key]
+    );
+
+    const modulesResult = await query(
+      `SELECT module_key, module_name, description, icon_name, is_enabled 
+       FROM shop_modules 
+       WHERE shop_id = $1
+       ORDER BY ${MODULE_ORDER_SQL}`,
+      [shopId]
+    );
+
+    res.json({
+      success: true,
+      message: `${modDef.name} is now ${is_enabled ? 'enabled' : 'hidden'}.`,
+      modules: modulesResult.rows,
+    });
+  } catch (err) {
+    console.error('[toggleCurrentShopModule Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to update module visibility', error: err.message });
   }
 };

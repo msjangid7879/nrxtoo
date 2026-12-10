@@ -2,11 +2,13 @@ import React, { useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Gem,
+  ShieldCheck,
   Users,
+  BookOpen,
   Receipt,
   ShoppingBag,
-  ExternalLink,
-  Lock,
+  GitBranch,
+  ArrowUpRight,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 
@@ -14,44 +16,86 @@ export const ALL_MODULE_DEFS = [
   {
     key: 'inventory',
     title: 'Shop & Inventory',
-    description: 'Jewellery, Gems, HUID Hallmark, Purchases & Sales Billing',
+    description: 'Jewellery, stones, hallmarking, purchases & counter sales',
     path: '/inventory',
-    badge: 'Core Active',
-    colorBg: 'bg-gradient-to-br from-amber-500 to-amber-700 text-white shadow-amber-500/20',
-    colorText: 'text-amber-600',
+    isCore: true,
+  },
+  {
+    key: 'admin',
+    title: 'Admin Panel',
+    description: 'Users, roles, granular permissions & module visibility',
+    path: '/admin',
+    allowedRoles: ['ADMIN'],
+    requiredPermission: 'admin:manage',
     isCore: true,
   },
   {
     key: 'hr',
-    title: 'Admin, HR & Clients',
-    description: 'Staff Roster, Hierarchical Roles & Client CRM',
+    title: 'HR Management',
+    description: 'Senior/Junior HR levels, attendance, salary, leave & gatepass',
     path: '/hr',
-    badge: 'HR Suite',
-    colorBg: 'bg-gradient-to-br from-indigo-500 to-indigo-700 text-white shadow-indigo-500/20',
-    colorText: 'text-indigo-600',
+    allowedRoles: ['ADMIN', 'SENIOR_HR', 'JUNIOR_HR'],
+    requiredPermission: 'hr:view',
+  },
+  {
+    key: 'clients',
+    title: 'Client & Catalogue Portal',
+    description: 'Offline VIP clients, private catalogue links & inquiries',
+    path: '/clients',
   },
   {
     key: 'accounting',
     title: 'Accounting & Billing',
-    description: 'General Ledger, GST Tax Invoices & Cashbooks',
+    description: 'GST bills, invoices, delivery challans & e-way bills',
     path: '/accounting',
-    badge: 'Finance',
-    colorBg: 'bg-gradient-to-br from-emerald-500 to-emerald-700 text-white shadow-emerald-500/20',
-    colorText: 'text-emerald-600',
   },
   {
     key: 'ecommerce',
     title: 'Online Shop & E-Commerce',
-    description: 'Online Storefront, Catalog Sync & Web Orders',
+    description: 'Public boutique storefront, custom orders & tracking',
     path: '/ecommerce',
-    badge: 'Storefront',
-    colorBg: 'bg-gradient-to-br from-rose-500 to-rose-700 text-white shadow-rose-500/20',
-    colorText: 'text-rose-600',
+  },
+  {
+    key: 'fms',
+    title: 'Flow Chart Management',
+    description: 'Custom process flows, QC inspection & branching runs',
+    path: '/fms',
   },
 ];
 
+export const renderModuleIcon = (key, className = 'w-5 h-5') => {
+  switch (key) {
+    case 'inventory':
+      return <Gem className={className} />;
+    case 'admin':
+      return <ShieldCheck className={className} />;
+    case 'hr':
+      return <Users className={className} />;
+    case 'clients':
+      return <BookOpen className={className} />;
+    case 'accounting':
+      return <Receipt className={className} />;
+    case 'ecommerce':
+      return <ShoppingBag className={className} />;
+    case 'fms':
+      return <GitBranch className={className} />;
+    default:
+      return <Gem className={className} />;
+  }
+};
+
+const SHORT_LABELS = {
+  inventory: 'Inventory',
+  admin: 'Admin',
+  hr: 'HR',
+  clients: 'Clients',
+  accounting: 'Billing',
+  ecommerce: 'Store',
+  fms: 'FMS',
+};
+
 export const AppLauncherModal = ({ isOpen, onClose }) => {
-  const { enabledModules, activeShop } = useAuth();
+  const { enabledModules, activeShop, hasRole, hasPermission } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const dropdownRef = useRef(null);
@@ -73,61 +117,39 @@ export const AppLauncherModal = ({ isOpen, onClose }) => {
 
   if (!isOpen) return null;
 
-  const availableModules = ALL_MODULE_DEFS.filter((m) => enabledModules.includes(m.key));
-
-  const renderModuleIcon = (key) => {
-    switch (key) {
-      case 'inventory':
-        return <Gem className="w-6 h-6" />;
-      case 'hr':
-        return <Users className="w-6 h-6" />;
-      case 'accounting':
-        return <Receipt className="w-6 h-6" />;
-      case 'ecommerce':
-        return <ShoppingBag className="w-6 h-6" />;
-      default:
-        return <Gem className="w-6 h-6" />;
+  const availableModules = ALL_MODULE_DEFS.filter((m) => {
+    if (!enabledModules.includes(m.key)) return false;
+    if (m.allowedRoles) {
+      const roleOk = hasRole(m.allowedRoles);
+      const permOk = m.requiredPermission ? hasPermission(m.requiredPermission) : false;
+      return roleOk || permOk;
     }
-  };
+    return true;
+  });
 
   return (
     <div
       ref={dropdownRef}
-      className="absolute right-0 top-14 w-96 max-w-[95vw] bg-white rounded-2xl shadow-2xl border border-slate-200/80 p-5 z-50 animate-in fade-in zoom-in-95 duration-150 backdrop-blur-md"
-      style={{ boxShadow: '0 20px 40px -15px rgba(0,0,0,0.15), 0 0 1px 1px rgba(0,0,0,0.05)' }}
+      className="absolute right-0 top-11 w-[276px] bg-white rounded-2xl border border-neutral-200 shadow-lg p-3 z-50"
     >
-      {/* Header */}
-      <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
-        <div className="flex items-center gap-2">
-          <div className="grid grid-cols-3 gap-0.5 p-1 bg-amber-50 rounded-lg">
-            {[...Array(9)].map((_, i) => (
-              <span key={i} className="w-1.5 h-1.5 bg-amber-600 rounded-sm"></span>
-            ))}
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-slate-800 tracking-tight">
-              {activeShop?.name ? `${activeShop.name} Apps` : 'Boutique App Launcher'}
-            </h3>
-            <p className="text-xs text-slate-400 font-medium truncate max-w-[190px]">
-              {activeShop?.tagline || 'Showroom Management'}
-            </p>
-          </div>
-        </div>
+      <div className="flex items-center justify-between px-1.5 pb-2 border-b border-neutral-100">
+        <span className="text-xs font-medium text-neutral-700 truncate">
+          {activeShop?.name || 'Apps'}
+        </span>
 
         <button
           onClick={() => {
             navigate('/launcher');
             onClose();
           }}
-          className="text-xs font-semibold text-amber-600 hover:text-amber-700 bg-amber-50 hover:bg-amber-100/80 px-2.5 py-1 rounded-full transition-colors flex items-center gap-1"
+          className="text-[11px] font-medium text-amber-700 hover:text-amber-800 flex items-center gap-0.5 cursor-pointer flex-shrink-0"
         >
-          <span>All Apps</span>
-          <ExternalLink className="w-3 h-3" />
+          <span>All</span>
+          <ArrowUpRight className="w-3 h-3" />
         </button>
       </div>
 
-      {/* Google-style Bento App Tiles */}
-      <div className="grid grid-cols-2 gap-3 py-4">
+      <div className="grid grid-cols-3 gap-1.5 pt-2.5">
         {availableModules.map((mod) => {
           const isActive = location.pathname.startsWith(mod.path);
           return (
@@ -137,62 +159,28 @@ export const AppLauncherModal = ({ isOpen, onClose }) => {
                 navigate(mod.path);
                 onClose();
               }}
-              className={`group flex flex-col items-center text-center p-3 rounded-xl border transition-all duration-200 relative ${
+              className={`group flex flex-col items-center justify-center text-center py-2.5 px-1.5 rounded-xl transition-colors cursor-pointer ${
                 isActive
-                  ? 'border-amber-400 bg-amber-50/50 shadow-sm ring-1 ring-amber-300'
-                  : 'border-slate-100 hover:border-slate-200 hover:bg-slate-50/80'
+                  ? 'bg-amber-50 text-amber-900'
+                  : 'hover:bg-neutral-100 text-neutral-800'
               }`}
             >
-              {isActive && (
-                <span className="absolute top-2 right-2 flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-600"></span>
-                </span>
-              )}
-
               <div
-                className={`w-12 h-12 rounded-xl flex items-center justify-center mb-2 shadow-sm transition-transform group-hover:scale-105 ${mod.colorBg}`}
+                className={`w-9 h-9 rounded-xl flex items-center justify-center mb-1.5 transition-colors ${
+                  isActive
+                    ? 'bg-amber-700 text-white'
+                    : 'bg-neutral-100 text-neutral-700 group-hover:bg-white'
+                }`}
               >
-                {renderModuleIcon(mod.key)}
+                {renderModuleIcon(mod.key, 'w-4 h-4')}
               </div>
 
-              <span className="text-xs font-semibold text-slate-800 line-clamp-1 group-hover:text-amber-600 transition-colors">
-                {mod.title}
-              </span>
-
-              <span className="text-[10px] text-slate-400 line-clamp-1 mt-0.5">
-                {mod.badge}
+              <span className="text-[11px] font-medium leading-tight truncate w-full">
+                {SHORT_LABELS[mod.key] || mod.title}
               </span>
             </button>
           );
         })}
-      </div>
-
-      {/* Modules Disabled Info if some are turned off for boutique */}
-      {availableModules.length < ALL_MODULE_DEFS.length && (
-        <div className="pt-2 pb-1 border-t border-slate-100">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-400 bg-slate-50 p-2 rounded-lg">
-            <Lock className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-            <span>
-              {ALL_MODULE_DEFS.length - availableModules.length} additional service(s) available for activation.
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Footer Quick Links */}
-      <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-        <button
-          onClick={() => {
-            navigate('/launcher');
-            onClose();
-          }}
-          className="hover:text-slate-900 font-medium transition-colors"
-        >
-          Launcher Hub
-        </button>
-        <span className="text-slate-300">•</span>
-        <span className="text-[11px] text-slate-400">Showroom Suite v1.0 • Verified Secure</span>
       </div>
     </div>
   );

@@ -2,6 +2,12 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { query } from '../../database/db.js';
 import { config } from '../../config/index.js';
+import {
+  DEFAULT_SHOP_MODULES,
+  ALL_USER_PERMISSIONS,
+  MODULE_ORDER_SQL,
+  ensureShopModules,
+} from '../../config/modulesCatalog.js';
 
 /**
  * 1. SIGNUP FLOW (Only Shop Owner / Admin)
@@ -79,19 +85,12 @@ export const signup = async (req, res) => {
       ]
     );
 
-    // 2. Initialize the 4 default modules for this shop
-    const defaultModules = [
-      ['inventory', 'Shop & Inventory', 'Jewellery, Gems, Hallmark HUID, Purchases & Sales Billing', 'Gem', true],
-      ['hr', 'Admin, HR & Clients', 'Staff Roster, Hierarchical Roles & Client CRM', 'Users', true],
-      ['accounting', 'Accounting & Billing', 'General Ledger, GST Tax Invoices & Cashbooks', 'Receipt', true],
-      ['ecommerce', 'Online Shop & E-Commerce', 'Online Storefront, Catalog Sync & Web Orders', 'ShoppingBag', true],
-    ];
-
-    for (const [key, modName, desc, icon, enabled] of defaultModules) {
+    // 2. Initialize all core modules for this shop
+    for (const mod of DEFAULT_SHOP_MODULES) {
       await query(
         `INSERT INTO shop_modules (id, shop_id, module_key, module_name, description, icon_name, is_enabled)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [`mod-${shopId}-${key}`, shopId, key, modName, desc, icon, enabled]
+        [`mod-${shopId}-${mod.key}`, shopId, mod.key, mod.name, mod.description, mod.icon, mod.defaultEnabled]
       );
     }
 
@@ -99,11 +98,7 @@ export const signup = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
     const userId = `usr-admin-${Date.now()}`;
-    const allPermissions = [
-      'inventory:view', 'inventory:create', 'inventory:edit', 'inventory:delete',
-      'inventory:purchase', 'inventory:sale', 'shop:manage', 'hr:view', 'hr:manage',
-      'accounting:view', 'ecommerce:view',
-    ];
+    const allPermissions = [...ALL_USER_PERMISSIONS];
 
     await query(
       `INSERT INTO users (
@@ -155,7 +150,7 @@ export const signup = async (req, res) => {
       active_shop_id: shopId,
       active_shop: shopResult.rows[0],
       role: 'ADMIN',
-      enabled_modules: ['inventory', 'hr', 'accounting', 'ecommerce'],
+      enabled_modules: DEFAULT_SHOP_MODULES.filter((m) => m.defaultEnabled).map((m) => m.key),
     });
   } catch (err) {
     console.error('[Signup Error]:', err);
@@ -218,19 +213,15 @@ export const login = async (req, res) => {
     }
     const shop = shopResult.rows[0];
 
+    // Ensure all 6 core modules are present for this shop
+    await ensureShopModules(shop.id);
+
     // Fetch enabled modules for this shop
     const modulesResult = await query(
       `SELECT module_key, module_name, description, icon_name, is_enabled 
        FROM shop_modules 
        WHERE shop_id = $1 AND is_enabled = TRUE
-       ORDER BY 
-         CASE module_key 
-           WHEN 'inventory' THEN 1 
-           WHEN 'hr' THEN 2 
-           WHEN 'accounting' THEN 3 
-           WHEN 'ecommerce' THEN 4 
-           ELSE 5 
-         END`,
+       ORDER BY ${MODULE_ORDER_SQL}`,
       [shop.id]
     );
 
@@ -301,18 +292,13 @@ export const getMe = async (req, res) => {
     const shopResult = await query(`SELECT * FROM shops WHERE id = $1`, [userRecord.shop_id]);
     const shop = shopResult.rows[0] || null;
 
+    await ensureShopModules(shop.id);
+
     const modulesResult = await query(
       `SELECT module_key, module_name, description, icon_name, is_enabled 
        FROM shop_modules 
        WHERE shop_id = $1 AND is_enabled = TRUE
-       ORDER BY 
-         CASE module_key 
-           WHEN 'inventory' THEN 1 
-           WHEN 'hr' THEN 2 
-           WHEN 'accounting' THEN 3 
-           WHEN 'ecommerce' THEN 4 
-           ELSE 5 
-         END`,
+       ORDER BY ${MODULE_ORDER_SQL}`,
       [shop.id]
     );
 

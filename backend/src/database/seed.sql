@@ -63,25 +63,31 @@ INSERT INTO shops (
 )
 ON CONFLICT (slug) DO NOTHING;
 
--- 3. Enabled Modules for Shop 1 (All 4 modules enabled)
+-- 3. Enabled Modules for Shop 1 (All 7 modules enabled)
 INSERT INTO shop_modules (id, shop_id, module_key, module_name, description, icon_name, is_enabled)
 VALUES
-    ('mod-royal-inv-01', 'shop-nrxtoo-royal-01', 'inventory', 'Shop & Inventory', 'Jewellery, Gems, Hallmark HUID, Purchases & Sales Billing', 'Gem', TRUE),
-    ('mod-royal-hr-02', 'shop-nrxtoo-royal-01', 'hr', 'Admin, HR & Clients', 'Staff Roster, Hierarchical Roles & Client CRM', 'Users', TRUE),
-    ('mod-royal-acc-03', 'shop-nrxtoo-royal-01', 'accounting', 'Accounting & Billing', 'General Ledger, GST Tax Invoices & Cashbooks', 'Receipt', TRUE),
-    ('mod-royal-eco-04', 'shop-nrxtoo-royal-01', 'ecommerce', 'Online Shop & E-Commerce', 'Online Storefront, Catalog Sync & Web Orders', 'ShoppingBag', TRUE)
+    ('mod-royal-inv-01', 'shop-nrxtoo-royal-01', 'inventory', 'Shop & Inventory', 'Jewellery & Stones vault, Hallmark HUID, Purchases & Sales', 'Gem', TRUE),
+    ('mod-royal-adm-05', 'shop-nrxtoo-royal-01', 'admin', 'Admin Panel', 'Users, roles, granular permissions & module visibility settings', 'ShieldCheck', TRUE),
+    ('mod-royal-hr-02', 'shop-nrxtoo-royal-01', 'hr', 'HR Management', 'Senior/Junior HR levels, attendance, salary, leave & gatepass', 'Users', TRUE),
+    ('mod-royal-cli-06', 'shop-nrxtoo-royal-01', 'clients', 'Client & Catalogue Portal', 'VIP client directory, private catalogue links & inquiries', 'BookOpen', TRUE),
+    ('mod-royal-acc-03', 'shop-nrxtoo-royal-01', 'accounting', 'Accounting & Billing', 'GST invoices, delivery challans, e-way bills & general ledger', 'Receipt', TRUE),
+    ('mod-royal-eco-04', 'shop-nrxtoo-royal-01', 'ecommerce', 'Online Shop & E-Commerce', 'Public boutique storefront, custom orders & parcel tracking', 'ShoppingBag', TRUE),
+    ('mod-royal-fms-07', 'shop-nrxtoo-royal-01', 'fms', 'Flow Chart Management', 'Custom process flows, QC inspection stages & branching runs', 'GitBranch', TRUE)
 ON CONFLICT (shop_id, module_key) DO UPDATE
-SET is_enabled = EXCLUDED.is_enabled;
+SET module_name = EXCLUDED.module_name, description = EXCLUDED.description, is_enabled = EXCLUDED.is_enabled;
 
--- Enabled Modules for Shop 2 (HR & Accounting disabled to test dynamic filtering!)
+-- Enabled Modules for Shop 2 (HR, Clients & Accounting disabled)
 INSERT INTO shop_modules (id, shop_id, module_key, module_name, description, icon_name, is_enabled)
 VALUES
     ('mod-art-inv-01', 'shop-nrxtoo-artisan-02', 'inventory', 'Shop & Inventory', 'Jewellery, Gems, Purchases & Sales Billing', 'Gem', TRUE),
-    ('mod-art-hr-02', 'shop-nrxtoo-artisan-02', 'hr', 'Admin, HR & Clients', 'Staff Roster & Permissions', 'Users', FALSE),
+    ('mod-art-adm-05', 'shop-nrxtoo-artisan-02', 'admin', 'Admin Panel', 'Users, roles & module settings', 'ShieldCheck', TRUE),
+    ('mod-art-hr-02', 'shop-nrxtoo-artisan-02', 'hr', 'HR Management', 'Attendance, salary, leave & gatepass', 'Users', FALSE),
+    ('mod-art-cli-06', 'shop-nrxtoo-artisan-02', 'clients', 'Client & Catalogue Portal', 'VIP clients & private catalogues', 'BookOpen', FALSE),
     ('mod-art-acc-03', 'shop-nrxtoo-artisan-02', 'accounting', 'Accounting & Billing', 'Invoices & Ledger', 'Receipt', FALSE),
-    ('mod-art-eco-04', 'shop-nrxtoo-artisan-02', 'ecommerce', 'Online Shop & E-Commerce', 'Online Storefront', 'ShoppingBag', TRUE)
+    ('mod-art-eco-04', 'shop-nrxtoo-artisan-02', 'ecommerce', 'Online Shop & E-Commerce', 'Online Storefront', 'ShoppingBag', TRUE),
+    ('mod-art-fms-07', 'shop-nrxtoo-artisan-02', 'fms', 'Flow Chart Management', 'Custom process flows, QC inspection stages & branching runs', 'GitBranch', TRUE)
 ON CONFLICT (shop_id, module_key) DO UPDATE
-SET is_enabled = EXCLUDED.is_enabled;
+SET module_name = EXCLUDED.module_name, description = EXCLUDED.description, is_enabled = EXCLUDED.is_enabled;
 
 -- 4. Sample Shop Users with Hierarchical Roles & Unique User IDs
 -- Password for all is initialized by init-db.js:
@@ -101,7 +107,7 @@ VALUES
     '$2a$10$7q5QeS2M5GjQ/0oQ/a8G4.5WbI57pP5k7A7oE5.QWqHqW5hM8rN8O',
     'ADMIN',
     'DIRECTOR',
-    ARRAY['inventory:view', 'inventory:create', 'inventory:edit', 'inventory:delete', 'inventory:purchase', 'inventory:sale', 'shop:manage', 'hr:view', 'hr:manage', 'accounting:view', 'ecommerce:view'],
+    ARRAY['inventory:view', 'inventory:create', 'inventory:edit', 'inventory:delete', 'inventory:purchase', 'inventory:sale', 'shop:manage', 'admin:manage', 'hr:view', 'hr:manage', 'hr:salary', 'clients:view', 'clients:manage', 'accounting:view', 'ecommerce:view', 'fms:view', 'fms:manage'],
     TRUE,
     'Shop Owner & Managing Director'
 ),
@@ -114,7 +120,7 @@ VALUES
     '$2a$10$7q5QeS2M5GjQ/0oQ/a8G4.5WbI57pP5k7A7oE5.QWqHqW5hM8rN8O',
     'SENIOR_HR',
     'SENIOR',
-    ARRAY['inventory:view', 'hr:view', 'hr:manage'],
+    ARRAY['inventory:view', 'hr:view', 'hr:manage', 'hr:salary', 'clients:view', 'fms:view', 'fms:manage'],
     TRUE,
     'Head of People & HR Operations'
 ),
@@ -127,7 +133,7 @@ VALUES
     '$2a$10$7q5QeS2M5GjQ/0oQ/a8G4.5WbI57pP5k7A7oE5.QWqHqW5hM8rN8O',
     'JUNIOR_HR',
     'JUNIOR',
-    ARRAY['inventory:view', 'hr:view'],
+    ARRAY['inventory:view', 'hr:view', 'clients:view', 'fms:view'],
     TRUE,
     'HR Assistant & Onboarding Associate'
 ),
@@ -140,7 +146,7 @@ VALUES
     '$2a$10$7q5QeS2M5GjQ/0oQ/a8G4.5WbI57pP5k7A7oE5.QWqHqW5hM8rN8O',
     'STAFF',
     'NONE',
-    ARRAY['inventory:view', 'inventory:sale'],
+    ARRAY['inventory:view', 'inventory:sale', 'clients:view', 'fms:view'],
     TRUE,
     'Senior Jewellery Consultant & Billing Executive'
 )

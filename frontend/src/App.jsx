@@ -13,13 +13,16 @@ import { LoginPage } from './modules/auth/LoginPage';
 import { SignupPage } from './modules/auth/SignupPage';
 import { PlatformAdminLoginPage } from './modules/auth/PlatformAdminLoginPage';
 
-// Multi-Tenant Suite & App Launcher
+// Suite Workspace & App Launcher
 import { LauncherHubPage } from './modules/launcher/LauncherHubPage';
 import { PlatformAdminDashboard } from './modules/platformAdmin/PlatformAdminDashboard';
 import { InventoryDashboard } from './modules/inventory/InventoryDashboard';
+import { AdminPanelPage } from './modules/admin/AdminPanelPage';
 import { HrModulePage } from './modules/hr/HrModulePage';
+import { ClientsModulePage } from './modules/clients/ClientsModulePage';
 import { AccountingModulePage } from './modules/accounting/AccountingModulePage';
 import { EcommerceModulePage } from './modules/ecommerce/EcommerceModulePage';
+import { FmsModulePage } from './modules/fms/FmsModulePage';
 
 export const App = () => {
   return (
@@ -46,7 +49,7 @@ export const App = () => {
             }
           />
 
-          {/* Google-Style App Launcher Hub */}
+          {/* App Launcher Hub */}
           <Route
             path="/launcher"
             element={
@@ -56,7 +59,7 @@ export const App = () => {
             }
           />
 
-          {/* Main Module 1: Shop & Inventory (Jewellery & Stones) */}
+          {/* Module 1: Shop & Inventory */}
           <Route
             path="/inventory"
             element={
@@ -66,17 +69,45 @@ export const App = () => {
             }
           />
 
-          {/* Module 2: Admin, HR & Clients */}
+          {/* Module 2: Admin Panel (Users, Roles, Permissions & Module Settings) */}
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute
+                requiredModule="admin"
+                allowedRoles={['ADMIN']}
+                requiredPermission="admin:manage"
+              >
+                <AdminPanelPage />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Module 3: HR Management (Senior vs Junior HR, Attendance, Salary, Leave & Gatepass) */}
           <Route
             path="/hr"
             element={
-              <ProtectedRoute requiredModule="hr">
+              <ProtectedRoute
+                requiredModule="hr"
+                allowedRoles={['ADMIN', 'SENIOR_HR', 'JUNIOR_HR']}
+                requiredPermission="hr:view"
+              >
                 <HrModulePage />
               </ProtectedRoute>
             }
           />
 
-          {/* Module 3: Accounting & Billing */}
+          {/* Module 4: Client & Catalogue Portal */}
+          <Route
+            path="/clients"
+            element={
+              <ProtectedRoute requiredModule="clients">
+                <ClientsModulePage />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Module 5: Accounting & Billing */}
           <Route
             path="/accounting"
             element={
@@ -86,12 +117,22 @@ export const App = () => {
             }
           />
 
-          {/* Module 4: Online Shop & E-Commerce */}
+          {/* Module 6: Online Shop & E-Commerce */}
           <Route
             path="/ecommerce"
             element={
               <ProtectedRoute requiredModule="ecommerce">
                 <EcommerceModulePage />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Module 7: Flow Chart Management (FMS) */}
+          <Route
+            path="/fms"
+            element={
+              <ProtectedRoute requiredModule="fms">
+                <FmsModulePage />
               </ProtectedRoute>
             }
           />

@@ -1,0 +1,30 @@
+import { Router } from 'express';
+import {
+  getFlows,
+  createFlow,
+  updateFlow,
+  deleteFlow,
+  getRuns,
+  getRunDetail,
+  startRun,
+  advanceRun,
+} from './fmsController.js';
+import { authGuard } from '../../middleware/authGuard.js';
+
+const router = Router();
+
+router.use(authGuard);
+
+// Flows & Step Configuration
+router.get('/flows', getFlows);
+router.post('/flows', createFlow);
+router.put('/flows/:id', updateFlow);
+router.delete('/flows/:id', deleteFlow);
+
+// Flow Execution & Runs
+router.get('/runs', getRuns);
+router.get('/runs/:runId', getRunDetail);
+router.post('/runs', startRun);
+router.post('/runs/:runId/advance', advanceRun);
+
+export default router;

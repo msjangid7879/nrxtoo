@@ -2,6 +2,11 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { query } from '../../database/db.js';
 import { config } from '../../config/index.js';
+import {
+  DEFAULT_SHOP_MODULES,
+  ALL_USER_PERMISSIONS,
+  ensureShopModules,
+} from '../../config/modulesCatalog.js';
 
 export const platformLogin = async (req, res) => {
   try {
@@ -90,6 +95,11 @@ export const getPlatformMe = async (req, res) => {
 
 export const getShops = async (_req, res) => {
   try {
+    const shopIdsRes = await query(`SELECT id FROM shops`);
+    for (const row of shopIdsRes.rows) {
+      await ensureShopModules(row.id);
+    }
+
     const shopsResult = await query(
       `SELECT s.*, 
         COUNT(DISTINCT u.id) as user_count,
@@ -133,18 +143,11 @@ export const createShop = async (req, res) => {
       [shopId, name, slug.toLowerCase().trim(), tagline || '', logo_url || '', banner_url || '', address || '', phone || '', email || '', gstin || '', currency || 'INR', currency_symbol || '₹']
     );
 
-    const defaultModules = [
-      ['inventory', 'Shop & Inventory', 'Jewellery, Gems, Purchases & Sales Billing', 'Gem', true],
-      ['hr', 'Admin, HR & Clients', 'Staff Roster & Permissions', 'Users', true],
-      ['accounting', 'Accounting & Billing', 'Invoices & General Ledger', 'Receipt', true],
-      ['ecommerce', 'Online Shop & E-Commerce', 'Online Storefront & Orders', 'ShoppingBag', true],
-    ];
-
-    for (const [key, modName, desc, icon, enabled] of defaultModules) {
+    for (const mod of DEFAULT_SHOP_MODULES) {
       await query(
         `INSERT INTO shop_modules (id, shop_id, module_key, module_name, description, icon_name, is_enabled)
          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [`mod-${shopId}-${key}`, shopId, key, modName, desc, icon, enabled]
+        [`mod-${shopId}-${mod.key}`, shopId, mod.key, mod.name, mod.description, mod.icon, mod.defaultEnabled]
       );
     }
 
@@ -163,7 +166,7 @@ export const createShop = async (req, res) => {
           initial_admin.full_name || `${name} Admin`,
           initial_admin.email || '',
           hashedPassword,
-          ['inventory:view', 'inventory:create', 'inventory:edit', 'inventory:delete', 'inventory:purchase', 'inventory:sale', 'shop:manage', 'hr:view', 'hr:manage', 'accounting:view', 'ecommerce:view'],
+          [...ALL_USER_PERMISSIONS],
         ]
       );
     }
@@ -196,16 +199,19 @@ export const toggleModule = async (req, res) => {
     );
 
     if (checkMod.rowCount === 0) {
-      const modNames = {
-        inventory: 'Shop & Inventory',
-        hr: 'Admin, HR & Clients',
-        accounting: 'Accounting & Billing',
-        ecommerce: 'Online Shop & E-Commerce',
-      };
+      const modDef = DEFAULT_SHOP_MODULES.find((m) => m.key === module_key);
       await query(
-        `INSERT INTO shop_modules (id, shop_id, module_key, module_name, is_enabled)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [`mod-${shopId}-${module_key}`, shopId, module_key, modNames[module_key] || module_key, is_enabled]
+        `INSERT INTO shop_modules (id, shop_id, module_key, module_name, description, icon_name, is_enabled)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          `mod-${shopId}-${module_key}`,
+          shopId,
+          module_key,
+          modDef?.name || module_key,
+          modDef?.description || '',
+          modDef?.icon || 'Gem',
+          is_enabled,
+        ]
       );
     } else {
       await query(

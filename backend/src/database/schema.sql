@@ -139,3 +139,66 @@ CREATE INDEX IF NOT EXISTS idx_inventory_status ON inventory_items(status);
 CREATE INDEX IF NOT EXISTS idx_transactions_shop_id ON stock_transactions(shop_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_item_id ON stock_transactions(item_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_type ON stock_transactions(transaction_type);
+
+-- 7. Flow Chart Management (FMS): Custom Flows, Steps with Branching, Runs & Logs
+CREATE TABLE IF NOT EXISTS fms_flows (
+    id VARCHAR(64) PRIMARY KEY,
+    shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL,
+    category VARCHAR(100) DEFAULT 'Custom',
+    description TEXT,
+    is_active BOOLEAN DEFAULT TRUE,
+    created_by VARCHAR(36),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS fms_steps (
+    id VARCHAR(64) PRIMARY KEY,
+    flow_id VARCHAR(64) NOT NULL REFERENCES fms_flows(id) ON DELETE CASCADE,
+    step_order INTEGER NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    description TEXT,
+    owner_name VARCHAR(255),
+    owner_role VARCHAR(100) DEFAULT 'STAFF',
+    sla_hours INTEGER DEFAULT 24,
+    step_type VARCHAR(50) DEFAULT 'STANDARD',
+    branches JSONB NOT NULL DEFAULT '[]',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS fms_runs (
+    id VARCHAR(64) PRIMARY KEY,
+    shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+    flow_id VARCHAR(64) NOT NULL REFERENCES fms_flows(id) ON DELETE CASCADE,
+    record_ref VARCHAR(150) NOT NULL,
+    record_title VARCHAR(255) NOT NULL,
+    client_or_party VARCHAR(255),
+    current_step_id VARCHAR(64),
+    status VARCHAR(50) NOT NULL DEFAULT 'IN_PROGRESS',
+    started_by VARCHAR(36),
+    started_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP WITH TIME ZONE,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS fms_run_logs (
+    id VARCHAR(64) PRIMARY KEY,
+    run_id VARCHAR(64) NOT NULL REFERENCES fms_runs(id) ON DELETE CASCADE,
+    from_step_id VARCHAR(64),
+    from_step_title VARCHAR(255),
+    to_step_id VARCHAR(64),
+    to_step_title VARCHAR(255),
+    outcome_label VARCHAR(150) NOT NULL,
+    outcome_type VARCHAR(50) DEFAULT 'PROCEED',
+    notes TEXT,
+    defects_count INTEGER DEFAULT 0,
+    performed_by_name VARCHAR(255),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_fms_flows_shop_id ON fms_flows(shop_id);
+CREATE INDEX IF NOT EXISTS idx_fms_steps_flow_id ON fms_steps(flow_id);
+CREATE INDEX IF NOT EXISTS idx_fms_runs_shop_id ON fms_runs(shop_id);
+CREATE INDEX IF NOT EXISTS idx_fms_runs_flow_id ON fms_runs(flow_id);
+CREATE INDEX IF NOT EXISTS idx_fms_run_logs_run_id ON fms_run_logs(run_id);
