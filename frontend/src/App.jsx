@@ -7,6 +7,7 @@ import { PlatformAdminRoute } from './components/PlatformAdminRoute';
 // Public Landing & Product Detail Pages
 import { HomePage } from './modules/public/HomePage';
 import { ProductDetailPage } from './modules/public/ProductDetailPage';
+import { PublicStorefrontPage } from './modules/public/PublicStorefrontPage';
 
 // Auth Pages
 import { LoginPage } from './modules/auth/LoginPage';
@@ -33,6 +34,7 @@ export const App = () => {
           <Route path="/" element={<HomePage />} />
           <Route path="/products" element={<HomePage scrollTo="products" />} />
           <Route path="/products/:moduleSlug" element={<ProductDetailPage />} />
+          <Route path="/shop/:slug" element={<PublicStorefrontPage />} />
 
           {/* Public Auth Routes */}
           <Route path="/login" element={<LoginPage />} />

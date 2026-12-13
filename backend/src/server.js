@@ -15,6 +15,7 @@ import inventoryRoutes from './modules/inventory/inventoryRoutes.js';
 import transactionsRoutes from './modules/transactions/transactionsRoutes.js';
 import placeholdersRoutes from './modules/placeholders/placeholdersRoutes.js';
 import fmsRoutes from './modules/fms/fmsRoutes.js';
+import { getPublicShopBySlug } from './modules/shops/shopsController.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -59,6 +60,7 @@ app.use('/api/inventory', inventoryRoutes);
 app.use('/api/transactions', transactionsRoutes);
 app.use('/api/placeholders', placeholdersRoutes);
 app.use('/api/fms', fmsRoutes);
+app.get('/api/public/shop/:slug', getPublicShopBySlug);
 
 // Global Error Handler
 app.use(errorHandler);

@@ -1,20 +1,39 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ShoppingBag,
   ExternalLink,
   Globe,
   Gem,
   Truck,
+  Copy,
+  Check,
+  Edit3,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { apiRequest } from '../../services/api.js';
 
+const toUrlSlug = (val) =>
+  String(val || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
 export const EcommerceModulePage = () => {
-  const { activeShop } = useAuth();
+  const { activeShop, updateActiveShop, hasRole } = useAuth();
   const navigate = useNavigate();
   const [data, setData] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  // 1-Click Shop Name & Slug Editor
+  const [isEditOpen, setIsEditOpen] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editSlug, setEditSlug] = useState('');
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState(null);
 
   useEffect(() => {
     apiRequest('/placeholders/ecommerce-overview')
@@ -23,6 +42,48 @@ export const EcommerceModulePage = () => {
       })
       .catch(() => {});
   }, []);
+
+  const currentSlug = activeShop?.slug || 'royal-jewellers';
+  const storefrontPath = `/shop/${currentSlug}`;
+  const storefrontUrl = `${window.location.origin}${storefrontPath}`;
+  const canEditShop = hasRole(['ADMIN']);
+
+  const handleCopyUrl = () => {
+    navigator.clipboard?.writeText(storefrontUrl).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const openEditModal = () => {
+    setEditName(activeShop?.name || '');
+    setEditSlug(activeShop?.slug || '');
+    setSlugTouched(false);
+    setEditError(null);
+    setIsEditOpen(true);
+  };
+
+  const handleSaveShopUrl = async (e) => {
+    e.preventDefault();
+    setEditError(null);
+    setSaving(true);
+    try {
+      const res = await apiRequest('/shops/current', {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editName.trim(),
+          slug: toUrlSlug(editSlug),
+        }),
+      });
+      if (res.success && res.shop) {
+        updateActiveShop(res.shop);
+        setIsEditOpen(false);
+      }
+    } catch (err) {
+      setEditError(err.message || 'Failed to update shop name and URL.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const orders = [
     { id: 'ORD-8821', customer: 'Priya Nair', type: 'Storefront Order', stage: 'Dispatched (Sequel Secure #SQ90218)', eta: '2 days' },
@@ -51,32 +112,52 @@ export const EcommerceModulePage = () => {
         </div>
 
         {/* Storefront URL Strip */}
-        <div className="bg-white rounded-2xl border border-neutral-200 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-neutral-100 text-neutral-700 flex items-center justify-center">
+        <div className="bg-white rounded-2xl border border-neutral-200 p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-neutral-100 text-neutral-700 flex items-center justify-center flex-shrink-0">
               <Globe className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="text-[11px] font-medium text-emerald-700 block">
                 Live Storefront • SSL Secured
               </span>
-              <p className="text-sm font-semibold text-neutral-900 mt-0.5">
-                https://{activeShop?.slug || 'royal-jewellers'}.luxuryjewellers.com
+              <p className="text-sm font-semibold text-neutral-900 mt-0.5 truncate font-mono">
+                {storefrontUrl}
               </p>
             </div>
           </div>
 
-          <a
-            href="#"
-            onClick={(e) => {
-              e.preventDefault();
-              alert(`Opening customer storefront preview for ${activeShop?.name || 'your boutique'}`);
-            }}
-            className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 self-start sm:self-center transition-colors"
-          >
-            <span>Preview Storefront</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          <div className="flex flex-wrap items-center gap-2 self-start lg:self-center">
+            <button
+              type="button"
+              onClick={handleCopyUrl}
+              className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5 text-neutral-500" />}
+              <span>{copied ? 'Copied' : 'Copy Link'}</span>
+            </button>
+
+            {canEditShop && (
+              <button
+                type="button"
+                onClick={openEditModal}
+                className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-neutral-500" />
+                <span>Edit Name & URL</span>
+              </button>
+            )}
+
+            <a
+              href={storefrontPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-9 px-4 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 transition-colors"
+            >
+              <span>Preview Storefront</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
 
         {/* Metrics */}
@@ -147,6 +228,82 @@ export const EcommerceModulePage = () => {
           </div>
         </div>
       </main>
+
+      {/* 1-Click Shop Name & URL Slug Modal */}
+      {isEditOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/40 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-neutral-200 shadow-xl">
+            <div className="flex items-center justify-between pb-4 border-b border-neutral-100">
+              <h3 className="text-base font-semibold text-neutral-900">Edit Shop Name & Storefront URL</h3>
+              <button
+                onClick={() => setIsEditOpen(false)}
+                className="text-neutral-400 hover:text-neutral-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveShopUrl} className="pt-4 space-y-4 text-xs">
+              {editError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl">
+                  {editError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1">Shop Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setEditName(val);
+                    if (!slugTouched) {
+                      setEditSlug(toUrlSlug(val));
+                    }
+                  }}
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1">Storefront URL Slug *</label>
+                <input
+                  type="text"
+                  required
+                  value={editSlug}
+                  onChange={(e) => {
+                    setSlugTouched(true);
+                    setEditSlug(toUrlSlug(e.target.value));
+                  }}
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl font-mono focus:outline-none focus:border-amber-700"
+                />
+                <p className="text-[11px] text-neutral-500 mt-1.5 font-mono truncate">
+                  {window.location.origin}/shop/{toUrlSlug(editSlug) || 'your-shop'}
+                </p>
+              </div>
+
+              <div className="pt-3 border-t border-neutral-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditOpen(false)}
+                  className="px-4 py-2 text-neutral-600 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 bg-amber-700 hover:bg-amber-800 text-white font-medium rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {saving ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
