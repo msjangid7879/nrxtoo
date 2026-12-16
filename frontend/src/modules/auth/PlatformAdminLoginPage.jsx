@@ -4,8 +4,8 @@ import { Shield, Lock, User, ArrowRight, AlertCircle, Eye, EyeOff } from 'lucide
 import { useAuth } from '../../context/AuthContext.jsx';
 
 export const PlatformAdminLoginPage = () => {
-  const [userId, setUserId] = useState('superadmin');
-  const [password, setPassword] = useState('SuperAdmin123!');
+  const [userId, setUserId] = useState('admin');
+  const [password, setPassword] = useState('admin');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -62,7 +62,7 @@ export const PlatformAdminLoginPage = () => {
                   value={userId}
                   onChange={(e) => setUserId(e.target.value)}
                   required
-                  placeholder="superadmin"
+                  placeholder="admin"
                   className="w-full pl-9 pr-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-mono text-neutral-900 focus:outline-none focus:border-amber-700"
                 />
                 <User className="w-4 h-4 text-neutral-400 absolute left-3 top-2.5" />
@@ -109,12 +109,12 @@ export const PlatformAdminLoginPage = () => {
           </form>
 
           <div className="pt-4 border-t border-neutral-100 flex items-center justify-between text-xs">
-            <span className="text-neutral-500 font-mono">User ID: superadmin</span>
+            <span className="text-neutral-500 font-mono">User ID: admin</span>
             <button
               type="button"
               onClick={() => {
-                setUserId('superadmin');
-                setPassword('SuperAdmin123!');
+                setUserId('admin');
+                setPassword('admin');
               }}
               className="text-amber-700 hover:text-amber-800 font-medium cursor-pointer"
             >

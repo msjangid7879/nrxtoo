@@ -61,6 +61,12 @@ export const ALL_MODULE_DEFS = [
     description: 'Custom process flows, QC inspection & branching runs',
     path: '/fms',
   },
+  {
+    key: 'family',
+    title: 'Family',
+    description: 'Employee self-service for attendance, leaves & gatepasses',
+    path: '/family',
+  },
 ];
 
 export const renderModuleIcon = (key, className = 'w-5 h-5') => {
@@ -79,6 +85,8 @@ export const renderModuleIcon = (key, className = 'w-5 h-5') => {
       return <ShoppingBag className={className} />;
     case 'fms':
       return <GitBranch className={className} />;
+    case 'family':
+      return <Users className={className} />;
     default:
       return <Gem className={className} />;
   }
@@ -92,6 +100,7 @@ const SHORT_LABELS = {
   accounting: 'Billing',
   ecommerce: 'Store',
   fms: 'FMS',
+  family: 'Family',
 };
 
 export const AppLauncherModal = ({ isOpen, onClose }) => {

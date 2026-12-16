@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Gem, AlertCircle, Check } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
+import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 
 export const ItemFormModal = ({
@@ -19,6 +20,8 @@ export const ItemFormModal = ({
     category: 'Jewellery',
     description: '',
     image_url: '',
+    image_url_2: '',
+    image_url_3: '',
     cost_price: '',
     selling_price: '',
     current_stock: '1',
@@ -53,7 +56,9 @@ export const ItemFormModal = ({
         name: initialItem.name || '',
         category: initialItem.category || 'Jewellery',
         description: initialItem.description || '',
-        image_url: initialItem.image_url || '',
+        image_url: initialItem.image_url || (Array.isArray(initialItem.images) ? initialItem.images[0] : '') || '',
+        image_url_2: (Array.isArray(initialItem.images) ? initialItem.images[1] : '') || '',
+        image_url_3: (Array.isArray(initialItem.images) ? initialItem.images[2] : '') || '',
         cost_price: initialItem.cost_price || '',
         selling_price: initialItem.selling_price || '',
         current_stock: initialItem.current_stock || '1',
@@ -101,7 +106,17 @@ export const ItemFormModal = ({
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
+    const isImgField = name === 'image_url' || name === 'image_url_2' || name === 'image_url_3';
+    const nextVal = isImgField ? resolveImageUrl(value) : value;
+    setFormData((prev) => ({
+      ...prev,
+      [name]: nextVal,
+      images: [
+        name === 'image_url' ? nextVal : prev.image_url,
+        name === 'image_url_2' ? nextVal : prev.image_url_2,
+        name === 'image_url_3' ? nextVal : prev.image_url_3,
+      ].filter(Boolean),
+    }));
   };
 
   const handleSubmit = async (e) => {
@@ -329,16 +344,32 @@ export const ItemFormModal = ({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Image URL (Item Visual)
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                Product Images (Up to 3 Views)
               </label>
               <input
                 type="text"
                 name="image_url"
                 value={formData.image_url}
                 onChange={handleInputChange}
-                placeholder="https://images.unsplash.com/photo-..."
+                placeholder="View 1: Front / Main Image URL"
+                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <input
+                type="text"
+                name="image_url_2"
+                value={formData.image_url_2}
+                onChange={handleInputChange}
+                placeholder="View 2: Side / Detail Image URL (optional)"
+                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <input
+                type="text"
+                name="image_url_3"
+                value={formData.image_url_3}
+                onChange={handleInputChange}
+                placeholder="View 3: On-Model / Alternate URL (optional)"
                 className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
               />
             </div>

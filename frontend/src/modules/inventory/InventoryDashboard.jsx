@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { apiRequest } from '../../services/api.js';
 import { ItemFormModal } from './ItemFormModal.jsx';
 import { PurchaseModal } from './PurchaseModal.jsx';
@@ -307,7 +308,7 @@ export const InventoryDashboard = () => {
                         <div className="flex items-start gap-3">
                           {item.image_url ? (
                             <img
-                              src={item.image_url}
+                              src={resolveImageUrl(item.image_url)}
                               alt={item.name}
                               className="w-11 h-11 rounded-lg object-cover border border-neutral-200 flex-shrink-0"
                             />

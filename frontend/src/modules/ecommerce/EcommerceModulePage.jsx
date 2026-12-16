@@ -9,10 +9,13 @@ import {
   Check,
   Edit3,
   X,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { apiRequest } from '../../services/api.js';
+import StorefrontCustomizeModal from './StorefrontCustomizeModal.jsx';
+import { resolveImageUrl } from '../../utils/imageUrl.js';
 
 const toUrlSlug = (val) =>
   String(val || '')
@@ -26,6 +29,7 @@ export const EcommerceModulePage = () => {
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [showCustomizeModal, setShowCustomizeModal] = useState(false);
 
   // 1-Click Shop Name & Slug Editor
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -36,9 +40,9 @@ export const EcommerceModulePage = () => {
   const [editError, setEditError] = useState(null);
 
   useEffect(() => {
-    apiRequest('/placeholders/ecommerce-overview')
+    apiRequest('/shops/current/ecommerce-overview')
       .then((res) => {
-        if (res.success) setData(res.summary);
+        if (res.success) setData(res);
       })
       .catch(() => {});
   }, []);
@@ -138,14 +142,24 @@ export const EcommerceModulePage = () => {
             </button>
 
             {canEditShop && (
-              <button
-                type="button"
-                onClick={openEditModal}
-                className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5 text-neutral-500" />
-                <span>Edit Name & URL</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={openEditModal}
+                  className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-neutral-500" />
+                  <span>Edit Name &amp; URL</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomizeModal(true)}
+                  className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-neutral-500" />
+                  <span>Customize Storefront</span>
+                </button>
+              </>
             )}
 
             <a
@@ -167,65 +181,91 @@ export const EcommerceModulePage = () => {
               Published Items
             </span>
             <div className="text-2xl font-semibold text-neutral-900 mt-1">
-              {data?.published_products || 48}
+              {data?.metrics?.published_items ?? 0}
             </div>
-            <span className="text-[11px] text-neutral-400 mt-1 block">Synced with vault inventory</span>
+            <span className="text-[11px] text-neutral-400 mt-1 block">
+              {data?.metrics ? `${data.metrics.jewellery_count} Jewellery • ${data.metrics.stones_count} Stones` : 'Synced with vault inventory'}
+            </span>
           </div>
 
           <div className="bg-white rounded-2xl p-5 border border-neutral-200">
             <span className="text-[11px] font-medium text-neutral-500 block">
-              Active Online & Custom Orders
+              Active Online &amp; Custom Orders
             </span>
             <div className="text-2xl font-semibold text-neutral-900 mt-1">
-              {data?.pending_online_orders || 5}
+              {data?.metrics?.active_orders_and_inquiries ?? 0}
             </div>
-            <span className="text-[11px] text-neutral-400 mt-1 block">2 crafting • 3 insured transit</span>
+            <span className="text-[11px] text-neutral-400 mt-1 block">Storefront orders &amp; custom requests</span>
           </div>
 
           <div className="bg-white rounded-2xl p-5 border border-neutral-200">
             <span className="text-[11px] font-medium text-neutral-500 block">
-              Storefront Conversion
+              Registered Storefront Customers
             </span>
             <div className="text-2xl font-semibold text-neutral-900 mt-1">
-              {data?.cart_conversion_rate || '3.4%'}
+              {data?.metrics?.total_customers ?? 0}
             </div>
-            <span className="text-[11px] text-neutral-400 mt-1 block">Average order: ₹85,000</span>
+            <span className="text-[11px] text-neutral-400 mt-1 block">
+              Active cart value: {activeShop?.currency_symbol || '₹'}{Number(data?.metrics?.active_cart_value || 0).toLocaleString()}
+            </span>
           </div>
         </div>
 
-        {/* Orders, Manufacturing & Courier Tracking */}
+        {/* Orders & Custom Requests */}
         <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
           <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold text-neutral-900">
-                Orders, Custom Requests & Parcel Tracking
+                Recent Orders &amp; Custom Requests
               </h2>
               <p className="text-xs text-neutral-500">
-                Live crafting stages and third-party insured courier updates
+                Live storefront orders, product inquiries, and custom design requests
               </p>
             </div>
             <Truck className="w-4 h-4 text-neutral-400" />
           </div>
 
-          <div className="divide-y divide-neutral-100 text-xs">
-            {orders.map((ord) => (
-              <div key={ord.id} className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-semibold text-neutral-900">{ord.id}</span>
-                    <span className="text-neutral-400">•</span>
-                    <span className="font-medium text-neutral-800">{ord.customer}</span>
-                    <span className="text-neutral-400">•</span>
-                    <span className="text-neutral-500">{ord.type}</span>
+          {(!data?.recent_requests || data.recent_requests.length === 0) ? (
+            <div className="p-8 text-center text-xs text-neutral-500">
+              No storefront orders or custom requests yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-neutral-100 text-xs">
+              {data.recent_requests.map((req) => (
+                <div key={req.uid} className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    {req.reference_image && (
+                      <img
+                        src={resolveImageUrl(req.reference_image)}
+                        alt="Reference"
+                        className="w-10 h-10 rounded-lg object-contain border border-neutral-200 bg-neutral-50 p-0.5 flex-shrink-0"
+                      />
+                    )}
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-neutral-900">{req.uid}</span>
+                        <span className="text-neutral-400">•</span>
+                        <span className="font-medium text-neutral-800">{req.customer_name}</span>
+                        <span className="text-neutral-400">•</span>
+                        <span className="text-amber-800 font-medium">{req.type}</span>
+                      </div>
+                      <p className="text-neutral-600 mt-1 line-clamp-1">{req.summary}</p>
+                    </div>
                   </div>
-                  <p className="text-neutral-600 mt-1">{ord.stage}</p>
+                  <div className="flex items-center gap-3 self-start sm:self-center">
+                    {req.amount != null && (
+                      <span className="font-semibold text-neutral-900">
+                        {activeShop?.currency_symbol || '₹'}{Number(req.amount).toLocaleString()}
+                      </span>
+                    )}
+                    <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-neutral-100 text-neutral-700">
+                      {req.status}
+                    </span>
+                  </div>
                 </div>
-                <span className="text-[11px] font-medium text-neutral-500 self-start sm:self-center">
-                  ETA: {ord.eta}
-                </span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </main>
 
@@ -304,6 +344,14 @@ export const EcommerceModulePage = () => {
           </div>
         </div>
       )}
+      <StorefrontCustomizeModal
+        isOpen={showCustomizeModal}
+        onClose={() => setShowCustomizeModal(false)}
+        initialConfig={activeShop?.storefront_config}
+        onSaved={(updatedShop) => {
+          if (updatedShop) updateActiveShop(updatedShop);
+        }}
+      />
     </div>
   );
 };

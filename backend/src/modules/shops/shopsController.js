@@ -6,11 +6,68 @@ import {
 } from '../../config/modulesCatalog.js';
 
 let slugColumnEnsured = false;
+let storefrontColumnEnsured = false;
+let reviewsTableEnsured = false;
+
+const DEFAULT_STOREFRONT_CONFIG = {
+  nav_mode: 'item_group',
+  show_nav_links: true,
+  show_hero: true,
+  hero_headline: 'Timeless Craftsmanship in Gold & Rare Gemstones',
+  hero_subtext: 'Certified BIS hallmarked jewellery and natural gemstones crafted for generations.',
+  hero_cta_text: 'Explore Collection',
+  hero_image_url: '',
+  show_sidebar_filters: true,
+  show_footer: true,
+  footer_about: '',
+  social_links: {
+    instagram: '',
+    whatsapp: '',
+    facebook: '',
+    youtube: '',
+    pinterest: '',
+    website: '',
+  },
+};
+
+const mergeStorefrontConfig = (raw) => {
+  const cfg = raw && typeof raw === 'object' ? raw : {};
+  return {
+    ...DEFAULT_STOREFRONT_CONFIG,
+    ...cfg,
+    social_links: {
+      ...DEFAULT_STOREFRONT_CONFIG.social_links,
+      ...(cfg.social_links && typeof cfg.social_links === 'object' ? cfg.social_links : {}),
+    },
+  };
+};
 
 const ensurePreviousSlugsColumn = async () => {
   if (slugColumnEnsured) return;
   await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS previous_slugs TEXT[] DEFAULT '{}'`);
   slugColumnEnsured = true;
+};
+
+const ensureStorefrontConfigColumn = async () => {
+  if (storefrontColumnEnsured) return;
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS storefront_config JSONB DEFAULT '{}'::jsonb`);
+  storefrontColumnEnsured = true;
+};
+
+const ensureStorefrontReviewsTable = async () => {
+  if (reviewsTableEnsured) return;
+  await query(`
+    CREATE TABLE IF NOT EXISTS storefront_reviews (
+      id SERIAL PRIMARY KEY,
+      shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      item_id VARCHAR(36) NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+      reviewer_name VARCHAR(120) NOT NULL,
+      rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5),
+      comment TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  reviewsTableEnsured = true;
 };
 
 const sanitizeSlug = (raw) =>
@@ -27,6 +84,7 @@ export const getCurrentShop = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Shop ID context missing' });
     }
 
+    await ensureStorefrontConfigColumn();
     const shopResult = await query(`SELECT * FROM shops WHERE id = $1`, [shopId]);
     if (shopResult.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Shop not found' });
@@ -42,9 +100,13 @@ export const getCurrentShop = async (req, res) => {
       [shopId]
     );
 
+    const shopData = {
+      ...shopResult.rows[0],
+      storefront_config: mergeStorefrontConfig(shopResult.rows[0].storefront_config),
+    };
     res.json({
       success: true,
-      shop: shopResult.rows[0],
+      shop: shopData,
       modules: modulesResult.rows,
     });
   } catch (err) {
@@ -160,6 +222,7 @@ export const updateCurrentShop = async (req, res) => {
 export const getPublicShopBySlug = async (req, res) => {
   try {
     await ensurePreviousSlugsColumn();
+    await ensureStorefrontConfigColumn();
     const rawSlug = String(req.params.slug || '').trim().toLowerCase();
     if (!rawSlug) {
       return res.status(400).json({ success: false, message: 'Shop slug is required.' });
@@ -167,7 +230,7 @@ export const getPublicShopBySlug = async (req, res) => {
 
     let redirectedFrom = null;
     let shopRes = await query(
-      `SELECT id, name, slug, tagline, logo_url, banner_url, address, phone, currency, currency_symbol
+      `SELECT id, name, slug, tagline, logo_url, banner_url, address, phone, currency, currency_symbol, storefront_config
        FROM shops
        WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE`,
       [rawSlug]
@@ -175,7 +238,7 @@ export const getPublicShopBySlug = async (req, res) => {
 
     if (shopRes.rowCount === 0) {
       const oldRes = await query(
-        `SELECT id, name, slug, tagline, logo_url, banner_url, address, phone, currency, currency_symbol
+        `SELECT id, name, slug, tagline, logo_url, banner_url, address, phone, currency, currency_symbol, storefront_config
          FROM shops
          WHERE LOWER($1) = ANY(previous_slugs) AND is_active = TRUE
          LIMIT 1`,
@@ -191,9 +254,13 @@ export const getPublicShopBySlug = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Boutique storefront not found.' });
     }
 
-    const shop = shopRes.rows[0];
+    const shop = {
+      ...shopRes.rows[0],
+      storefront_config: mergeStorefrontConfig(shopRes.rows[0].storefront_config),
+    };
+    await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS images JSONB DEFAULT '[]'::jsonb`);
     const itemsRes = await query(
-      `SELECT id, sku, name, category, description, image_url, selling_price, current_stock, unit, status,
+      `SELECT id, sku, name, category, description, image_url, images, selling_price, current_stock, unit, status,
               metal_type, purity, gross_weight, net_weight, stone_weight, huid_hallmark,
               stone_type, shape_cut, color, clarity, carat_weight, treatment_origin, lab_certificate_no
        FROM inventory_items
@@ -202,15 +269,149 @@ export const getPublicShopBySlug = async (req, res) => {
       [shop.id]
     );
 
+    let reviews = [];
+    try {
+      await ensureStorefrontReviewsTable();
+      const reviewsRes = await query(
+        `SELECT id, item_id, reviewer_name, rating, comment, created_at
+         FROM storefront_reviews
+         WHERE shop_id = $1
+         ORDER BY created_at DESC
+         LIMIT 200`,
+        [shop.id]
+      );
+      reviews = reviewsRes.rows || [];
+    } catch (reviewErr) {
+      console.warn('[getPublicShopBySlug Reviews Warning]:', reviewErr.message);
+    }
+    const shopReviews = reviews.filter((r) => r.item_id === null);
+    const shop_rating = {
+      count: shopReviews.length,
+      average:
+        shopReviews.length > 0
+          ? Number((shopReviews.reduce((sum, r) => sum + Number(r.rating), 0) / shopReviews.length).toFixed(1))
+          : 0,
+    };
+
+    const item_ratings = {};
+    reviews.forEach((r) => {
+      if (r.item_id != null) {
+        if (!item_ratings[r.item_id]) {
+          item_ratings[r.item_id] = { total: 0, count: 0, average: 0 };
+        }
+        item_ratings[r.item_id].total += Number(r.rating);
+        item_ratings[r.item_id].count += 1;
+      }
+    });
+    Object.keys(item_ratings).forEach((key) => {
+      const entry = item_ratings[key];
+      entry.average = Number((entry.total / entry.count).toFixed(1));
+      delete entry.total;
+    });
+
     res.json({
       success: true,
       redirected_from: redirectedFrom,
       shop,
       items: itemsRes.rows,
+      reviews,
+      shop_rating,
+      item_ratings,
     });
   } catch (err) {
     console.error('[getPublicShopBySlug Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to load storefront', error: err.message });
+  }
+};
+
+export const createPublicShopReview = async (req, res) => {
+  try {
+    await ensurePreviousSlugsColumn();
+    await ensureStorefrontReviewsTable();
+    const rawSlug = String(req.params.slug || '').trim().toLowerCase();
+    const { item_id = null, reviewer_name, rating, comment = '' } = req.body || {};
+
+    if (!rawSlug) {
+      return res.status(400).json({ success: false, message: 'Shop slug is required.' });
+    }
+    if (!reviewer_name || !String(reviewer_name).trim()) {
+      return res.status(400).json({ success: false, message: 'Your name is required.' });
+    }
+    const numericRating = Number(rating);
+    if (!Number.isInteger(numericRating) || numericRating < 1 || numericRating > 5) {
+      return res.status(400).json({ success: false, message: 'Rating must be between 1 and 5.' });
+    }
+
+    let shopRes = await query(
+      `SELECT id FROM shops WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE`,
+      [rawSlug]
+    );
+    if (shopRes.rowCount === 0) {
+      shopRes = await query(
+        `SELECT id FROM shops WHERE LOWER($1) = ANY(previous_slugs) AND is_active = TRUE LIMIT 1`,
+        [rawSlug]
+      );
+    }
+    if (shopRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Boutique storefront not found.' });
+    }
+
+    const shopId = shopRes.rows[0].id;
+    const parsedItemId = item_id ? String(item_id).trim() : null;
+
+    const insertRes = await query(
+      `INSERT INTO storefront_reviews (shop_id, item_id, reviewer_name, rating, comment)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, item_id, reviewer_name, rating, comment, created_at`,
+      [shopId, parsedItemId, String(reviewer_name).trim(), numericRating, String(comment || '').trim()]
+    );
+
+    res.status(201).json({
+      success: true,
+      message: 'Thank you for your review!',
+      review: insertRes.rows[0],
+    });
+  } catch (err) {
+    console.error('[createPublicShopReview Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to submit review', error: err.message });
+  }
+};
+
+export const updateStorefrontConfig = async (req, res) => {
+  try {
+    await ensureStorefrontConfigColumn();
+    const shopId = req.shopId;
+    if (!shopId) {
+      return res.status(400).json({ success: false, message: 'Shop ID context missing' });
+    }
+
+    const mergedConfig = mergeStorefrontConfig(req.body || {});
+    const result = await query(
+      `UPDATE shops
+       SET storefront_config = $1::jsonb, updated_at = NOW()
+       WHERE id = $2
+       RETURNING *`,
+      [JSON.stringify(mergedConfig), shopId]
+    );
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Shop not found' });
+    }
+
+    const shopData = {
+      ...result.rows[0],
+      storefront_config: mergedConfig,
+    };
+
+    res.json({
+      success: true,
+      message: 'Storefront settings saved.',
+      shop: shopData,
+      storefront_config: mergedConfig,
+    });
+  } catch (err) {
+    console.error('[updateStorefrontConfig Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to save storefront settings', error: err.message });
   }
 };
 

@@ -16,6 +16,30 @@ import { ALL_MODULE_DEFS, renderModuleIcon } from '../../components/AppLauncherM
 export const PlatformAdminDashboard = () => {
   const { platformUser, platformLogout } = useAuth();
   const navigate = useNavigate();
+  const [credModalOpen, setCredModalOpen] = useState(false);
+  const [credForm, setCredForm] = useState({ user_id: platformUser?.user_id || 'admin', new_password: '' });
+  const [credMsg, setCredMsg] = useState('');
+  const [credSaving, setCredSaving] = useState(false);
+
+  const handleUpdateCredentials = async (e) => {
+    e.preventDefault();
+    setCredSaving(true);
+    setCredMsg('');
+    try {
+      const res = await apiRequest('/platform-admin/credentials', {
+        method: 'PUT',
+        body: JSON.stringify(credForm),
+      }, true);
+      if (res.success) {
+        setCredMsg('Credentials updated successfully.');
+        setCredForm((p) => ({ ...p, new_password: '' }));
+      }
+    } catch (err) {
+      setCredMsg(err.message || 'Failed to update credentials.');
+    } finally {
+      setCredSaving(false);
+    }
+  };
 
   const [shops, setShops] = useState([]);
   const [stats, setStats] = useState({
@@ -150,6 +174,17 @@ export const PlatformAdminDashboard = () => {
               {platformUser?.user_id}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCredMsg('');
+              setCredModalOpen(true);
+            }}
+            className="text-xs text-neutral-700 hover:text-neutral-900 bg-white border border-neutral-200 hover:bg-neutral-50 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+          >
+            Update Credentials
+          </button>
 
           <Link
             to="/launcher"
@@ -411,6 +446,58 @@ export const PlatformAdminDashboard = () => {
                   Create Boutique
                 </button>
               </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {credModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="bg-white border border-neutral-200 rounded-2xl max-w-sm w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-neutral-900">Update Admin Credentials</h3>
+              <button
+                type="button"
+                onClick={() => setCredModalOpen(false)}
+                className="text-xs text-neutral-500 hover:text-neutral-900 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            {credMsg && (
+              <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                {credMsg}
+              </div>
+            )}
+            <form onSubmit={handleUpdateCredentials} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-neutral-700 mb-1">New User ID *</label>
+                <input
+                  type="text"
+                  required
+                  value={credForm.user_id}
+                  onChange={(e) => setCredForm((p) => ({ ...p, user_id: e.target.value }))}
+                  className="w-full px-3 py-2 text-xs border border-neutral-200 rounded-lg focus:outline-none focus:border-amber-700"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-neutral-700 mb-1">New Password *</label>
+                <input
+                  type="password"
+                  required
+                  minLength={4}
+                  value={credForm.new_password}
+                  onChange={(e) => setCredForm((p) => ({ ...p, new_password: e.target.value }))}
+                  placeholder="Minimum 4 characters"
+                  className="w-full px-3 py-2 text-xs border border-neutral-200 rounded-lg focus:outline-none focus:border-amber-700"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={credSaving}
+                className="w-full py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {credSaving ? 'Saving...' : 'Save Credentials'}
+              </button>
             </form>
           </div>
         </div>

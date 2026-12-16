@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   platformLogin,
+  updatePlatformCredentials,
   getPlatformMe,
   getShops,
   createShop,
@@ -12,6 +13,7 @@ import { platformAdminGuard } from '../../middleware/platformAdminGuard.js';
 const router = Router();
 
 router.post('/login', platformLogin);
+router.put('/credentials', platformAdminGuard, updatePlatformCredentials);
 router.get('/me', platformAdminGuard, getPlatformMe);
 router.get('/stats', platformAdminGuard, getPlatformStats);
 router.get('/shops', platformAdminGuard, getShops);

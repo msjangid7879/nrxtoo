@@ -20,6 +20,88 @@ export const HrModulePage = () => {
   const [staffList, setStaffList] = useState([]);
   const [loadingStaff, setLoadingStaff] = useState(true);
 
+  // Live Family Portal HR data
+  const [familyEmployees, setFamilyEmployees] = useState([]);
+  const [familyLeaves, setFamilyLeaves] = useState([]);
+  const [familyGatepasses, setFamilyGatepasses] = useState([]);
+  const [familyAttendance, setFamilyAttendance] = useState([]);
+  const [hrRemarks, setHrRemarks] = useState({});
+  const [empForm, setEmpForm] = useState({ full_name: '', mobile_number: '', designation: 'Staff', pin: '' });
+  const [empSaving, setEmpSaving] = useState(false);
+  const [empMsg, setEmpMsg] = useState('');
+
+  useEffect(() => {
+    apiRequest('/shops/current/family-hr-overview')
+      .then((res) => {
+        if (res.success) {
+          setFamilyLeaves(res.leaves || []);
+          setFamilyGatepasses(res.gatepasses || []);
+          setFamilyAttendance(res.attendance || []);
+        }
+      })
+      .catch(() => {});
+
+    apiRequest('/shops/current/family-employees')
+      .then((res) => {
+        if (res.success) setFamilyEmployees(res.employees || []);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleFamilyLeaveAction = async (id, status) => {
+    const res = await apiRequest(`/shops/current/family-leaves/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status, hr_remarks: hrRemarks[`lv-${id}`] || '' }),
+    });
+    if (res.success) {
+      setFamilyLeaves((prev) => prev.map((l) => (l.id === id ? { ...l, status: res.leave.status, hr_remarks: res.leave.hr_remarks } : l)));
+    }
+  };
+
+  const handleFamilyGatepassAction = async (id, status) => {
+    const res = await apiRequest(`/shops/current/family-gatepasses/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status, hr_remarks: hrRemarks[`gp-${id}`] || '' }),
+    });
+    if (res.success) {
+      setFamilyGatepasses((prev) => prev.map((g) => (g.id === id ? { ...g, status: res.gatepass.status, hr_remarks: res.gatepass.hr_remarks } : g)));
+    }
+  };
+
+  const handleFamilyAttStatus = async (id, status) => {
+    const res = await apiRequest(`/shops/current/family-attendance/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    });
+    if (res.success) {
+      setFamilyAttendance((prev) => prev.map((a) => (a.id === id ? { ...a, status: res.record.status } : a)));
+    }
+  };
+
+  const handleSaveFamilyEmployee = async (e) => {
+    e.preventDefault();
+    setEmpSaving(true);
+    setEmpMsg('');
+    try {
+      const res = await apiRequest('/shops/current/family-employees', {
+        method: 'POST',
+        body: JSON.stringify(empForm),
+      });
+      if (res.success) {
+        setFamilyEmployees((prev) => {
+          const exists = prev.some((x) => x.id === res.employee.id);
+          return exists ? prev.map((x) => (x.id === res.employee.id ? res.employee : x)) : [res.employee, ...prev];
+        });
+        setEmpForm({ full_name: '', mobile_number: '', designation: 'Staff', pin: '' });
+        setEmpMsg('Employee Family credentials saved.');
+      }
+    } catch (err) {
+      setEmpMsg(err.message || 'Failed to save.');
+    } finally {
+      setEmpSaving(false);
+    }
+  };
+
   const isSeniorOrAdmin = role === 'ADMIN' || role === 'SENIOR_HR' || hasPermission('hr:manage');
   const canViewSalary = role === 'ADMIN' || role === 'SENIOR_HR' || hasPermission('hr:salary');
   const currency = activeShop?.currency_symbol || '₹';
@@ -194,6 +276,37 @@ export const HrModulePage = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 text-xs">
+                  {familyAttendance.map((row) => (
+                    <tr key={`fam-${row.id}`} className="bg-amber-50/20 hover:bg-amber-50/40">
+                      <td className="py-3.5 px-5">
+                        <div className="font-medium text-neutral-900">
+                          {row.full_name}{' '}
+                          <span className="ml-1.5 px-1.5 py-0.5 text-[10px] bg-amber-100 text-amber-800 rounded">Family</span>
+                        </div>
+                        <div className="text-[11px] text-neutral-500 font-mono">
+                          {row.mobile_number} • {new Date(row.att_date).toLocaleDateString()}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-neutral-700 font-mono">
+                        {row.check_in ? new Date(row.check_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                      </td>
+                      <td className="py-3.5 px-4 text-neutral-500 font-mono">
+                        {row.check_out ? new Date(row.check_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
+                      </td>
+                      <td className="py-3.5 px-5 text-right">
+                        <select
+                          value={row.status}
+                          onChange={(e) => handleFamilyAttStatus(row.id, e.target.value)}
+                          className="px-2 py-1 text-xs border border-neutral-200 rounded-lg bg-white"
+                        >
+                          <option>Present</option>
+                          <option>Late</option>
+                          <option>Half Day</option>
+                          <option>Absent</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
                   {attendanceRecords.map((row) => (
                     <tr key={row.id} className="hover:bg-neutral-50/70">
                       <td className="py-3.5 px-5">
@@ -304,6 +417,59 @@ export const HrModulePage = () => {
 
         {/* Tab 3: Leave Management */}
         {activeTab === 'leave' && (
+          <div className="space-y-6">
+            {familyLeaves.length > 0 && (
+              <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
+                <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-neutral-900">Employee Leave Requests (Family Portal)</h2>
+                  <span className="text-xs text-neutral-500">{familyLeaves.length} requests</span>
+                </div>
+                <div className="divide-y divide-neutral-100 text-xs">
+                  {familyLeaves.map((lv) => (
+                    <div key={lv.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-neutral-900">{lv.full_name}</span>
+                          <span className="font-mono text-neutral-500">{lv.mobile_number}</span>
+                          <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-neutral-100 text-neutral-700">
+                            {lv.status}
+                          </span>
+                        </div>
+                        <p className="text-neutral-600">
+                          {lv.leave_type} • {new Date(lv.from_date).toLocaleDateString()} &rarr; {new Date(lv.to_date).toLocaleDateString()}
+                        </p>
+                        {lv.reason && <p className="text-neutral-500">{lv.reason}</p>}
+                      </div>
+                      {lv.status === 'Pending' && (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            placeholder="HR remark..."
+                            value={hrRemarks[`lv-${lv.id}`] || ''}
+                            onChange={(e) => setHrRemarks((p) => ({ ...p, [`lv-${lv.id}`]: e.target.value }))}
+                            className="px-2.5 py-1.5 text-xs border border-neutral-200 rounded-lg w-36"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleFamilyLeaveAction(lv.id, 'Approved')}
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleFamilyLeaveAction(lv.id, 'Rejected')}
+                            className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg font-medium cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
             <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
               <div>
@@ -376,10 +542,67 @@ export const HrModulePage = () => {
               ))}
             </div>
           </div>
+          </div>
         )}
 
         {/* Tab 4: Digital Gatepasses */}
         {activeTab === 'gatepass' && (
+          <div className="space-y-6">
+            {familyGatepasses.length > 0 && (
+              <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
+                <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-neutral-900">Employee Gatepass Requests (Family Portal)</h2>
+                  <span className="text-xs text-neutral-500">{familyGatepasses.length} requests</span>
+                </div>
+                <div className="divide-y divide-neutral-100 text-xs">
+                  {familyGatepasses.map((gp) => (
+                    <div key={gp.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-neutral-900">{gp.full_name}</span>
+                          <span className="font-mono text-neutral-500">{gp.mobile_number}</span>
+                          <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                            {gp.purpose}
+                          </span>
+                          <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-neutral-100 text-neutral-700">
+                            {gp.status}
+                          </span>
+                        </div>
+                        <p className="text-neutral-600">
+                          Out: {gp.out_time} &rarr; Return: {gp.expected_return_time}
+                        </p>
+                        {gp.reason && <p className="text-neutral-500">{gp.reason}</p>}
+                      </div>
+                      {gp.status === 'Pending' && (
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            placeholder="HR remark..."
+                            value={hrRemarks[`gp-${gp.id}`] || ''}
+                            onChange={(e) => setHrRemarks((p) => ({ ...p, [`gp-${gp.id}`]: e.target.value }))}
+                            className="px-2.5 py-1.5 text-xs border border-neutral-200 rounded-lg w-36"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleFamilyGatepassAction(gp.id, 'Approved')}
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleFamilyGatepassAction(gp.id, 'Rejected')}
+                            className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg font-medium cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
             <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
               <div>
@@ -453,10 +676,70 @@ export const HrModulePage = () => {
               </table>
             </div>
           </div>
+          </div>
         )}
 
         {/* Tab 5: Staff Directory (View-Only Roster) */}
         {activeTab === 'directory' && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
+              <div>
+                <h2 className="text-sm font-semibold text-neutral-900">Family Portal Credentials (Mobile + PIN)</h2>
+                <p className="text-xs text-neutral-500">Add or reset an employee&apos;s mobile number and PIN for /family login.</p>
+              </div>
+              {empMsg && <p className="text-xs font-medium text-amber-800">{empMsg}</p>}
+              <form onSubmit={handleSaveFamilyEmployee} className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 text-xs">
+                <input
+                  type="text"
+                  required
+                  placeholder="Full Name *"
+                  value={empForm.full_name}
+                  onChange={(e) => setEmpForm((p) => ({ ...p, full_name: e.target.value }))}
+                  className="px-3 py-2 border border-neutral-200 rounded-lg"
+                />
+                <input
+                  type="tel"
+                  required
+                  placeholder="Mobile Number *"
+                  value={empForm.mobile_number}
+                  onChange={(e) => setEmpForm((p) => ({ ...p, mobile_number: e.target.value }))}
+                  className="px-3 py-2 border border-neutral-200 rounded-lg"
+                />
+                <input
+                  type="text"
+                  placeholder="Designation"
+                  value={empForm.designation}
+                  onChange={(e) => setEmpForm((p) => ({ ...p, designation: e.target.value }))}
+                  className="px-3 py-2 border border-neutral-200 rounded-lg"
+                />
+                <input
+                  type="password"
+                  required
+                  placeholder="PIN / Password *"
+                  value={empForm.pin}
+                  onChange={(e) => setEmpForm((p) => ({ ...p, pin: e.target.value }))}
+                  className="px-3 py-2 border border-neutral-200 rounded-lg"
+                />
+                <button
+                  type="submit"
+                  disabled={empSaving}
+                  className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white font-medium rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {empSaving ? 'Saving...' : 'Save Employee'}
+                </button>
+              </form>
+              {familyEmployees.length > 0 && (
+                <div className="pt-2 border-t border-neutral-100 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  {familyEmployees.map((fe) => (
+                    <div key={fe.id} className="bg-neutral-50 border border-neutral-200 rounded-xl p-3">
+                      <div className="font-semibold text-neutral-900">{fe.full_name}</div>
+                      <div className="text-neutral-500 font-mono text-[11px]">{fe.mobile_number}</div>
+                      <div className="text-neutral-400 text-[11px]">{fe.designation}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
             <div className="px-6 py-4 border-b border-neutral-100">
               <h2 className="text-sm font-semibold text-neutral-900">Showroom Staff Directory</h2>
@@ -497,6 +780,7 @@ export const HrModulePage = () => {
                 </tbody>
               </table>
             </div>
+          </div>
           </div>
         )}
       </main>

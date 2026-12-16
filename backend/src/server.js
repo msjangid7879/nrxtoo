@@ -15,7 +15,16 @@ import inventoryRoutes from './modules/inventory/inventoryRoutes.js';
 import transactionsRoutes from './modules/transactions/transactionsRoutes.js';
 import placeholdersRoutes from './modules/placeholders/placeholdersRoutes.js';
 import fmsRoutes from './modules/fms/fmsRoutes.js';
-import { getPublicShopBySlug } from './modules/shops/shopsController.js';
+import { getPublicShopBySlug, createPublicShopReview } from './modules/shops/shopsController.js';
+import {
+  registerStorefrontCustomer,
+  loginStorefrontCustomer,
+  getStorefrontCustomerMe,
+  syncStorefrontCustomerCart,
+  createPublicStorefrontInquiry,
+} from './modules/storefront/storefrontCustomerController.js';
+import familyRoutes from './modules/family/familyRoutes.js';
+import superAdminRoutes from './modules/superAdmin/superAdminRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,6 +70,14 @@ app.use('/api/transactions', transactionsRoutes);
 app.use('/api/placeholders', placeholdersRoutes);
 app.use('/api/fms', fmsRoutes);
 app.get('/api/public/shop/:slug', getPublicShopBySlug);
+app.post('/api/public/shop/:slug/reviews', createPublicShopReview);
+app.post('/api/public/shop/:slug/customers/register', registerStorefrontCustomer);
+app.post('/api/public/shop/:slug/customers/login', loginStorefrontCustomer);
+app.get('/api/public/shop/:slug/customers/me', getStorefrontCustomerMe);
+app.put('/api/public/shop/:slug/customers/cart', syncStorefrontCustomerCart);
+app.post('/api/public/shop/:slug/inquiries', createPublicStorefrontInquiry);
+app.use('/api/family', familyRoutes);
+app.use('/api/super-admin', superAdminRoutes);
 
 // Global Error Handler
 app.use(errorHandler);

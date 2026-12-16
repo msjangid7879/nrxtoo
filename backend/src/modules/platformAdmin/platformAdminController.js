@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { query } from '../../database/db.js';
@@ -8,8 +9,44 @@ import {
   ensureShopModules,
 } from '../../config/modulesCatalog.js';
 
+let defaultPlatformAdminEnsured = false;
+
+const ensureDefaultPlatformAdmin = async () => {
+  if (defaultPlatformAdminEnsured) return;
+  await query(`
+    CREATE TABLE IF NOT EXISTS platform_users (
+      id VARCHAR(36) PRIMARY KEY,
+      user_id VARCHAR(100) UNIQUE NOT NULL,
+      email VARCHAR(180),
+      full_name VARCHAR(255),
+      password_hash TEXT NOT NULL,
+      role VARCHAR(60) DEFAULT 'PLATFORM_SUPER_ADMIN',
+      is_active BOOLEAN DEFAULT TRUE,
+      created_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  await query(`ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS user_id VARCHAR(100)`);
+  await query(`ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS email VARCHAR(180)`);
+  await query(`ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS full_name VARCHAR(255)`);
+  await query(`ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS role VARCHAR(60) DEFAULT 'PLATFORM_SUPER_ADMIN'`);
+  await query(`ALTER TABLE platform_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE`);
+
+  const existing = await query(`SELECT id FROM platform_users LIMIT 1`);
+  if (existing.rowCount === 0) {
+    const hash = await bcrypt.hash('admin', 10);
+    await query(
+      `INSERT INTO platform_users (id, user_id, email, full_name, password_hash, role, is_active)
+       VALUES ($1, $2, $3, $4, $5, 'PLATFORM_SUPER_ADMIN', TRUE)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [crypto.randomUUID(), 'admin', 'admin@nrxtoo.com', 'Platform Super Admin', hash]
+    );
+  }
+  defaultPlatformAdminEnsured = true;
+};
+
 export const platformLogin = async (req, res) => {
   try {
+    await ensureDefaultPlatformAdmin();
     const { user_id, password } = req.body;
 
     if (!user_id || !password) {
@@ -70,6 +107,31 @@ export const platformLogin = async (req, res) => {
   } catch (err) {
     console.error('[Platform Login Error]:', err);
     res.status(500).json({ success: false, message: 'Internal server error', error: err.message });
+  }
+};
+
+export const updatePlatformCredentials = async (req, res) => {
+  try {
+    const { user_id, new_password } = req.body || {};
+    if (!user_id || !String(user_id).trim()) {
+      return res.status(400).json({ success: false, message: 'User ID is required.' });
+    }
+    if (!new_password || String(new_password).length < 4) {
+      return res.status(400).json({ success: false, message: 'New password must be at least 4 characters.' });
+    }
+    const cleanUserId = String(user_id).trim().toLowerCase();
+    const hash = await bcrypt.hash(String(new_password), 10);
+    const updated = await query(
+      `UPDATE platform_users SET user_id = $1, password_hash = $2 WHERE id = $3 RETURNING id, user_id, email, full_name, role`,
+      [cleanUserId, hash, req.user.userId]
+    );
+    if (updated.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Platform admin account not found.' });
+    }
+    res.json({ success: true, message: 'Credentials updated successfully.', admin: updated.rows[0] });
+  } catch (err) {
+    console.error('[updatePlatformCredentials Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to update credentials', error: err.message });
   }
 };
 

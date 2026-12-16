@@ -94,7 +94,7 @@ export const HomePage = ({ scrollTo }) => {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-12">
           <div className="max-w-2xl">
             <h2 className="text-2xl sm:text-3xl font-bold text-neutral-900 font-serif">
-              Seven Modular Applications
+              Eight Modular Applications
             </h2>
             <p className="text-sm text-neutral-500 mt-2">
               Each module has a dedicated workspace and clear role boundaries, connected through a single 9-dots app switcher.

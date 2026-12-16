@@ -489,4 +489,36 @@ export const PRODUCTS_DATA = [
       { spec: 'Run Records', detail: 'Inventory SKU quick-fill or custom job references with full step audit logs' },
     ],
   },
+  {
+    slug: 'family',
+    name: 'Family (Employee Self-Service)',
+    shortTitle: 'Family',
+    tagline: 'Employee mobile-number login for attendance, leaves & gatepasses.',
+    description:
+      'Dedicated self-service portal (/family) where each shop’s staff members sign in with their mobile number and PIN to punch daily attendance, apply for leave, and request gatepasses synced live with HR Management.',
+    icon: 'Users',
+    highlights: [
+      'Mobile number + PIN login with multi-shop selection',
+      'Daily Check-In / Check-Out attendance log',
+      'Leave applications & gatepass requests synced with HR',
+    ],
+    overview:
+      'Family empowers showroom and workshop staff to manage their own attendance, leave requests, and gatepasses from any device without needing full ERP access.',
+    keyFeatures: [
+      { title: 'Mobile-Number Login', detail: 'Compulsory mobile number + PIN authentication isolated per shop.' },
+      { title: 'Daily Attendance', detail: 'One-tap Check-In / Check-Out with 30-day personal attendance history.' },
+      { title: 'Leave & Gatepass Sync', detail: 'Submit leave or gatepass requests and view live HR approval status.' },
+    ],
+    howItWorks: [
+      { step: '01', title: 'HR Issues PIN', description: 'HR sets the employee’s mobile number and PIN in Staff Directory.' },
+      { step: '02', title: 'Employee Signs In', description: 'Staff logs in at /family using their mobile number and PIN.' },
+      { step: '03', title: 'Punch & Request', description: 'Check in/out daily or submit leave and gatepass requests.' },
+      { step: '04', title: 'Live HR Sync', description: 'HR approves or rejects requests in /hr with instant status updates.' },
+    ],
+    specifications: [
+      { spec: 'Portal Route', detail: '/family (standalone employee self-service)' },
+      { spec: 'Auth Method', detail: 'Mobile Number + PIN / Password' },
+      { spec: 'HR Sync', detail: 'Real-time sync with /hr Attendance, Leaves & Gatepasses' },
+    ],
+  },
 ];
