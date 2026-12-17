@@ -50,6 +50,20 @@ export const DEFAULT_SHOP_MODULES = [
     icon: 'GitBranch',
     defaultEnabled: true,
   },
+  {
+    key: 'family',
+    name: 'Family',
+    description: 'Employee self-service for attendance, leaves & gatepasses',
+    icon: 'Users',
+    defaultEnabled: true,
+  },
+  {
+    key: 'chats',
+    name: 'Chats',
+    description: 'Role-based team messaging, groups & client escalations',
+    icon: 'MessageSquare',
+    defaultEnabled: true,
+  },
 ];
 
 export const ALL_USER_PERMISSIONS = [
@@ -81,7 +95,9 @@ export const MODULE_ORDER_SQL = `
     WHEN 'accounting' THEN 5 
     WHEN 'ecommerce' THEN 6 
     WHEN 'fms' THEN 7 
-    ELSE 8 
+    WHEN 'family' THEN 8 
+    WHEN 'chats' THEN 9 
+    ELSE 10 
   END
 `;
 

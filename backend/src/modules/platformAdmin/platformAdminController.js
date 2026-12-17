@@ -314,3 +314,84 @@ export const getPlatformStats = async (_req, res) => {
     res.status(500).json({ success: false, message: 'Failed to fetch platform stats', error: err.message });
   }
 };
+
+let modulePricingEnsured = false;
+
+const DEFAULT_MODULE_PRICING = [
+  { module_key: 'inventory', module_name: 'Shop & Inventory', monthly_price: 999, yearly_price: 9990, is_included_default: true, description: 'Vault, hallmark gold & gemstone stock' },
+  { module_key: 'admin', module_name: 'Admin Panel', monthly_price: 0, yearly_price: 0, is_included_default: true, description: 'Roles, staff access & module visibility' },
+  { module_key: 'hr', module_name: 'HR Management', monthly_price: 499, yearly_price: 4990, is_included_default: true, description: 'Attendance, payroll, leave & gatepasses' },
+  { module_key: 'clients', module_name: 'Client & Catalogue Portal', monthly_price: 499, yearly_price: 4990, is_included_default: true, description: 'VIP clients, private links & inquiries' },
+  { module_key: 'billing', module_name: 'Accounting & Billing', monthly_price: 799, yearly_price: 7990, is_included_default: true, description: 'GST invoices, challans & e-way bills' },
+  { module_key: 'ecommerce', module_name: 'Online Shop & E-Commerce', monthly_price: 1499, yearly_price: 14990, is_included_default: true, description: 'Boutique storefront & custom orders' },
+  { module_key: 'fms', module_name: 'Flow Chart Management (FMS)', monthly_price: 699, yearly_price: 6990, is_included_default: true, description: 'QC workflows & branching runs' },
+  { module_key: 'family', module_name: 'Family', monthly_price: 299, yearly_price: 2990, is_included_default: true, description: 'Employee mobile login for attendance & leaves' },
+  { module_key: 'chats', module_name: 'Chats', monthly_price: 299, yearly_price: 2990, is_included_default: true, description: 'Role-based team messaging & escalations' },
+];
+
+export const ensureModulePricingTable = async () => {
+  if (modulePricingEnsured) return;
+  await query(`
+    CREATE TABLE IF NOT EXISTS module_pricing (
+      module_key VARCHAR(60) PRIMARY KEY,
+      module_name VARCHAR(120) NOT NULL,
+      monthly_price NUMERIC(12, 2) NOT NULL DEFAULT 0,
+      yearly_price NUMERIC(12, 2),
+      is_included_default BOOLEAN DEFAULT TRUE,
+      description TEXT,
+      updated_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  for (const mod of DEFAULT_MODULE_PRICING) {
+    await query(
+      `INSERT INTO module_pricing (module_key, module_name, monthly_price, yearly_price, is_included_default, description)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (module_key) DO NOTHING`,
+      [mod.module_key, mod.module_name, mod.monthly_price, mod.yearly_price, mod.is_included_default, mod.description]
+    );
+  }
+  modulePricingEnsured = true;
+};
+
+export const getModulePricing = async (_req, res) => {
+  try {
+    await ensureModulePricingTable();
+    const rowsRes = await query(`SELECT * FROM module_pricing ORDER BY module_key ASC`);
+    res.json({ success: true, pricing: rowsRes.rows || [] });
+  } catch (err) {
+    console.error('[getModulePricing Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to load module pricing', error: err.message });
+  }
+};
+
+export const updateModulePricing = async (req, res) => {
+  try {
+    await ensureModulePricingTable();
+    const { items } = req.body || {};
+    const list = Array.isArray(items) ? items : [req.body];
+
+    for (const item of list) {
+      if (!item?.module_key) continue;
+      await query(
+        `UPDATE module_pricing
+         SET monthly_price = COALESCE($1, monthly_price),
+             yearly_price = COALESCE($2, yearly_price),
+             is_included_default = COALESCE($3, is_included_default),
+             updated_at = NOW()
+         WHERE module_key = $4`,
+        [
+          item.monthly_price !== undefined ? Number(item.monthly_price) : null,
+          item.yearly_price !== undefined ? Number(item.yearly_price) : null,
+          item.is_included_default !== undefined ? Boolean(item.is_included_default) : null,
+          String(item.module_key),
+        ]
+      );
+    }
+
+    const rowsRes = await query(`SELECT * FROM module_pricing ORDER BY module_key ASC`);
+    res.json({ success: true, message: 'Module pricing updated.', pricing: rowsRes.rows || [] });
+  } catch (err) {
+    console.error('[updateModulePricing Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to update module pricing', error: err.message });
+  }
+};

@@ -67,6 +67,12 @@ export const ALL_MODULE_DEFS = [
     description: 'Employee self-service for attendance, leaves & gatepasses',
     path: '/family',
   },
+  {
+    key: 'chats',
+    title: 'Chats',
+    description: 'Team channels, direct messages & client escalations',
+    path: '/chats',
+  },
 ];
 
 export const renderModuleIcon = (key, className = 'w-5 h-5') => {
@@ -87,6 +93,8 @@ export const renderModuleIcon = (key, className = 'w-5 h-5') => {
       return <GitBranch className={className} />;
     case 'family':
       return <Users className={className} />;
+    case 'chats':
+      return <BookOpen className={className} />;
     default:
       return <Gem className={className} />;
   }
@@ -101,6 +109,7 @@ const SHORT_LABELS = {
   ecommerce: 'Store',
   fms: 'FMS',
   family: 'Family',
+  chats: 'Chats',
 };
 
 export const AppLauncherModal = ({ isOpen, onClose }) => {

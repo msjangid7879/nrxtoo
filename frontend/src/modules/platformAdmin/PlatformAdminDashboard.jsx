@@ -20,10 +20,13 @@ export const PlatformAdminDashboard = () => {
   const [credForm, setCredForm] = useState({ user_id: platformUser?.user_id || 'admin', new_password: '' });
   const [credMsg, setCredMsg] = useState('');
   const [credSaving, setCredSaving] = useState(false);
-  const [adminTab, setAdminTab] = useState('shops'); // 'shops' | 'tickets'
+  const [adminTab, setAdminTab] = useState('shops'); // 'shops' | 'tickets' | 'pricing'
   const [helpTickets, setHelpTickets] = useState([]);
   const [ticketReplies, setTicketReplies] = useState({});
   const [ticketStatuses, setTicketStatuses] = useState({});
+  const [modulePricing, setModulePricing] = useState([]);
+  const [pricingSaving, setPricingSaving] = useState(false);
+  const [pricingMsg, setPricingMsg] = useState('');
 
   useEffect(() => {
     apiRequest('/platform-admin/help-tickets', {}, true)
@@ -33,7 +36,34 @@ export const PlatformAdminDashboard = () => {
         }
       })
       .catch(() => {});
+
+    apiRequest('/module-pricing')
+      .then((res) => {
+        if (res.success && Array.isArray(res.pricing)) {
+          setModulePricing(res.pricing);
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  const handleSavePricing = async () => {
+    setPricingSaving(true);
+    setPricingMsg('');
+    try {
+      const res = await apiRequest('/platform-admin/module-pricing', {
+        method: 'PUT',
+        body: JSON.stringify({ items: modulePricing }),
+      }, true);
+      if (res.success) {
+        setModulePricing(res.pricing || modulePricing);
+        setPricingMsg('Module pricing saved.');
+      }
+    } catch {
+      setPricingMsg('Failed to save pricing.');
+    } finally {
+      setPricingSaving(false);
+    }
+  };
 
   const handleSaveTicketAdmin = async (id, currentStatus, currentReply) => {
     try {
@@ -260,7 +290,94 @@ export const PlatformAdminDashboard = () => {
           >
             Help Tickets ({helpTickets.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setAdminTab('pricing')}
+            className={`px-4 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+              adminTab === 'pricing' ? 'bg-amber-700 text-white' : 'bg-white border border-neutral-200 text-neutral-700'
+            }`}
+          >
+            Module Pricing
+          </button>
         </div>
+
+        {adminTab === 'pricing' && (
+          <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-semibold text-neutral-900">Module-Wise Pricing (INR)</h2>
+                <p className="text-xs text-neutral-500">Configure monthly &amp; yearly pricing and default inclusion per module.</p>
+              </div>
+              <div className="flex items-center gap-3">
+                {pricingMsg && <span className="text-xs font-medium text-amber-800">{pricingMsg}</span>}
+                <button
+                  type="button"
+                  onClick={handleSavePricing}
+                  disabled={pricingSaving}
+                  className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  {pricingSaving ? 'Saving...' : 'Save All Pricing'}
+                </button>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase">
+                    <th className="py-3 px-5">Module</th>
+                    <th className="py-3 px-4">Monthly (₹)</th>
+                    <th className="py-3 px-4">Yearly (₹)</th>
+                    <th className="py-3 px-5 text-right">Included by Default</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100">
+                  {modulePricing.map((mod, idx) => (
+                    <tr key={mod.module_key}>
+                      <td className="py-3 px-5">
+                        <div className="font-semibold text-neutral-900">{mod.module_name}</div>
+                        <div className="text-[11px] text-neutral-400 font-mono">{mod.module_key}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <input
+                          type="number"
+                          min="0"
+                          value={mod.monthly_price ?? 0}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setModulePricing((prev) => prev.map((m, i) => (i === idx ? { ...m, monthly_price: val } : m)));
+                          }}
+                          className="w-28 px-2.5 py-1.5 border border-neutral-200 rounded-lg font-mono"
+                        />
+                      </td>
+                      <td className="py-3 px-4">
+                        <input
+                          type="number"
+                          min="0"
+                          value={mod.yearly_price ?? 0}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setModulePricing((prev) => prev.map((m, i) => (i === idx ? { ...m, yearly_price: val } : m)));
+                          }}
+                          className="w-28 px-2.5 py-1.5 border border-neutral-200 rounded-lg font-mono"
+                        />
+                      </td>
+                      <td className="py-3 px-5 text-right">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(mod.is_included_default)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setModulePricing((prev) => prev.map((m, i) => (i === idx ? { ...m, is_included_default: checked } : m)));
+                          }}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {adminTab === 'tickets' && (
           <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
@@ -402,6 +519,14 @@ export const PlatformAdminDashboard = () => {
                 });
               }
 
+              const pricingByKey = {};
+              modulePricing.forEach((p) => {
+                pricingByKey[p.module_key] = p;
+              });
+              const activeKeys = Object.keys(modulesMap).filter((k) => modulesMap[k]);
+              const monthlyTotal = activeKeys.reduce((sum, k) => sum + Number(pricingByKey[k]?.monthly_price || 0), 0);
+              const yearlyTotal = activeKeys.reduce((sum, k) => sum + Number(pricingByKey[k]?.yearly_price || 0), 0);
+
               return (
                 <div
                   key={shop.id}
@@ -430,6 +555,9 @@ export const PlatformAdminDashboard = () => {
                         </div>
                         <p className="text-xs text-neutral-500 mt-0.5">
                           Staff: {shop.user_count || 0} • Items: {shop.item_count || 0} • GSTIN: {shop.gstin || 'N/A'}
+                        </p>
+                        <p className="text-xs text-amber-800 font-medium mt-1">
+                          {activeKeys.length} Active Modules • ₹{monthlyTotal.toLocaleString()}/mo (₹{yearlyTotal.toLocaleString()}/yr)
                         </p>
                       </div>
                     </div>

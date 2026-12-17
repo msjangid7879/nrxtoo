@@ -13,6 +13,7 @@ import {
   getAllHelpTicketsAdmin,
   updateHelpTicketAdmin,
 } from '../helpTickets/helpTicketsController.js';
+import { updateModulePricing } from './platformAdminController.js';
 
 const router = Router();
 
@@ -25,5 +26,6 @@ router.post('/shops', platformAdminGuard, createShop);
 router.post('/shops/:shopId/modules/toggle', platformAdminGuard, toggleModule);
 router.get('/help-tickets', platformAdminGuard, getAllHelpTicketsAdmin);
 router.patch('/help-tickets/:id', platformAdminGuard, updateHelpTicketAdmin);
+router.put('/module-pricing', platformAdminGuard, updateModulePricing);
 
 export default router;

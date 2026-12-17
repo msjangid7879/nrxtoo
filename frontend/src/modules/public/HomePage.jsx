@@ -19,7 +19,19 @@ import { PRODUCTS_DATA } from '../../data/productsData.js';
 export const HomePage = ({ scrollTo }) => {
   const location = useLocation();
   const [activeSlug, setActiveSlug] = useState(PRODUCTS_DATA[0]?.slug || 'shop-inventory');
+  const [modulePricing, setModulePricing] = useState([]);
+  const [billingCycle, setBillingCycle] = useState('monthly'); // 'monthly' | 'yearly'
   const stripRef = useRef(null);
+
+  useEffect(() => {
+    const apiBase = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+    fetch(`${apiBase}/module-pricing`)
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.success && Array.isArray(res.pricing)) setModulePricing(res.pricing);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     document.title = 'NRXTOO — Jewellery & Stones Suite';
@@ -186,7 +198,7 @@ export const HomePage = ({ scrollTo }) => {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-12">
           <div className="max-w-2xl">
             <h2 className="text-2xl sm:text-3xl font-bold text-neutral-900 font-serif">
-              Eight Modular Applications
+              Modular Applications
             </h2>
             <p className="text-sm text-neutral-500 mt-2">
               Each module has a dedicated workspace and clear role boundaries, connected through a single 9-dots app switcher.
@@ -261,6 +273,68 @@ export const HomePage = ({ scrollTo }) => {
           </div>
         </div>
       </section>
+
+      {/* Module-Wise Pricing Section */}
+      {modulePricing.length > 0 && (
+        <section id="pricing-section" className="py-16 bg-neutral-50 border-t border-neutral-200">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-8">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+              <div>
+                <h2 className="text-2xl sm:text-3xl font-bold text-neutral-900 font-serif">
+                  Module-Wise Pricing
+                </h2>
+                <p className="text-sm text-neutral-500 mt-1">
+                  Pay only for the modules your jewellery showroom or atelier needs.
+                </p>
+              </div>
+              <div className="inline-flex items-center bg-white border border-neutral-200 rounded-xl p-1 self-start">
+                <button
+                  type="button"
+                  onClick={() => setBillingCycle('monthly')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
+                    billingCycle === 'monthly' ? 'bg-amber-700 text-white' : 'text-neutral-600'
+                  }`}
+                >
+                  Monthly
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillingCycle('yearly')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
+                    billingCycle === 'yearly' ? 'bg-amber-700 text-white' : 'text-neutral-600'
+                  }`}
+                >
+                  Yearly
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {modulePricing.map((mod) => {
+                const price = billingCycle === 'yearly' ? Number(mod.yearly_price || 0) : Number(mod.monthly_price || 0);
+                return (
+                  <div key={mod.module_key} className="bg-white border border-neutral-200 rounded-2xl p-5 flex flex-col justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-neutral-900">{mod.module_name}</h3>
+                      <p className="text-xs text-neutral-500 mt-1">{mod.description}</p>
+                    </div>
+                    <div className="pt-3 border-t border-neutral-100 flex items-baseline justify-between">
+                      <span className="text-lg font-semibold text-neutral-900 font-mono">
+                        {price === 0 ? 'Included' : `₹${price.toLocaleString()}`}
+                      </span>
+                      {price > 0 && (
+                        <span className="text-[11px] text-neutral-400">
+                          /{billingCycle === 'yearly' ? 'year' : 'month'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
 
       <PublicFooter />
     </div>

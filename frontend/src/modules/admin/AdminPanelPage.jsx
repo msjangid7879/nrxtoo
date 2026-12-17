@@ -75,6 +75,7 @@ export const AdminPanelPage = () => {
 
   const [users, setUsers] = useState([]);
   const [shopModules, setShopModules] = useState([]);
+  const [modulePricing, setModulePricing] = useState([]);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState(null);
 
@@ -137,6 +138,11 @@ export const AdminPanelPage = () => {
 
   useEffect(() => {
     loadAdminData();
+    apiRequest('/module-pricing')
+      .then((res) => {
+        if (res.success && Array.isArray(res.pricing)) setModulePricing(res.pricing);
+      })
+      .catch(() => {});
   }, []);
 
   const handleSelectUserForPerms = (u) => {
@@ -561,6 +567,19 @@ export const AdminPanelPage = () => {
                 <p className="text-xs text-neutral-500 mt-0.5">
                   Show or hide modules in the App Launcher and navigation bar for {activeShop?.name}.
                 </p>
+                {modulePricing.length > 0 && (
+                  <p className="text-xs font-medium text-amber-800 mt-1">
+                    Active Modules Monthly Total: ₹
+                    {shopModules
+                      .filter((m) => m.is_enabled)
+                      .reduce((sum, m) => {
+                        const p = modulePricing.find((x) => x.module_key === m.module_key);
+                        return sum + Number(p?.monthly_price || 0);
+                      }, 0)
+                      .toLocaleString()}
+                    /mo
+                  </p>
+                )}
               </div>
 
               <button
@@ -580,8 +599,17 @@ export const AdminPanelPage = () => {
                     className="py-4 flex items-center justify-between gap-4"
                   >
                     <div>
-                      <h4 className="text-sm font-medium text-neutral-900">
-                        {mod.module_name}
+                      <h4 className="text-sm font-medium text-neutral-900 flex items-center gap-2">
+                        <span>{mod.module_name}</span>
+                        {(() => {
+                          const p = modulePricing.find((x) => x.module_key === mod.module_key);
+                          if (!p) return null;
+                          return (
+                            <span className="text-[11px] font-mono font-normal text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md">
+                              {Number(p.monthly_price) === 0 ? 'Included' : `₹${Number(p.monthly_price).toLocaleString()}/mo`}
+                            </span>
+                          );
+                        })()}
                       </h4>
                       <p className="text-xs text-neutral-500 mt-0.5">
                         {mod.description}

@@ -523,4 +523,37 @@ export const PRODUCTS_DATA = [
       { spec: 'HR Sync', detail: 'Real-time sync with /hr Attendance, Leaves & Gatepasses' },
     ],
   },
+  {
+    slug: 'chats',
+    title: 'Chats',
+    name: 'Chats',
+    shortTitle: 'Chats',
+    tagline: 'Role-based team messaging, groups & client escalations.',
+    description:
+      'Internal team channels, direct messages, and policy-controlled client escalations with SKU/Order reference tags and Admin permission controls.',
+    iconName: 'BookOpen',
+    icon: 'BookOpen',
+    highlights: [
+      'Role-based DM rules (restrict Employee-to-Client DMs by default)',
+      'Group channels & announcement-only broadcast rooms',
+      'Client message flagging & Admin escalation review',
+    ],
+    overview:
+      'Chats keeps showroom, workshop, HR, and management teams connected in one per-shop workspace with clear communication boundaries.',
+    keyFeatures: [
+      { title: 'Permission Controls', detail: 'Admins can toggle Employee-to-Client and Employee-to-Employee DM rules.' },
+      { title: 'Reference Tagging', detail: 'Attach SKU, Invoice, or Gatepass IDs directly to chat messages.' },
+      { title: 'Flag to Admin', detail: 'Clients and staff can flag messages for immediate Admin review.' },
+    ],
+    howItWorks: [
+      { step: '01', title: 'Set Rules', description: 'Admin configures DM and escalation rules in Chat Permissions.' },
+      { step: '02', title: 'Start Chat or Group', description: 'Create DMs or team groups from the shop directory.' },
+      { step: '03', title: 'Tag & Collaborate', description: 'Reference SKUs or invoices right inside the conversation.' },
+      { step: '04', title: 'Escalate if Needed', description: 'Flagged messages surface immediately for Admin action.' },
+    ],
+    specifications: [
+      { spec: 'Portal Route', detail: '/chats & /family (My Chats)' },
+      { spec: 'Isolation', detail: 'Strict per-shop room & message isolation' },
+    ],
+  },
 ];

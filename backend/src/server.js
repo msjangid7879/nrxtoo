@@ -26,6 +26,8 @@ import {
 import familyRoutes from './modules/family/familyRoutes.js';
 import superAdminRoutes from './modules/superAdmin/superAdminRoutes.js';
 import helpTicketsRoutes from './modules/helpTickets/helpTicketsRoutes.js';
+import chatsRoutes from './modules/chats/chatsRoutes.js';
+import { getModulePricing } from './modules/platformAdmin/platformAdminController.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -80,6 +82,8 @@ app.post('/api/public/shop/:slug/inquiries', createPublicStorefrontInquiry);
 app.use('/api/family', familyRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/help-tickets', helpTicketsRoutes);
+app.use('/api/chats', chatsRoutes);
+app.get('/api/module-pricing', getModulePricing);
 
 // Global Error Handler
 app.use(errorHandler);

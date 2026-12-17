@@ -10,6 +10,7 @@ import { ProductDetailPage } from './modules/public/ProductDetailPage';
 import { PublicStorefrontPage } from './modules/public/PublicStorefrontPage';
 import { FamilyPortalPage } from './modules/family/FamilyPortalPage.jsx';
 import { SuperAdminPage } from './modules/superAdmin/SuperAdminPage.jsx';
+import { ChatsModulePage } from './modules/chats/ChatsModulePage.jsx';
 
 // Auth Pages
 import { LoginPage } from './modules/auth/LoginPage';
@@ -40,6 +41,7 @@ export const App = () => {
         <Route path="/shop/:slug/product/:itemId" element={<PublicStorefrontPage />} />
         <Route path="/family" element={<FamilyPortalPage />} />
         <Route path="/super-admin" element={<SuperAdminPage />} />
+        <Route path="/chats" element={<ChatsModulePage />} />
 
           {/* Public Auth Routes */}
           <Route path="/login" element={<LoginPage />} />
