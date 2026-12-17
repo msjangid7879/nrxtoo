@@ -1,302 +1,368 @@
-import React, { useState } from 'react';
-import { X, ArrowUpRight, AlertCircle, Check } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, ArrowUpRight, AlertCircle, Check, Plus, Trash2, Printer } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { printDocument } from '../../utils/printDocument.js';
 
 export const SaleModal = ({
   isOpen,
   onClose,
   onSuccess,
-  items,
+  items = [],
   preselectedItem,
 }) => {
   const { activeShop } = useAuth();
+  const currency = activeShop?.currency_symbol || '₹';
 
-  const [itemId, setItemId] = useState(
-    preselectedItem?.id || (items.length > 0 ? items[0].id : '')
-  );
-  const [quantity, setQuantity] = useState('1');
-  const [unitPrice, setUnitPrice] = useState(
-    preselectedItem ? String(preselectedItem.selling_price) : ''
-  );
+  const makeDefaultRow = (item) => ({
+    item_id: item?.id || (items[0]?.id || ''),
+    quantity: '1',
+    unit_price: item ? String(item.selling_price || 0) : String(items[0]?.selling_price || 0),
+  });
+
+  const [rows, setRows] = useState(() => [makeDefaultRow(preselectedItem)]);
   const [partyName, setPartyName] = useState('');
   const [partyContact, setPartyContact] = useState('');
   const [invoiceNo, setInvoiceNo] = useState(`INV-${Date.now().toString().slice(-6)}`);
   const [paymentMethod, setPaymentMethod] = useState('UPI');
+  const [gstPercent, setGstPercent] = useState('3');
   const [notes, setNotes] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
 
+  useEffect(() => {
+    if (isOpen) {
+      setRows([makeDefaultRow(preselectedItem)]);
+      setInvoiceNo(`INV-${Date.now().toString().slice(-6)}`);
+      setErrorMsg(null);
+    }
+  }, [isOpen, preselectedItem]);
+
   if (!isOpen) return null;
 
-  const selectedItem = items.find((i) => i.id === itemId);
-
-  const handleItemChange = (e) => {
-    const newId = e.target.value;
-    setItemId(newId);
-    const it = items.find((i) => i.id === newId);
-    if (it) {
-      setUnitPrice(String(it.selling_price));
-    }
+  const updateRow = (idx, patch) => {
+    setRows((prev) =>
+      prev.map((r, i) => {
+        if (i !== idx) return r;
+        const next = { ...r, ...patch };
+        if (patch.item_id) {
+          const found = items.find((it) => it.id === patch.item_id);
+          if (found) next.unit_price = String(found.selling_price || 0);
+        }
+        return next;
+      })
+    );
   };
 
-  const parsedQty = parseFloat(quantity) || 0;
-  const parsedPrice = parseFloat(unitPrice) || 0;
-  const totalAmount = parsedQty * parsedPrice;
-  const availableStock = selectedItem ? parseFloat(String(selectedItem.current_stock)) : 0;
-  const isStockInsufficient = parsedQty > availableStock;
+  const addRow = () => {
+    setRows((prev) => [...prev, makeDefaultRow(null)]);
+  };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!itemId) {
-      setErrorMsg('Please select an item to bill.');
-      return;
-    }
-    if (parsedQty <= 0) {
-      setErrorMsg('Quantity must be greater than zero.');
-      return;
-    }
-    if (isStockInsufficient) {
-      setErrorMsg(`Insufficient stock! Available in inventory: ${availableStock}`);
-      return;
+  const removeRow = (idx) => {
+    if (rows.length <= 1) return;
+    setRows((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const subtotal = rows.reduce(
+    (sum, r) => sum + (parseFloat(r.quantity) || 0) * (parseFloat(r.unit_price) || 0),
+    0
+  );
+  const gstRate = parseFloat(gstPercent) || 0;
+  const gstAmount = (subtotal * gstRate) / 100;
+  const grandTotal = subtotal + gstAmount;
+
+  const submitSale = async (shouldPrint = false) => {
+    setErrorMsg(null);
+    for (const r of rows) {
+      if (!r.item_id) {
+        setErrorMsg('Please select an item for every row.');
+        return;
+      }
+      const qty = parseFloat(r.quantity) || 0;
+      if (qty <= 0) {
+        setErrorMsg('Quantity must be greater than zero.');
+        return;
+      }
+      const itemObj = items.find((it) => it.id === r.item_id);
+      const avail = itemObj ? parseFloat(String(itemObj.current_stock)) : 0;
+      if (qty > avail) {
+        setErrorMsg(`Insufficient stock for ${itemObj?.name || 'item'} (Available: ${avail}).`);
+        return;
+      }
     }
 
     setLoading(true);
-    setErrorMsg(null);
-
     try {
-      await apiRequest('/transactions/sale', {
+      const res = await apiRequest('/transactions/sale', {
         method: 'POST',
         body: JSON.stringify({
-          item_id: itemId,
-          quantity: parsedQty,
-          unit_price: parsedPrice,
-          party_name: partyName || 'Walk-in Boutique Client',
+          items: rows.map((r) => ({
+            item_id: r.item_id,
+            quantity: parseFloat(r.quantity),
+            unit_price: parseFloat(r.unit_price),
+          })),
+          party_name: partyName || 'Walk-in Customer',
           party_contact: partyContact,
           invoice_no: invoiceNo,
           payment_method: paymentMethod,
+          gst_percent: gstRate,
           notes,
         }),
       });
 
-      onSuccess();
+      if (shouldPrint) {
+        printDocument({
+          shop: activeShop || {},
+          docType: gstRate > 0 ? 'TAX INVOICE' : 'SALE INVOICE',
+          title: `Invoice ${invoiceNo}`,
+          docNumber: res.invoice_no || invoiceNo,
+          date: new Date().toLocaleDateString(),
+          party: {
+            name: partyName || 'Walk-in Customer',
+            phone: partyContact,
+            paymentMode: paymentMethod,
+          },
+          columns: [
+            { key: 'name', label: 'Item / Description' },
+            { key: 'sku', label: 'SKU' },
+            { key: 'qty', label: 'Qty', align: 'right' },
+            { key: 'rate', label: 'Rate', align: 'right' },
+            { key: 'amount', label: 'Amount', align: 'right' },
+          ],
+          rows: rows.map((r) => {
+            const it = items.find((x) => x.id === r.item_id);
+            const q = parseFloat(r.quantity) || 0;
+            const p = parseFloat(r.unit_price) || 0;
+            return {
+              name: it?.name || 'Item',
+              sku: it?.sku || '',
+              qty: q,
+              rate: `${currency}${p.toLocaleString()}`,
+              amount: `${currency}${(q * p).toLocaleString()}`,
+            };
+          }),
+          summary: [
+            { label: 'Subtotal', value: `${currency}${subtotal.toLocaleString()}` },
+            ...(gstRate > 0
+              ? [{ label: `GST (${gstRate}%)`, value: `${currency}${gstAmount.toLocaleString()}` }]
+              : []),
+            { label: 'Grand Total', value: `${currency}${grandTotal.toLocaleString()}`, bold: true },
+          ],
+        });
+      }
+
+      if (onSuccess) onSuccess();
       onClose();
     } catch (err) {
-      setErrorMsg(err.message || 'Failed to record sale transaction.');
+      setErrorMsg(err.message || 'Failed to record sale.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-2xl border border-slate-200">
-        <div className="p-5 border-b border-slate-100 flex items-center justify-between sticky top-0 bg-white/95 backdrop-blur-md z-10">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center">
-              <ArrowUpRight className="w-5 h-5" />
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div className="bg-white border border-neutral-200 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="px-6 py-4 border-b border-neutral-200 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
+              <ArrowUpRight className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-800">Record Sales Invoice</h2>
-              <p className="text-xs text-slate-500">Outward customer billing & stock deduction</p>
+              <h2 className="text-sm font-semibold text-neutral-900">Record Sale &amp; Generate Invoice</h2>
+              <p className="text-[11px] text-neutral-500">Multi-item billing with automatic stock deduction</p>
             </div>
           </div>
-
-          <button
-            onClick={onClose}
-            className="p-2 text-slate-400 hover:text-slate-600 rounded-full hover:bg-slate-100 transition-colors"
-          >
-            <X className="w-5 h-5" />
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 cursor-pointer">
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
           {errorMsg && (
-            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-center gap-2">
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 flex items-center gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Select Jewellery / Stone Item *
-            </label>
-            <select
-              value={itemId}
-              onChange={handleItemChange}
-              required
-              className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            >
-              {items.map((i) => (
-                <option key={i.id} value={i.id}>
-                  [{i.sku}] {i.name} — Available: {i.current_stock} {i.unit} ({i.status})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {selectedItem && (
-            <div
-              className={`p-3 rounded-xl border flex items-center justify-between text-xs ${
-                availableStock <= 0
-                  ? 'bg-rose-50 border-rose-200 text-rose-800'
-                  : 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
-              }`}
-            >
-              <span>Available Quantity in Vault:</span>
-              <span className="font-bold font-mono">
-                {availableStock} {selectedItem.unit}
-              </span>
-            </div>
-          )}
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Quantity to Sell *
-              </label>
-              <input
-                type="number"
-                step="0.001"
-                min="0.001"
-                max={availableStock > 0 ? availableStock : undefined}
-                value={quantity}
-                onChange={(e) => setQuantity(e.target.value)}
-                required
-                className={`w-full px-3.5 py-2 bg-slate-50 border rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 ${
-                  isStockInsufficient
-                    ? 'border-rose-400 focus:ring-rose-500'
-                    : 'border-slate-200 focus:ring-emerald-500'
-                }`}
-              />
-              {isStockInsufficient && (
-                <span className="text-[10px] text-rose-600 font-semibold block mt-1">
-                  Exceeds stock of {availableStock}!
-                </span>
-              )}
+          {/* Line Items */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-neutral-700">Invoice Line Items</span>
+              <button
+                type="button"
+                onClick={addRow}
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 rounded-lg font-medium cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Item
+              </button>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Selling Price ({activeShop?.currency_symbol || '₹'}) *
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={unitPrice}
-                onChange={(e) => setUnitPrice(e.target.value)}
-                required
-                placeholder="0.00"
-                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
+            <div className="space-y-2">
+              {rows.map((row, idx) => {
+                const it = items.find((x) => x.id === row.item_id);
+                const avail = it ? parseFloat(String(it.current_stock)) : 0;
+                return (
+                  <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-neutral-50 border border-neutral-200 rounded-xl p-2.5">
+                    <div className="col-span-12 sm:col-span-5">
+                      <select
+                        value={row.item_id}
+                        onChange={(e) => updateRow(idx, { item_id: e.target.value })}
+                        className="w-full px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg"
+                      >
+                        {items.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name} ({item.sku}) — Stock: {item.current_stock}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <input
+                        type="number"
+                        min="1"
+                        max={avail || undefined}
+                        value={row.quantity}
+                        onChange={(e) => updateRow(idx, { quantity: e.target.value })}
+                        placeholder="Qty"
+                        className="w-full px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg"
+                      />
+                    </div>
+                    <div className="col-span-6 sm:col-span-4">
+                      <input
+                        type="number"
+                        min="0"
+                        value={row.unit_price}
+                        onChange={(e) => updateRow(idx, { unit_price: e.target.value })}
+                        placeholder="Unit Price"
+                        className="w-full px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => removeRow(idx)}
+                        disabled={rows.length <= 1}
+                        className="p-1.5 text-neutral-400 hover:text-red-600 disabled:opacity-30 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
-          <div className="p-3.5 bg-emerald-50/80 border border-emerald-200 rounded-xl flex items-center justify-between">
-            <span className="text-xs font-medium text-emerald-900">Total Invoice Amount:</span>
-            <span className="text-sm font-extrabold text-emerald-800 font-mono">
-              {activeShop?.currency_symbol || '₹'} {totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
+          {/* Customer & Invoice Details */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Customer Full Name
-              </label>
+              <label className="block font-medium text-neutral-700 mb-1">Customer / Party Name</label>
               <input
                 type="text"
                 value={partyName}
                 onChange={(e) => setPartyName(e.target.value)}
-                placeholder="e.g. Mrs. Ananya Rathore"
-                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                placeholder="Walk-in Customer"
+                className="w-full px-3 py-2 border border-neutral-200 rounded-lg"
               />
             </div>
-
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Customer Phone
-              </label>
+              <label className="block font-medium text-neutral-700 mb-1">Phone / Contact</label>
               <input
                 type="text"
                 value={partyContact}
                 onChange={(e) => setPartyContact(e.target.value)}
-                placeholder="+91 99887 76655"
-                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                placeholder="+91 ..."
+                className="w-full px-3 py-2 border border-neutral-200 rounded-lg"
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Tax Invoice Reference #
-              </label>
+              <label className="block font-medium text-neutral-700 mb-1">Invoice Number</label>
               <input
                 type="text"
                 value={invoiceNo}
                 onChange={(e) => setInvoiceNo(e.target.value)}
-                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono"
               />
             </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Payment Mode
-              </label>
-              <select
-                value={paymentMethod}
-                onChange={(e) => setPaymentMethod(e.target.value)}
-                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              >
-                <option value="UPI">UPI / QR Code</option>
-                <option value="Card">Credit / Debit Card</option>
-                <option value="Cash">Cash Counter</option>
-                <option value="Bank Transfer">Bank Transfer / IMPS</option>
-              </select>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1">Payment Mode</label>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => setPaymentMethod(e.target.value)}
+                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-lg bg-white"
+                >
+                  <option value="UPI">UPI</option>
+                  <option value="CASH">Cash</option>
+                  <option value="CARD">Card</option>
+                  <option value="BANK_TRANSFER">Bank Transfer</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1">GST %</label>
+                <select
+                  value={gstPercent}
+                  onChange={(e) => setGstPercent(e.target.value)}
+                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-lg bg-white"
+                >
+                  <option value="3">3% (Jewellery)</option>
+                  <option value="1.5">1.5% (Gems)</option>
+                  <option value="0">0% (No GST)</option>
+                </select>
+              </div>
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Sale Remarks / Certificate Warranty
-            </label>
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Issued Hallmark HUID certificate & guarantee card"
-              className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
+          {/* Summary */}
+          <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-4 space-y-1.5">
+            <div className="flex justify-between text-neutral-600">
+              <span>Subtotal</span>
+              <span>{currency}{subtotal.toLocaleString()}</span>
+            </div>
+            {gstRate > 0 && (
+              <div className="flex justify-between text-neutral-600">
+                <span>GST ({gstRate}%)</span>
+                <span>{currency}{gstAmount.toLocaleString()}</span>
+              </div>
+            )}
+            <div className="flex justify-between text-sm font-semibold text-neutral-900 pt-1.5 border-t border-neutral-200">
+              <span>Grand Total</span>
+              <span>{currency}{grandTotal.toLocaleString()}</span>
+            </div>
           </div>
+        </div>
 
-          <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
-            >
-              Cancel
-            </button>
-
-            <button
-              type="submit"
-              disabled={loading || isStockInsufficient || availableStock <= 0}
-              className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl shadow-md shadow-emerald-600/30 transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              {loading ? (
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-              ) : (
-                <>
-                  <Check className="w-4 h-4" />
-                  <span>Generate Sale & Deduct Stock</span>
-                </>
-              )}
-            </button>
-          </div>
-        </form>
+        <div className="px-6 py-3.5 border-t border-neutral-200 bg-neutral-50 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-medium text-neutral-600 hover:bg-neutral-100 rounded-xl cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => submitSale(false)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-medium rounded-xl cursor-pointer disabled:opacity-50"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>Save Sale</span>
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => submitSale(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl cursor-pointer disabled:opacity-50"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Save &amp; Print Invoice</span>
+          </button>
+        </div>
       </div>
     </div>
   );

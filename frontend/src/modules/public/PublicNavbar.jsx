@@ -30,11 +30,18 @@ export const PublicNavbar = () => {
         setIsProductsDropdownOpen(false);
       }
     };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsProductsDropdownOpen(false);
+      }
+    };
     if (isProductsDropdownOpen) {
       document.addEventListener('mousedown', handleOutsideClick);
+      document.addEventListener('keydown', handleKeyDown);
     }
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isProductsDropdownOpen]);
 
@@ -104,12 +111,12 @@ export const PublicNavbar = () => {
               Home
             </Link>
 
-            <div className="relative" ref={dropdownRef}>
+            <div ref={dropdownRef}>
               <button
                 type="button"
                 onClick={() => setIsProductsDropdownOpen(!isProductsDropdownOpen)}
                 className={`flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
-                  location.pathname.startsWith('/products') ? 'text-neutral-900' : 'text-neutral-500 hover:text-neutral-900'
+                  location.pathname.startsWith('/products') || isProductsDropdownOpen ? 'text-neutral-900' : 'text-neutral-500 hover:text-neutral-900'
                 }`}
               >
                 <span>Products</span>
@@ -121,40 +128,85 @@ export const PublicNavbar = () => {
               </button>
 
               {isProductsDropdownOpen && (
-                <div className="absolute top-10 left-1/2 -translate-x-1/2 w-[440px] bg-white border border-neutral-200 rounded-2xl p-3 shadow-lg z-50">
-                  <div className="flex items-center justify-between px-2.5 pb-2.5 border-b border-neutral-100 mb-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
-                      Suite Modules
-                    </span>
-                    <button
-                      onClick={handleProductsClick}
-                      className="text-[11px] font-medium text-amber-700 hover:text-amber-800 cursor-pointer"
-                    >
-                      View All &rarr;
-                    </button>
-                  </div>
+                <div className="fixed left-0 right-0 top-16 bg-white border-b border-neutral-200 shadow-lg z-50">
+                  <div className="max-w-6xl mx-auto grid grid-cols-12">
+                    {/* Left: 3-column grid of all 8 modules */}
+                    <div className="col-span-9 p-6">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 mb-3 px-2">
+                        NRXTOO Suite Modules
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {PRODUCTS_DATA.map((prod) => (
+                          <Link
+                            key={prod.slug}
+                            to={`/products/${prod.slug}`}
+                            onClick={() => setIsProductsDropdownOpen(false)}
+                            className="flex items-start gap-3 p-2.5 rounded-xl hover:bg-neutral-50 transition-colors group"
+                          >
+                            <div className="w-8 h-8 rounded-lg bg-neutral-100 group-hover:bg-amber-50 text-neutral-700 group-hover:text-amber-700 flex items-center justify-center flex-shrink-0 transition-colors">
+                              {getProductIcon(prod.iconName)}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-neutral-900 group-hover:text-amber-700 transition-colors">
+                                {prod.title || prod.name}
+                              </div>
+                              <p className="text-[11px] text-neutral-500 line-clamp-1 mt-0.5">
+                                {prod.tagline}
+                              </p>
+                            </div>
+                          </Link>
+                        ))}
+                      </div>
+                    </div>
 
-                  <div className="space-y-1">
-                    {PRODUCTS_DATA.map((prod) => (
-                      <Link
-                        key={prod.slug}
-                        to={`/products/${prod.slug}`}
-                        onClick={() => setIsProductsDropdownOpen(false)}
-                        className="flex items-start gap-3 p-2.5 rounded-xl hover:bg-neutral-50 transition-colors"
-                      >
-                        <div className="w-8 h-8 rounded-lg bg-neutral-100 text-neutral-700 flex items-center justify-center flex-shrink-0">
-                          {getProductIcon(prod.iconName)}
+                    {/* Right Sidebar */}
+                    <div className="col-span-3 bg-[#f8f9fa] border-l border-neutral-200 p-6 flex flex-col justify-between">
+                      <div>
+                        <div className="flex items-center justify-between mb-4">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+                            Quick Links
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setIsProductsDropdownOpen(false)}
+                            aria-label="Close menu"
+                            className="p-1 rounded-lg text-neutral-400 hover:text-neutral-900 hover:bg-neutral-200/60 cursor-pointer"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
                         </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-neutral-900">
-                            {prod.title}
-                          </div>
-                          <p className="text-[11px] text-neutral-500 line-clamp-1 mt-0.5">
-                            {prod.tagline}
-                          </p>
+                        <div className="space-y-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={handleProductsClick}
+                            className="block w-full text-left py-1.5 font-medium text-neutral-700 hover:text-amber-700 cursor-pointer"
+                          >
+                            Overview
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleProductsClick}
+                            className="block w-full text-left py-1.5 font-medium text-neutral-700 hover:text-amber-700 cursor-pointer"
+                          >
+                            View All Modules
+                          </button>
+                          <Link
+                            to="/signup"
+                            onClick={() => setIsProductsDropdownOpen(false)}
+                            className="block py-1.5 font-medium text-neutral-700 hover:text-amber-700"
+                          >
+                            Register Shop
+                          </Link>
+                          <Link
+                            to="/launcher"
+                            onClick={() => setIsProductsDropdownOpen(false)}
+                            className="block py-1.5 font-medium text-amber-700 hover:text-amber-800"
+                          >
+                            Open App Launcher &rarr;
+                          </Link>
                         </div>
-                      </Link>
-                    ))}
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}

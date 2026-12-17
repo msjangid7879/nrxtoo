@@ -1,33 +1,134 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Receipt, Gem } from 'lucide-react';
+import { Receipt, Gem, Printer, Plus, Eye } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { apiRequest } from '../../services/api.js';
+import { printDocument } from '../../utils/printDocument.js';
+import { SaleModal } from '../inventory/SaleModal.jsx';
+import { InvoiceLifecycleModal } from './InvoiceLifecycleModal.jsx';
 
 export const AccountingModulePage = () => {
   const { activeShop } = useAuth();
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('vouchers');
-  const [data, setData] = useState(null);
+  const [transactions, setTransactions] = useState([]);
+  const [inventoryItems, setInventoryItems] = useState([]);
+  const [isSaleOpen, setIsSaleOpen] = useState(false);
+  const [selectedInvoice, setSelectedInvoice] = useState(null);
 
-  useEffect(() => {
-    apiRequest('/placeholders/accounting-overview')
+  const loadData = () => {
+    apiRequest('/transactions')
       .then((res) => {
-        if (res.success) setData(res.summary);
+        if (res.success && Array.isArray(res.transactions)) {
+          setTransactions(res.transactions);
+        }
       })
       .catch(() => {});
+
+    apiRequest('/inventory')
+      .then((res) => {
+        if (res.success && Array.isArray(res.items)) {
+          setInventoryItems(res.items);
+        }
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadData();
   }, []);
 
   const currency = activeShop?.currency_symbol || '₹';
 
-  const vouchers = [
-    { ref: 'INV-2026-1042', type: 'Retail Tax Invoice', party: 'Mrs. Ananya Rathore', mode: 'UPI', hsn: '7113', amount: '4,25,000.00' },
-    { ref: 'INV-2026-1049', type: 'Gemstone Invoice', party: 'Vikramaditya Roy', mode: 'Card', hsn: '7103', amount: '2,30,000.00' },
-    { ref: 'CHLN-2026-019', type: 'Karigar Delivery Challan', party: 'Jaipur Goldsmith Atelier', mode: 'Rule 55 Transit', hsn: '7108', amount: '6,80,000.00' },
-    { ref: 'EWB-90218471', type: 'E-Way Bill', party: 'Delhi Exhibition Consignment', mode: 'Insured Transit', hsn: '7113', amount: '18,40,000.00' },
-    { ref: 'EXP-2026-004', type: 'Export Invoice (USD)', party: 'Mayfair Fine Gems, London', mode: 'Wire / SWIFT', hsn: '7102', amount: '24,10,000.00' },
-  ];
+  const { grossRevenue, totalPurchases, gstCollected, groupedInvoices } = useMemo(() => {
+    let rev = 0;
+    let pur = 0;
+    let gst = 0;
+    const map = new Map();
+
+    transactions.forEach((t) => {
+      const qty = Number(t.quantity || 0);
+      const retQty = Number(t.returned_quantity || 0);
+      const netRatio = qty > 0 ? Math.max(0, (qty - retQty) / qty) : 1;
+      const amt = Number(t.total_amount || 0) * netRatio;
+      const gstPct = Number(t.gst_percent || 0);
+      const lineGst = (amt * gstPct) / 100;
+
+      if (t.transaction_type === 'SALE') {
+        rev += amt;
+        gst += lineGst;
+      } else if (t.transaction_type === 'PURCHASE') {
+        pur += amt;
+      }
+
+      const key = t.invoice_no || t.id;
+      if (!map.has(key)) {
+        map.set(key, {
+          ref: key,
+          type: t.transaction_type === 'SALE' ? 'Sale Invoice' : 'Purchase Bill',
+          transaction_type: t.transaction_type,
+          party: t.party_name || 'Walk-in Customer',
+          phone: t.party_contact || '',
+          mode: t.payment_method || 'CASH',
+          gst_percent: gstPct,
+          subtotal: 0,
+          gst_amount: 0,
+          total: 0,
+          created_at: t.created_at,
+          lines: [],
+        });
+      }
+      const grp = map.get(key);
+      grp.subtotal += amt;
+      grp.gst_amount += lineGst;
+      grp.total += amt + lineGst;
+      grp.lines.push(t);
+    });
+
+    return {
+      grossRevenue: rev,
+      totalPurchases: pur,
+      gstCollected: gst,
+      groupedInvoices: Array.from(map.values()),
+    };
+  }, [transactions]);
+
+  const handlePrintInvoice = (inv) => {
+    printDocument({
+      shop: activeShop || {},
+      docType: inv.transaction_type === 'SALE' ? (inv.gst_percent > 0 ? 'TAX INVOICE' : 'SALE INVOICE') : 'PURCHASE BILL',
+      title: `${inv.type} ${inv.ref}`,
+      docNumber: inv.ref,
+      date: inv.created_at ? new Date(inv.created_at).toLocaleDateString() : new Date().toLocaleDateString(),
+      party: {
+        name: inv.party,
+        phone: inv.phone,
+        paymentMode: inv.mode,
+      },
+      columns: [
+        { key: 'name', label: 'Item / Description' },
+        { key: 'sku', label: 'SKU' },
+        { key: 'qty', label: 'Qty', align: 'right' },
+        { key: 'rate', label: 'Rate', align: 'right' },
+        { key: 'amount', label: 'Amount', align: 'right' },
+      ],
+      rows: inv.lines.map((l) => ({
+        name: l.item_name || l.item_id,
+        sku: l.sku || '',
+        qty: l.quantity,
+        rate: `${currency}${Number(l.unit_price || 0).toLocaleString()}`,
+        amount: `${currency}${Number(l.total_amount || 0).toLocaleString()}`,
+      })),
+      summary: [
+        { label: 'Subtotal', value: `${currency}${inv.subtotal.toLocaleString()}` },
+        ...(inv.gst_amount > 0
+          ? [{ label: `GST (${inv.gst_percent}%)`, value: `${currency}${inv.gst_amount.toLocaleString()}` }]
+          : []),
+        { label: 'Grand Total', value: `${currency}${inv.total.toLocaleString()}`, bold: true },
+      ],
+    });
+  };
 
   return (
     <div className="min-h-screen bg-neutral-50 flex flex-col font-sans">
@@ -40,45 +141,51 @@ export const AccountingModulePage = () => {
             GST tax splits, bills, invoices, delivery challans, e-way bills, and HSN export billing.
           </p>
 
-          <button
-            onClick={() => navigate('/inventory')}
-            className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium flex items-center gap-1.5 ml-auto cursor-pointer"
-          >
-            <Gem className="w-3.5 h-3.5 text-neutral-500" />
-            <span>Open Inventory</span>
-          </button>
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              onClick={() => navigate('/inventory')}
+              className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            >
+              <Gem className="w-3.5 h-3.5 text-neutral-500" />
+              <span>Open Inventory</span>
+            </button>
+            <button
+              onClick={() => setIsSaleOpen(true)}
+              className="h-9 px-3.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Record Sale</span>
+            </button>
+          </div>
         </div>
 
         {/* Summary Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white rounded-2xl p-5 border border-neutral-200">
             <span className="text-[11px] font-medium text-neutral-500 block">
-              Gross Revenue ({data?.fiscal_year || 'FY 26-27'})
+              Gross Revenue (Sales)
             </span>
             <div className="text-2xl font-semibold text-neutral-900 font-mono mt-1">
-              {currency} 1,45,00,000.00
+              {currency} {grossRevenue.toLocaleString()}
             </div>
-            <span className="text-[11px] text-neutral-400 mt-1 block">Retail, wholesale & export sales</span>
           </div>
 
           <div className="bg-white rounded-2xl p-5 border border-neutral-200">
             <span className="text-[11px] font-medium text-neutral-500 block">
-              Bullion & Stone Purchases
+              Bullion &amp; Stone Purchases
             </span>
             <div className="text-2xl font-semibold text-neutral-900 font-mono mt-1">
-              {currency} 89,00,000.00
+              {currency} {totalPurchases.toLocaleString()}
             </div>
-            <span className="text-[11px] text-neutral-400 mt-1 block">Hallmarked gold & certified gems</span>
           </div>
 
           <div className="bg-white rounded-2xl p-5 border border-neutral-200">
             <span className="text-[11px] font-medium text-neutral-500 block">
-              GST Collected (3% Bullion / 1.5% Gems)
+              GST Collected
             </span>
             <div className="text-2xl font-semibold text-neutral-900 font-mono mt-1">
-              {currency} 4,35,000.00
+              {currency} {gstCollected.toLocaleString()}
             </div>
-            <span className="text-[11px] text-emerald-700 mt-1 block">GSTR-1 & Chapter 71 compliant</span>
           </div>
         </div>
 
@@ -128,33 +235,73 @@ export const AccountingModulePage = () => {
                   <th className="py-3.5 px-5">Document Ref</th>
                   <th className="py-3.5 px-4">Type</th>
                   <th className="py-3.5 px-4">Party</th>
-                  <th className="py-3.5 px-4">HSN</th>
-                  <th className="py-3.5 px-5 text-right">Amount</th>
+                  <th className="py-3.5 px-4">Items</th>
+                  <th className="py-3.5 px-4 text-right">Amount</th>
+                  <th className="py-3.5 px-5 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 text-xs">
-                {vouchers
-                  .filter((v) =>
-                    activeTab === 'challans'
-                      ? v.type.includes('Challan') || v.type.includes('E-Way')
-                      : !v.type.includes('Challan') && !v.type.includes('E-Way')
-                  )
-                  .map((v) => (
+                {groupedInvoices.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-neutral-500">
+                      No invoices or bills recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  groupedInvoices.map((v) => (
                     <tr key={v.ref} className="hover:bg-neutral-50/70">
                       <td className="py-3.5 px-5 font-mono font-medium text-neutral-900">{v.ref}</td>
                       <td className="py-3.5 px-4 text-neutral-700">{v.type}</td>
-                      <td className="py-3.5 px-4 text-neutral-600">{v.party} <span className="text-neutral-400">({v.mode})</span></td>
-                      <td className="py-3.5 px-4 font-mono text-neutral-500">{v.hsn}</td>
-                      <td className="py-3.5 px-5 text-right font-mono font-medium text-neutral-900">
-                        {currency}{v.amount}
+                      <td className="py-3.5 px-4 text-neutral-600">
+                        {v.party} <span className="text-neutral-400">({v.mode})</span>
+                      </td>
+                      <td className="py-3.5 px-4 text-neutral-500">{v.lines.length} item(s)</td>
+                      <td className="py-3.5 px-4 text-right font-mono font-medium text-neutral-900">
+                        {currency}{v.total.toLocaleString()}
+                      </td>
+                      <td className="py-3.5 px-5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedInvoice(v)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-white border border-neutral-200 rounded-lg hover:bg-neutral-50 text-neutral-700 cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>View</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePrintInvoice(v)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-white border border-neutral-200 rounded-lg hover:bg-neutral-50 text-neutral-700 cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Print</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                  ))
+                )}
               </tbody>
             </table>
           )}
         </div>
       </main>
+
+      <SaleModal
+        isOpen={isSaleOpen}
+        onClose={() => setIsSaleOpen(false)}
+        onSuccess={loadData}
+        items={inventoryItems}
+      />
+
+      <InvoiceLifecycleModal
+        isOpen={Boolean(selectedInvoice)}
+        onClose={() => setSelectedInvoice(null)}
+        invoice={selectedInvoice}
+        activeShop={activeShop}
+        onUpdated={loadData}
+      />
     </div>
   );
 };

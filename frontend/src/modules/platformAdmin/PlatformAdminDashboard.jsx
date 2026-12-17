@@ -20,6 +20,39 @@ export const PlatformAdminDashboard = () => {
   const [credForm, setCredForm] = useState({ user_id: platformUser?.user_id || 'admin', new_password: '' });
   const [credMsg, setCredMsg] = useState('');
   const [credSaving, setCredSaving] = useState(false);
+  const [adminTab, setAdminTab] = useState('shops'); // 'shops' | 'tickets'
+  const [helpTickets, setHelpTickets] = useState([]);
+  const [ticketReplies, setTicketReplies] = useState({});
+  const [ticketStatuses, setTicketStatuses] = useState({});
+
+  useEffect(() => {
+    apiRequest('/platform-admin/help-tickets', {}, true)
+      .then((res) => {
+        if (res.success && Array.isArray(res.tickets)) {
+          setHelpTickets(res.tickets);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSaveTicketAdmin = async (id, currentStatus, currentReply) => {
+    try {
+      const res = await apiRequest(`/platform-admin/help-tickets/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: ticketStatuses[id] ?? currentStatus,
+          admin_reply: ticketReplies[id] ?? currentReply ?? '',
+        }),
+      }, true);
+      if (res.success) {
+        setHelpTickets((prev) =>
+          prev.map((t) => (t.id === id ? { ...t, status: res.ticket.status, admin_reply: res.ticket.admin_reply } : t))
+        );
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const handleUpdateCredentials = async (e) => {
     e.preventDefault();
@@ -208,6 +241,94 @@ export const PlatformAdminDashboard = () => {
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+        <div className="flex items-center gap-2 border-b border-neutral-200 pb-3">
+          <button
+            type="button"
+            onClick={() => setAdminTab('shops')}
+            className={`px-4 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+              adminTab === 'shops' ? 'bg-amber-700 text-white' : 'bg-white border border-neutral-200 text-neutral-700'
+            }`}
+          >
+            Client Shops
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminTab('tickets')}
+            className={`px-4 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+              adminTab === 'tickets' ? 'bg-amber-700 text-white' : 'bg-white border border-neutral-200 text-neutral-700'
+            }`}
+          >
+            Help Tickets ({helpTickets.length})
+          </button>
+        </div>
+
+        {adminTab === 'tickets' && (
+          <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
+            <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-neutral-900">User Help Tickets &amp; Custom Requests</h2>
+              <span className="text-xs text-neutral-500">{helpTickets.length} total</span>
+            </div>
+            {helpTickets.length === 0 ? (
+              <div className="p-8 text-center text-xs text-neutral-500">No help tickets submitted yet.</div>
+            ) : (
+              <div className="divide-y divide-neutral-100 text-xs">
+                {helpTickets.map((t) => (
+                  <div key={t.id} className="p-5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-neutral-900">{t.subject}</span>
+                        <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                          {t.category}
+                        </span>
+                        <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-neutral-100 text-neutral-700">
+                          {t.priority}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-neutral-400">
+                        {t.shop_name || t.shop_id || 'Shop'} • {t.submitted_by_name} ({t.submitted_by_role}) • {new Date(t.created_at).toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="text-neutral-700">{t.description}</p>
+                    {t.page_url && (
+                      <p className="text-[11px] text-neutral-400 font-mono">
+                        Page: {t.page_url} {t.module_name ? `• Module: ${t.module_name}` : ''}
+                      </p>
+                    )}
+                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                      <select
+                        value={ticketStatuses[t.id] ?? t.status}
+                        onChange={(e) => setTicketStatuses((p) => ({ ...p, [t.id]: e.target.value }))}
+                        className="px-2.5 py-1.5 border border-neutral-200 rounded-lg bg-white"
+                      >
+                        <option>Open</option>
+                        <option>In Progress</option>
+                        <option>Resolved</option>
+                        <option>Closed</option>
+                      </select>
+                      <input
+                        type="text"
+                        placeholder="Write admin reply..."
+                        value={ticketReplies[t.id] ?? t.admin_reply ?? ''}
+                        onChange={(e) => setTicketReplies((p) => ({ ...p, [t.id]: e.target.value }))}
+                        className="flex-1 px-3 py-1.5 border border-neutral-200 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleSaveTicketAdmin(t.id, t.status, t.admin_reply)}
+                        className="px-3.5 py-1.5 bg-neutral-900 hover:bg-neutral-800 text-white font-medium rounded-lg cursor-pointer"
+                      >
+                        Save Reply
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {adminTab === 'shops' && (
+        <>
         {actionMsg && (
           <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-medium">
             {actionMsg}
@@ -354,6 +475,8 @@ export const PlatformAdminDashboard = () => {
             })
           )}
         </div>
+        </>
+        )}
       </main>
 
       {/* Register Boutique Modal */}

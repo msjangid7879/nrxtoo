@@ -10,11 +10,14 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { AppLauncherModal } from './AppLauncherModal.jsx';
+import { HelpTicketModal } from './HelpTicketModal.jsx';
+import { LifeBuoy } from 'lucide-react';
 
 export const TopNavBar = ({ currentModuleName, onOpenShopProfile }) => {
   const { user, activeShop, role, logout } = useAuth();
   const [isLauncherOpen, setIsLauncherOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
   const navigate = useNavigate();
   const userMenuRef = useRef(null);
 
@@ -185,6 +188,17 @@ export const TopNavBar = ({ currentModuleName, onOpenShopProfile }) => {
 
                 <button
                   onClick={() => {
+                    setIsHelpOpen(true);
+                    setIsUserMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50 rounded-lg flex items-center gap-2 cursor-pointer"
+                >
+                  <LifeBuoy className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Help Ticket</span>
+                </button>
+
+                <button
+                  onClick={() => {
                     navigate('/platform-admin/login');
                     setIsUserMenuOpen(false);
                   }}
@@ -211,6 +225,12 @@ export const TopNavBar = ({ currentModuleName, onOpenShopProfile }) => {
           )}
         </div>
       </div>
+
+      <HelpTicketModal
+        isOpen={isHelpOpen}
+        onClose={() => setIsHelpOpen(false)}
+        currentModuleName={currentModuleName}
+      />
     </header>
   );
 };

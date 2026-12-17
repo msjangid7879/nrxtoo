@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   Gem,
@@ -9,6 +9,7 @@ import {
   ShoppingBag,
   GitBranch,
   ArrowRight,
+  ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
 import { PublicNavbar } from './PublicNavbar.jsx';
@@ -17,6 +18,8 @@ import { PRODUCTS_DATA } from '../../data/productsData.js';
 
 export const HomePage = ({ scrollTo }) => {
   const location = useLocation();
+  const [activeSlug, setActiveSlug] = useState(PRODUCTS_DATA[0]?.slug || 'shop-inventory');
+  const stripRef = useRef(null);
 
   useEffect(() => {
     document.title = 'NRXTOO — Jewellery & Stones Suite';
@@ -86,6 +89,95 @@ export const HomePage = ({ scrollTo }) => {
               Sign In with User ID
             </Link>
           </div>
+        </div>
+      </section>
+
+      {/* NRXTOO Includes: Interactive Module Strip */}
+      <section className="py-10 bg-neutral-50/70 border-b border-neutral-200">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
+              NRXTOO includes:
+            </span>
+            <div className="flex items-center gap-1.5 sm:hidden">
+              <button
+                type="button"
+                onClick={() => stripRef.current?.scrollBy({ left: -200, behavior: 'smooth' })}
+                className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-600 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => stripRef.current?.scrollBy({ left: 200, behavior: 'smooth' })}
+                className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-600 cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Horizontal Icon Row */}
+          <div
+            ref={stripRef}
+            className="flex items-center justify-between gap-2 overflow-x-auto pb-2 no-scrollbar"
+          >
+            {PRODUCTS_DATA.map((prod) => {
+              const isActive = activeSlug === prod.slug;
+              return (
+                <button
+                  key={prod.slug}
+                  type="button"
+                  onMouseEnter={() => setActiveSlug(prod.slug)}
+                  onClick={() => setActiveSlug(prod.slug)}
+                  className={`flex flex-col items-center gap-2 px-3 py-2.5 rounded-xl min-w-[92px] transition-all cursor-pointer ${
+                    isActive
+                      ? 'bg-white border border-amber-700/40 shadow-xs text-amber-700'
+                      : 'text-neutral-500 hover:text-neutral-900 hover:bg-white/60 border border-transparent'
+                  }`}
+                >
+                  <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    isActive ? 'bg-amber-50 text-amber-700' : 'bg-white border border-neutral-200 text-neutral-700'
+                  }`}>
+                    {getProductIcon(prod.iconName || prod.icon)}
+                  </div>
+                  <span className="text-[11px] font-medium whitespace-nowrap">
+                    {prod.shortTitle || prod.title || prod.name}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Active Module Highlight Card */}
+          {(() => {
+            const activeMod = PRODUCTS_DATA.find((p) => p.slug === activeSlug) || PRODUCTS_DATA[0];
+            if (!activeMod) return null;
+            return (
+              <div className="bg-white border border-neutral-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center flex-shrink-0">
+                    {getProductIcon(activeMod.iconName || activeMod.icon)}
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-neutral-900">
+                      {activeMod.title || activeMod.name}
+                    </h3>
+                    <p className="text-xs text-neutral-500 mt-0.5">
+                      {activeMod.tagline}
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  to={`/products/${activeMod.slug}`}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-xl transition-colors self-start sm:self-center flex-shrink-0"
+                >
+                  <span>Learn More</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            );
+          })()}
         </div>
       </section>
 

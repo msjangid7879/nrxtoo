@@ -25,6 +25,7 @@ import {
 } from './modules/storefront/storefrontCustomerController.js';
 import familyRoutes from './modules/family/familyRoutes.js';
 import superAdminRoutes from './modules/superAdmin/superAdminRoutes.js';
+import helpTicketsRoutes from './modules/helpTickets/helpTicketsRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,6 +79,7 @@ app.put('/api/public/shop/:slug/customers/cart', syncStorefrontCustomerCart);
 app.post('/api/public/shop/:slug/inquiries', createPublicStorefrontInquiry);
 app.use('/api/family', familyRoutes);
 app.use('/api/super-admin', superAdminRoutes);
+app.use('/api/help-tickets', helpTicketsRoutes);
 
 // Global Error Handler
 app.use(errorHandler);

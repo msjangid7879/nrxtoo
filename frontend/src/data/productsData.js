@@ -491,11 +491,13 @@ export const PRODUCTS_DATA = [
   },
   {
     slug: 'family',
+    title: 'Family',
     name: 'Family (Employee Self-Service)',
     shortTitle: 'Family',
-    tagline: 'Employee mobile-number login for attendance, leaves & gatepasses.',
+    tagline: 'Employee mobile login for attendance, leaves & gatepasses.',
     description:
       'Dedicated self-service portal (/family) where each shop’s staff members sign in with their mobile number and PIN to punch daily attendance, apply for leave, and request gatepasses synced live with HR Management.',
+    iconName: 'Users',
     icon: 'Users',
     highlights: [
       'Mobile number + PIN login with multi-shop selection',
