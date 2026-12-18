@@ -494,11 +494,18 @@ export const PRODUCTS_DATA = [
     title: 'Family',
     name: 'Family (Employee Self-Service)',
     shortTitle: 'Family',
+    category: 'Workforce Self-Service',
+    subtitle: 'Mobile-number login for showroom & workshop staff to manage attendance, leaves, gatepasses, and internal chats.',
     tagline: 'Employee mobile login for attendance, leaves & gatepasses.',
     description:
       'Dedicated self-service portal (/family) where each shop’s staff members sign in with their mobile number and PIN to punch daily attendance, apply for leave, and request gatepasses synced live with HR Management.',
     iconName: 'Users',
     icon: 'Users',
+    stats: [
+      { label: 'Auth Method', value: 'Mobile + PIN' },
+      { label: 'Isolation', value: 'Per-Shop' },
+      { label: 'HR Sync', value: 'Real-Time' },
+    ],
     highlights: [
       'Mobile number + PIN login with multi-shop selection',
       'Daily Check-In / Check-Out attendance log',
@@ -528,11 +535,18 @@ export const PRODUCTS_DATA = [
     title: 'Chats',
     name: 'Chats',
     shortTitle: 'Chats',
+    category: 'Team & Client Messaging',
+    subtitle: 'Role-based team messaging, group channels, and policy-controlled client escalations.',
     tagline: 'Role-based team messaging, groups & client escalations.',
     description:
       'Internal team channels, direct messages, and policy-controlled client escalations with SKU/Order reference tags and Admin permission controls.',
     iconName: 'BookOpen',
     icon: 'BookOpen',
+    stats: [
+      { label: 'Channels', value: 'DM & Groups' },
+      { label: 'Permissions', value: 'Role-Based' },
+      { label: 'Escalations', value: 'Flag to Admin' },
+    ],
     highlights: [
       'Role-based DM rules (restrict Employee-to-Client DMs by default)',
       'Group channels & announcement-only broadcast rooms',

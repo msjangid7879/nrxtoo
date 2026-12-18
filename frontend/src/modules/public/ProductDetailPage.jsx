@@ -154,7 +154,7 @@ export const ProductDetailPage = () => {
 
             {/* Summary Metrics */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-10 pt-8 border-t border-neutral-100">
-              {product.stats.map((st, i) => (
+              {(product.stats || []).map((st, i) => (
                 <div key={i}>
                   <span className="text-[11px] text-neutral-400 block">{st.label}</span>
                   <span className="text-sm font-semibold text-neutral-900 mt-0.5 block">{st.value}</span>
@@ -176,7 +176,7 @@ export const ProductDetailPage = () => {
           <div className="space-y-5">
             <h2 className="text-xl font-bold text-neutral-900 font-serif">Key Capabilities</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {product.keyFeatures.map((kf, i) => (
+              {(product.keyFeatures || []).map((kf, i) => (
                 <div
                   key={i}
                   className="p-6 rounded-2xl bg-white border border-neutral-200 space-y-2.5"
@@ -195,7 +195,7 @@ export const ProductDetailPage = () => {
           <div className="space-y-5">
             <h2 className="text-xl font-bold text-neutral-900 font-serif">How It Works</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {product.howItWorks.map((hw, i) => (
+              {(product.howItWorks || []).map((hw, i) => (
                 <div
                   key={i}
                   className="p-5 rounded-2xl bg-white border border-neutral-200 space-y-2"
@@ -216,7 +216,7 @@ export const ProductDetailPage = () => {
               Standards & Specifications
             </h2>
             <div className="bg-white border border-neutral-200 rounded-2xl divide-y divide-neutral-100 text-xs">
-              {product.specifications.map((sp, i) => (
+              {(product.specifications || []).map((sp, i) => (
                 <div
                   key={i}
                   className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-1"

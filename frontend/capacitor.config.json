@@ -1,0 +1,9 @@
+{
+  "appId": "com.nrxtoo.app",
+  "appName": "NRXTOO",
+  "webDir": "dist",
+  "server": {
+    "url": "https://www.nrxtoo.com",
+    "cleartext": false
+  }
+}
