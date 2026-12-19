@@ -51,6 +51,7 @@ const ensurePreviousSlugsColumn = async () => {
 const DEFAULT_INVENTORY_TYPES = [
   { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
   { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
+  { key: 'metals', label: 'Metals & Components', is_enabled: false, is_online_enabled: false },
   { key: 'tools', label: 'Tools & Equipment', is_enabled: false, is_online_enabled: false },
 ];
 
@@ -58,7 +59,7 @@ let inventoryTypesColumnEnsured = false;
 
 const mergeInventoryTypes = (raw) => {
   if (!Array.isArray(raw) || raw.length === 0) return DEFAULT_INVENTORY_TYPES;
-  return raw
+  const normalized = raw
     .filter((t) => t && (t.key || t.label))
     .map((t) => ({
       key: String(t.key || t.label).toLowerCase().replace(/[^a-z0-9]+/g, '_'),
@@ -66,6 +67,12 @@ const mergeInventoryTypes = (raw) => {
       is_enabled: t.is_enabled !== false,
       is_online_enabled: t.is_online_enabled !== false,
     }));
+  DEFAULT_INVENTORY_TYPES.forEach((def) => {
+    if (!normalized.some((x) => x.key === def.key)) {
+      normalized.push({ ...def });
+    }
+  });
+  return normalized;
 };
 
 const ensureInventoryTypesColumn = async () => {

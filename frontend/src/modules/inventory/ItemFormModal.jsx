@@ -93,9 +93,11 @@ export const ItemFormModal = ({
           ? 'JWL-GLD'
           : category === 'Stones'
             ? 'STN-GEM'
-            : category.toLowerCase().includes('tool')
-              ? 'TLS'
-              : 'ITM';
+            : category.toLowerCase().includes('metal')
+              ? 'MTL'
+              : category.toLowerCase().includes('tool')
+                ? 'TLS'
+                : 'ITM';
       setFormData((prev) => ({
         ...prev,
         sku: `${prefix}-${randomCode}`,
@@ -114,9 +116,11 @@ export const ItemFormModal = ({
           ? 'JWL-GLD'
           : newCat === 'Stones'
             ? 'STN-GEM'
-            : newCat.toLowerCase().includes('tool')
-              ? 'TLS'
-              : 'ITM';
+            : newCat.toLowerCase().includes('metal')
+              ? 'MTL'
+              : newCat.toLowerCase().includes('tool')
+                ? 'TLS'
+                : 'ITM';
       return {
         ...prev,
         category: newCat,
@@ -510,6 +514,99 @@ export const ItemFormModal = ({
                     onChange={handleInputChange}
                     placeholder="e.g. HA7912"
                     className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs font-mono uppercase text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* DYNAMIC CATEGORY FIELDS: METALS & COMPONENTS */}
+          {category === 'Metals & Components' && (
+            <div className="p-4 rounded-2xl bg-amber-50/40 border border-amber-200/80 space-y-3">
+              <div className="text-xs font-bold text-amber-900 uppercase tracking-wider">
+                Dynamic Category Fields — Metals &amp; Components
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block text-[11px] font-semibold text-amber-900 mb-1">Metal Type</label>
+                  <select
+                    name="metal_type"
+                    value={formData.metal_type}
+                    onChange={handleInputChange}
+                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
+                  >
+                    <option value="Gold">Gold</option>
+                    <option value="Silver">Silver</option>
+                    <option value="Platinum">Platinum</option>
+                    <option value="Brass">Brass</option>
+                    <option value="Alloy">Alloy</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-amber-900 mb-1">Purity / Touch</label>
+                  <input
+                    type="text"
+                    name="purity"
+                    value={formData.purity}
+                    onChange={handleInputChange}
+                    placeholder="e.g. 24K (999), 22K (916), 925"
+                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-amber-900 mb-1">Component Form</label>
+                  <select
+                    name="shape_cut"
+                    value={formData.shape_cut}
+                    onChange={handleInputChange}
+                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
+                  >
+                    <option value="Bar/Bullion">Bar / Bullion</option>
+                    <option value="Grain/Casting">Grain / Casting</option>
+                    <option value="Wire">Wire</option>
+                    <option value="Sheet">Sheet</option>
+                    <option value="Finding/Clasp">Finding / Clasp</option>
+                    <option value="Chain">Chain</option>
+                    <option value="Solder">Solder</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-amber-900 mb-1">Weight Unit</label>
+                  <select
+                    name="unit"
+                    value={formData.unit}
+                    onChange={handleInputChange}
+                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
+                  >
+                    <option value="g">Grams (g)</option>
+                    <option value="kg">Kilograms (kg)</option>
+                    <option value="pcs">Pieces (pcs)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-amber-900 mb-1">Gross Weight</label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    name="gross_weight"
+                    value={formData.gross_weight}
+                    onChange={handleInputChange}
+                    placeholder="e.g. 100.000"
+                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-amber-900 mb-1">Fine / Pure Weight</label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    name="net_weight"
+                    value={formData.net_weight}
+                    onChange={handleInputChange}
+                    placeholder="e.g. 99.900"
+                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
                   />
                 </div>
               </div>

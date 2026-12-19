@@ -1,5 +1,16 @@
 import { getClient, query } from '../../database/db.js';
 
+const toTypeKey = (category) => String(category || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+const hasCategoryPermission = (user, category, action = 'stock') => {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || user.hr_level === 'DIRECTOR') return true;
+  const perms = Array.isArray(user.permissions) ? user.permissions : [];
+  const hasAnyTypePerm = perms.some((p) => String(p).startsWith('inventory:type:'));
+  if (!hasAnyTypePerm) return true;
+  return perms.includes(`inventory:type:${toTypeKey(category)}:${action}`);
+};
+
 export const getTransactions = async (req, res) => {
   try {
     const shopId = req.shopId;
@@ -76,9 +87,13 @@ export const recordPurchase = async (req, res) => {
     await client.query('BEGIN');
 
     const itemResult = await client.query(
-      `SELECT id, current_stock, minimum_stock, cost_price FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      `SELECT id, category, current_stock, minimum_stock, cost_price FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
       [item_id, shopId]
     );
+    if (itemResult.rowCount > 0 && !hasCategoryPermission(req.user, itemResult.rows[0].category, 'stock')) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ success: false, message: `Access denied for '${itemResult.rows[0].category}' stock.` });
+    }
 
     if (itemResult.rowCount === 0) {
       await client.query('ROLLBACK');
@@ -194,9 +209,13 @@ export const recordSale = async (req, res) => {
     for (let idx = 0; idx < lineItems.length; idx++) {
       const li = lineItems[idx];
       const itemResult = await client.query(
-        `SELECT id, name, sku, current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+        `SELECT id, name, sku, category, current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
         [li.item_id, shopId]
       );
+      if (itemResult.rowCount > 0 && !hasCategoryPermission(req.user, itemResult.rows[0].category, 'stock')) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ success: false, message: `Access denied for '${itemResult.rows[0].category}' sales.` });
+      }
 
       if (itemResult.rowCount === 0) {
         await client.query('ROLLBACK');

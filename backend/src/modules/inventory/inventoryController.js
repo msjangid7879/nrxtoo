@@ -1,5 +1,16 @@
 import { query } from '../../database/db.js';
 
+const toTypeKey = (category) => String(category || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+const hasCategoryPermission = (user, category, action = 'view') => {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || user.hr_level === 'DIRECTOR') return true;
+  const perms = Array.isArray(user.permissions) ? user.permissions : [];
+  const hasAnyTypePerm = perms.some((p) => String(p).startsWith('inventory:type:'));
+  if (!hasAnyTypePerm) return true;
+  return perms.includes(`inventory:type:${toTypeKey(category)}:${action}`);
+};
+
 export const getInventoryItems = async (req, res) => {
   try {
     const shopId = req.shopId;
@@ -42,11 +53,14 @@ export const getInventoryItems = async (req, res) => {
     sql += ` ORDER BY ${col} ${dir}`;
 
     const result = await query(sql, params);
+    const filteredRows = (result.rows || []).filter((row) =>
+      hasCategoryPermission(req.user, row.category, 'view')
+    );
 
     res.json({
       success: true,
-      count: result.rowCount,
-      items: result.rows,
+      count: filteredRows.length,
+      items: filteredRows,
     });
   } catch (err) {
     console.error('[getInventoryItems Error]:', err);
@@ -143,6 +157,13 @@ export const createInventoryItem = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'SKU, item name, category, and selling price are required.',
+      });
+    }
+
+    if (!hasCategoryPermission(req.user, category, 'write')) {
+      return res.status(403).json({
+        success: false,
+        message: `Access denied: You do not have permission to create '${category}' items.`,
       });
     }
 

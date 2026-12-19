@@ -21,7 +21,7 @@ import { SaleModal } from './SaleModal.jsx';
 import { ShopProfileModal } from './ShopProfileModal.jsx';
 
 export const InventoryDashboard = () => {
-  const { activeShop, hasRole, hasPermission } = useAuth();
+  const { user, activeShop, hasRole, hasPermission } = useAuth();
 
   const [items, setItems] = useState([]);
   const [stats, setStats] = useState({
@@ -35,15 +35,20 @@ export const InventoryDashboard = () => {
 
   const enabledTypes = React.useMemo(() => {
     const cfg = activeShop?.inventory_types_config;
-    if (Array.isArray(cfg) && cfg.length > 0) {
-      const active = cfg.filter((t) => t.is_enabled);
-      if (active.length > 0) return active;
-    }
-    return [
-      { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
-      { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
-    ];
-  }, [activeShop?.inventory_types_config]);
+    const base =
+      Array.isArray(cfg) && cfg.length > 0 && cfg.some((t) => t.is_enabled)
+        ? cfg.filter((t) => t.is_enabled)
+        : [
+            { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
+            { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
+          ];
+
+    if (user?.role === 'ADMIN' || user?.hr_level === 'DIRECTOR') return base;
+    const perms = Array.isArray(user?.permissions) ? user.permissions : [];
+    const hasAnyTypePerm = perms.some((p) => String(p).startsWith('inventory:type:'));
+    if (!hasAnyTypePerm) return base;
+    return base.filter((t) => perms.includes(`inventory:type:${t.key}:view`));
+  }, [activeShop?.inventory_types_config, user]);
 
   const [loading, setLoading] = useState(true);
   const [activeCategoryTab, setActiveCategoryTab] = useState('ALL');
@@ -374,24 +379,39 @@ export const InventoryDashboard = () => {
                               </div>
                             )}
                           </div>
-                        ) : (
+                        ) : item.category === 'Metals & Components' ? (
                           <div className="space-y-1 text-[11px] text-neutral-600">
                             <div className="font-medium text-neutral-800">
-                              {item.stone_type} • {item.shape_cut}
+                              {[item.metal_type, item.purity, item.shape_cut].filter(Boolean).join(' • ') || 'Raw Metal / Component'}
+                            </div>
+                            <div>
+                              Gross: {item.gross_weight && !Number.isNaN(Number(item.gross_weight)) ? `${item.gross_weight}${item.unit || 'g'}` : '—'} • Fine: {item.net_weight && !Number.isNaN(Number(item.net_weight)) ? `${item.net_weight}${item.unit || 'g'}` : '—'}
+                            </div>
+                          </div>
+                        ) : item.category === 'Stones' ? (
+                          <div className="space-y-1 text-[11px] text-neutral-600">
+                            <div className="font-medium text-neutral-800">
+                              {[item.stone_type, item.shape_cut].filter(Boolean).join(' • ')}
                               {item.carat_weight && (
                                 <span className="ml-2 font-mono text-amber-800">
                                   {item.carat_weight} ct
                                 </span>
                               )}
                             </div>
-                            <div>
-                              Color: {item.color} • Clarity: {item.clarity}
-                            </div>
+                            {(item.color || item.clarity) && (
+                              <div>
+                                {item.color ? `Color: ${item.color}` : ''}{item.color && item.clarity ? ' • ' : ''}{item.clarity ? `Clarity: ${item.clarity}` : ''}
+                              </div>
+                            )}
                             {item.lab_certificate_no && (
                               <div className="font-mono text-neutral-500">
                                 Cert: {item.lab_certificate_no}
                               </div>
                             )}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-neutral-500">
+                            {item.description ? item.description : '—'}
                           </div>
                         )}
                       </td>

@@ -17,14 +17,21 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
     gstin: activeShop?.gstin || '',
     currency: activeShop?.currency || 'INR',
     currency_symbol: activeShop?.currency_symbol || '₹',
-    inventory_types_config:
-      Array.isArray(activeShop?.inventory_types_config) && activeShop.inventory_types_config.length > 0
-        ? activeShop.inventory_types_config
-        : [
-            { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
-            { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
-            { key: 'tools', label: 'Tools & Equipment', is_enabled: false, is_online_enabled: false },
-          ],
+    inventory_types_config: (() => {
+      const defaults = [
+        { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
+        { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
+        { key: 'metals', label: 'Metals & Components', is_enabled: false, is_online_enabled: false },
+        { key: 'tools', label: 'Tools & Equipment', is_enabled: false, is_online_enabled: false },
+      ];
+      const existing = Array.isArray(activeShop?.inventory_types_config) ? activeShop.inventory_types_config : [];
+      if (existing.length === 0) return defaults;
+      const merged = [...existing];
+      defaults.forEach((d) => {
+        if (!merged.some((x) => x.key === d.key)) merged.push(d);
+      });
+      return merged;
+    })(),
   });
   const [customTypeLabel, setCustomTypeLabel] = useState('');
 
