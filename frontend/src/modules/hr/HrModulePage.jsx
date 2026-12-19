@@ -30,6 +30,138 @@ export const HrModulePage = () => {
   const [empSaving, setEmpSaving] = useState(false);
   const [empMsg, setEmpMsg] = useState('');
 
+  // Attendance Register state
+  const [attViewMode, setAttViewMode] = useState('daily'); // 'daily' | 'register'
+  const nowDate = new Date();
+  const [regFrom, setRegFrom] = useState(() => new Date(nowDate.getFullYear(), nowDate.getMonth(), 1).toISOString().slice(0, 10));
+  const [regTo, setRegTo] = useState(() => nowDate.toISOString().slice(0, 10));
+  const [regStaffId, setRegStaffId] = useState('');
+  const [regStatus, setRegStatus] = useState('ALL');
+  const [regData, setRegData] = useState({ logs: [], summary: [] });
+  const [regLoading, setRegLoading] = useState(false);
+  const [regError, setRegError] = useState('');
+
+  // Live Payroll state
+  const [payrollPeriod, setPayrollPeriod] = useState(() => new Date().toISOString().slice(0, 7));
+  const [payrollRows, setPayrollRows] = useState([]);
+  const [payrollSavingKey, setPayrollSavingKey] = useState(null);
+
+  const loadPayroll = (period = payrollPeriod) => {
+    apiRequest(`/shops/current/hr-payroll?period=${encodeURIComponent(period)}`)
+      .then((res) => {
+        if (res.success && Array.isArray(res.payroll)) {
+          setPayrollRows(res.payroll);
+        }
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (activeTab === 'salary' && canViewSalary) {
+      loadPayroll(payrollPeriod);
+    }
+  }, [activeTab, payrollPeriod]);
+
+  const handleSavePayrollRow = async (row, nextStatus = row.status) => {
+    if (nextStatus === 'pending' && row.status === 'paid') {
+      if (!window.confirm(`Mark ${row.employee_name}'s salary as Unpaid and remove the linked Accounting expense?`)) {
+        return;
+      }
+    }
+    setPayrollSavingKey(row.employee_key);
+    try {
+      const res = await apiRequest('/shops/current/hr-payroll', {
+        method: 'PUT',
+        body: JSON.stringify({
+          employee_key: row.employee_key,
+          employee_name: row.employee_name,
+          designation: row.designation,
+          period: payrollPeriod,
+          base_pay: Number(row.base_pay) || 0,
+          commission: Number(row.commission) || 0,
+          deductions: Number(row.deductions) || 0,
+          status: nextStatus,
+          payment_method: row.payment_method || 'BANK_TRANSFER',
+        }),
+      });
+      if (res.success) {
+        loadPayroll(payrollPeriod);
+      }
+    } finally {
+      setPayrollSavingKey(null);
+    }
+  };
+
+  const loadAttendanceRegister = async (f = regFrom, t = regTo, sid = regStaffId, st = regStatus) => {
+    if (f > t) {
+      setRegError('From Date cannot be after To Date.');
+      return;
+    }
+    setRegError('');
+    setRegLoading(true);
+    try {
+      const qs = new URLSearchParams({ from: f, to: t });
+      if (sid) qs.set('staffId', sid);
+      if (st && st !== 'ALL') qs.set('status', st);
+      const res = await apiRequest(`/shops/current/family-attendance-register?${qs.toString()}`);
+      if (res.success) {
+        setRegData({ logs: res.logs || [], summary: res.summary || [] });
+      }
+    } catch (err) {
+      setRegError(err.message || 'Failed to load register.');
+    } finally {
+      setRegLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (attViewMode === 'register') {
+      loadAttendanceRegister();
+    }
+  }, [attViewMode, regFrom, regTo, regStaffId, regStatus]);
+
+  const applyPreset = (preset) => {
+    const today = new Date();
+    let f = today.toISOString().slice(0, 10);
+    let t = today.toISOString().slice(0, 10);
+    if (preset === 'this_month') {
+      f = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10);
+    } else if (preset === 'last_month') {
+      f = new Date(today.getFullYear(), today.getMonth() - 1, 1).toISOString().slice(0, 10);
+      t = new Date(today.getFullYear(), today.getMonth(), 0).toISOString().slice(0, 10);
+    } else if (preset === 'last_7') {
+      const d = new Date(today);
+      d.setDate(d.getDate() - 6);
+      f = d.toISOString().slice(0, 10);
+    }
+    setRegFrom(f);
+    setRegTo(t);
+  };
+
+  const exportRegisterCsv = () => {
+    const headers = ['Staff Name', 'Mobile', 'Designation', 'Present', 'Late', 'Half Day', 'Absent', 'Leave', 'Payable Days', 'Total Hours'];
+    const rows = (regData.summary || []).map((s) => [
+      `"${s.full_name}"`,
+      `"${s.mobile_number}"`,
+      `"${s.designation || ''}"`,
+      s.present,
+      s.late,
+      s.halfDay,
+      s.absent,
+      s.leave,
+      s.payableDays,
+      s.totalHours,
+    ]);
+    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `attendance-register-${regFrom}-to-${regTo}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   useEffect(() => {
     apiRequest('/shops/current/family-hr-overview')
       .then((res) => {
@@ -254,17 +386,154 @@ export const HrModulePage = () => {
         {/* Tab 1: Attendance */}
         {activeTab === 'attendance' && (
           <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
+            <div className="px-6 py-4 border-b border-neutral-100 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-neutral-900">Daily Showroom Attendance</h2>
-                <p className="text-xs text-neutral-500">Mark or review today's staff check-ins</p>
+                <p className="text-xs text-neutral-500">Mark or review staff check-ins and date-range register</p>
               </div>
-              <span className="text-xs text-neutral-400 flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5" />
-                <span>{new Date().toLocaleDateString()}</span>
-              </span>
+              <div className="flex items-center gap-3">
+                <div className="inline-flex bg-neutral-100 p-1 rounded-xl text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setAttViewMode('daily')}
+                    className={`px-3 py-1 rounded-lg font-medium cursor-pointer ${
+                      attViewMode === 'daily' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-600'
+                    }`}
+                  >
+                    Daily Log
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAttViewMode('register')}
+                    className={`px-3 py-1 rounded-lg font-medium cursor-pointer ${
+                      attViewMode === 'register' ? 'bg-white text-neutral-900 shadow-2xs' : 'text-neutral-600'
+                    }`}
+                  >
+                    Attendance Register
+                  </button>
+                </div>
+                <span className="text-xs text-neutral-400 hidden sm:flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>{new Date().toLocaleDateString()}</span>
+                </span>
+              </div>
             </div>
 
+            {attViewMode === 'register' ? (
+              <div className="p-5 space-y-4">
+                {/* Filter Bar */}
+                <div className="flex flex-wrap items-end justify-between gap-3 bg-neutral-50 border border-neutral-200 rounded-xl p-3.5 text-xs">
+                  <div className="flex flex-wrap items-end gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">From Date</label>
+                      <input type="date" value={regFrom} onChange={(e) => setRegFrom(e.target.value)} className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">To Date</label>
+                      <input type="date" value={regTo} onChange={(e) => setRegTo(e.target.value)} className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">Staff</label>
+                      <select value={regStaffId} onChange={(e) => setRegStaffId(e.target.value)} className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg">
+                        <option value="">All Staff</option>
+                        {familyEmployees.map((fe) => (
+                          <option key={fe.id} value={fe.id}>{fe.full_name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">Status</label>
+                      <select value={regStatus} onChange={(e) => setRegStatus(e.target.value)} className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg">
+                        <option value="ALL">All</option>
+                        <option value="Present">Present</option>
+                        <option value="Late">Late</option>
+                        <option value="Half Day">Half Day</option>
+                        <option value="Absent">Absent</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onClick={() => applyPreset('this_month')} className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg hover:bg-neutral-100 cursor-pointer">This Month</button>
+                    <button type="button" onClick={() => applyPreset('last_month')} className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg hover:bg-neutral-100 cursor-pointer">Last Month</button>
+                    <button type="button" onClick={() => applyPreset('last_7')} className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg hover:bg-neutral-100 cursor-pointer">Last 7 Days</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegStaffId('');
+                        setRegStatus('ALL');
+                        applyPreset('this_month');
+                      }}
+                      className="px-2.5 py-1.5 text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                    <button type="button" onClick={exportRegisterCsv} className="px-3 py-1.5 bg-neutral-900 text-white rounded-lg font-medium cursor-pointer">
+                      Export CSV
+                    </button>
+                    {canViewSalary && (
+                      <button type="button" onClick={() => setActiveTab('salary')} className="px-3 py-1.5 bg-amber-700 text-white rounded-lg font-medium cursor-pointer">
+                        Use in Payroll
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {regError && (
+                  <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">{regError}</div>
+                )}
+
+                {regLoading ? (
+                  <div className="py-10 text-center text-xs text-neutral-500">Loading register...</div>
+                ) : (regData.summary || []).length === 0 ? (
+                  <div className="py-10 text-center text-xs text-neutral-500">No attendance logs found in the selected range.</div>
+                ) : (
+                  <div className="overflow-x-auto border border-neutral-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase">
+                          <th className="py-3 px-4">Staff Member</th>
+                          <th className="py-3 px-3 text-center">Present</th>
+                          <th className="py-3 px-3 text-center">Late</th>
+                          <th className="py-3 px-3 text-center">Half Day</th>
+                          <th className="py-3 px-3 text-center">Absent</th>
+                          <th className="py-3 px-3 text-center">Hours</th>
+                          <th className="py-3 px-4 text-right">Payable Days</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-100">
+                        {regData.summary.map((s) => (
+                          <tr key={s.employee_id} className="hover:bg-neutral-50/70">
+                            <td className="py-3 px-4">
+                              <div className="font-medium text-neutral-900">{s.full_name}</div>
+                              <div className="text-[11px] text-neutral-500 font-mono">{s.mobile_number}</div>
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {Object.entries(s.byDate || {}).map(([d, info]) => {
+                                  const code =
+                                    info.status === 'Present' ? 'P' : info.status === 'Late' ? 'L' : info.status === 'Half Day' ? 'HD' : info.status === 'Leave' ? 'LV' : 'A';
+                                  const tip = `${d}: ${info.status}${info.check_in ? ` (In: ${new Date(info.check_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})` : ''}`;
+                                  return (
+                                    <span key={d} title={tip} className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-neutral-100 text-neutral-700 border border-neutral-200">
+                                      {d.slice(8)}:{code}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 text-center font-medium text-emerald-700">{s.present}</td>
+                            <td className="py-3 px-3 text-center font-medium text-amber-700">{s.late}</td>
+                            <td className="py-3 px-3 text-center font-medium text-neutral-700">{s.halfDay}</td>
+                            <td className="py-3 px-3 text-center font-medium text-red-600">{s.absent}</td>
+                            <td className="py-3 px-3 text-center font-mono text-neutral-600">{s.totalHours}h</td>
+                            <td className="py-3 px-4 text-right font-semibold text-neutral-900">{s.payableDays}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -307,6 +576,21 @@ export const HrModulePage = () => {
                       </td>
                     </tr>
                   ))}
+                  {familyEmployees
+                    .filter((fe) => !familyAttendance.some((a) => String(a.employee_id) === String(fe.id) && new Date(a.att_date).toDateString() === new Date().toDateString()))
+                    .map((fe) => (
+                      <tr key={`unpunched-${fe.id}`} className="hover:bg-neutral-50/70">
+                        <td className="py-3.5 px-5">
+                          <div className="font-medium text-neutral-900">{fe.full_name}</div>
+                          <div className="text-[11px] text-neutral-500 font-mono">{fe.mobile_number || fe.web_user_id || '—'}</div>
+                        </td>
+                        <td className="py-3.5 px-4 text-neutral-400 font-mono">—</td>
+                        <td className="py-3.5 px-4 text-neutral-400 font-mono">—</td>
+                        <td className="py-3.5 px-5 text-right">
+                          <span className="text-xs text-neutral-400">Not Marked</span>
+                        </td>
+                      </tr>
+                    ))}
                   {attendanceRecords.map((row) => (
                     <tr key={row.id} className="hover:bg-neutral-50/70">
                       <td className="py-3.5 px-5">
@@ -333,6 +617,7 @@ export const HrModulePage = () => {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
         )}
 
@@ -352,12 +637,20 @@ export const HrModulePage = () => {
             </div>
           ) : (
             <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
-              <div className="px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
+              <div className="px-6 py-4 border-b border-neutral-100 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-sm font-semibold text-neutral-900">Monthly Salary & Commission</h2>
-                  <p className="text-xs text-neutral-500">Base pay, sales commissions, and payout status</p>
+                  <h2 className="text-sm font-semibold text-neutral-900">Monthly Salary &amp; Commission</h2>
+                  <p className="text-xs text-neutral-500">Live shop roster payroll synced with Accounting</p>
                 </div>
-                <Wallet className="w-4 h-4 text-neutral-400" />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="month"
+                    value={payrollPeriod}
+                    onChange={(e) => setPayrollPeriod(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs border border-neutral-200 rounded-lg"
+                  />
+                  <Wallet className="w-4 h-4 text-neutral-400" />
+                </div>
               </div>
 
               <div className="overflow-x-auto">
@@ -365,49 +658,121 @@ export const HrModulePage = () => {
                   <thead>
                     <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
                       <th className="py-3 px-5">Employee</th>
-                      <th className="py-3 px-4">Base Pay</th>
-                      <th className="py-3 px-4">Commission</th>
-                      <th className="py-3 px-4">Deductions</th>
-                      <th className="py-3 px-4">Net Payable</th>
-                      <th className="py-3 px-5 text-right">Status</th>
+                      <th className="py-3 px-3">Base Pay</th>
+                      <th className="py-3 px-3">Commission</th>
+                      <th className="py-3 px-3">Deductions</th>
+                      <th className="py-3 px-3">Net Payable</th>
+                      <th className="py-3 px-3">Method</th>
+                      <th className="py-3 px-5 text-right">Status / Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100 text-xs">
-                    {salaryRecords.map((sal) => {
-                      const net = sal.base + sal.incentive - sal.deductions;
-                      return (
-                        <tr key={sal.id} className="hover:bg-neutral-50/70">
-                          <td className="py-3.5 px-5">
-                            <div className="font-medium text-neutral-900">{sal.name}</div>
-                            <div className="text-[11px] text-neutral-500">{sal.designation}</div>
-                          </td>
-                          <td className="py-3.5 px-4 font-mono text-neutral-700">
-                            {currency}{sal.base.toLocaleString('en-IN')}
-                          </td>
-                          <td className="py-3.5 px-4 font-mono text-emerald-700">
-                            +{currency}{sal.incentive.toLocaleString('en-IN')}
-                          </td>
-                          <td className="py-3.5 px-4 font-mono text-neutral-500">
-                            -{currency}{sal.deductions.toLocaleString('en-IN')}
-                          </td>
-                          <td className="py-3.5 px-4 font-mono font-semibold text-neutral-900">
-                            {currency}{net.toLocaleString('en-IN')}
-                          </td>
-                          <td className="py-3.5 px-5 text-right">
-                            {sal.status === 'Paid' ? (
-                              <span className="text-emerald-700 font-medium">Paid</span>
-                            ) : (
-                              <button
-                                onClick={() => handleMarkSalaryPaid(sal.id)}
-                                className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer"
+                    {payrollRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-neutral-400">
+                          No staff members found for this shop.
+                        </td>
+                      </tr>
+                    ) : (
+                      payrollRows.map((sal, idx) => {
+                        const net = Math.max(
+                          0,
+                          (Number(sal.base_pay) || 0) + (Number(sal.commission) || 0) - (Number(sal.deductions) || 0)
+                        );
+                        const isPaid = sal.status === 'paid';
+                        return (
+                          <tr key={sal.employee_key} className="hover:bg-neutral-50/70">
+                            <td className="py-3.5 px-5">
+                              <div className="font-medium text-neutral-900">{sal.employee_name}</div>
+                              <div className="text-[11px] text-neutral-500">{sal.designation}</div>
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <input
+                                type="number"
+                                min="0"
+                                disabled={isPaid}
+                                value={sal.base_pay}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setPayrollRows((p) => p.map((r, i) => (i === idx ? { ...r, base_pay: v } : r)));
+                                }}
+                                className="w-24 px-2 py-1 border border-neutral-200 rounded-lg font-mono disabled:bg-neutral-50"
+                              />
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <input
+                                type="number"
+                                min="0"
+                                disabled={isPaid}
+                                value={sal.commission}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setPayrollRows((p) => p.map((r, i) => (i === idx ? { ...r, commission: v } : r)));
+                                }}
+                                className="w-24 px-2 py-1 border border-neutral-200 rounded-lg font-mono disabled:bg-neutral-50"
+                              />
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <input
+                                type="number"
+                                min="0"
+                                disabled={isPaid}
+                                value={sal.deductions}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setPayrollRows((p) => p.map((r, i) => (i === idx ? { ...r, deductions: v } : r)));
+                                }}
+                                className="w-24 px-2 py-1 border border-neutral-200 rounded-lg font-mono disabled:bg-neutral-50"
+                              />
+                            </td>
+                            <td className="py-3.5 px-3 font-mono font-semibold text-neutral-900">
+                              {currency}{net.toLocaleString('en-IN')}
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <select
+                                disabled={isPaid}
+                                value={sal.payment_method || 'BANK_TRANSFER'}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setPayrollRows((p) => p.map((r, i) => (i === idx ? { ...r, payment_method: v } : r)));
+                                }}
+                                className="px-2 py-1 border border-neutral-200 rounded-lg bg-white text-[11px] disabled:bg-neutral-50"
                               >
-                                Mark Paid
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                                <option value="BANK_TRANSFER">Bank Transfer</option>
+                                <option value="UPI">UPI</option>
+                                <option value="CASH">Cash</option>
+                              </select>
+                            </td>
+                            <td className="py-3.5 px-5 text-right">
+                              {isPaid ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <span className="px-2 py-0.5 text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
+                                    Paid
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={payrollSavingKey === sal.employee_key}
+                                    onClick={() => handleSavePayrollRow(sal, 'pending')}
+                                    className="px-2 py-1 text-[11px] text-neutral-600 hover:text-red-700 border border-neutral-200 rounded-lg cursor-pointer"
+                                  >
+                                    Undo
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={payrollSavingKey === sal.employee_key}
+                                  onClick={() => handleSavePayrollRow(sal, 'paid')}
+                                  className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                                >
+                                  {payrollSavingKey === sal.employee_key ? 'Saving...' : 'Mark Paid'}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -679,13 +1044,15 @@ export const HrModulePage = () => {
           </div>
         )}
 
-        {/* Tab 5: Staff Directory (View-Only Roster) */}
+        {/* Tab 5: Unified Staff Directory */}
         {activeTab === 'directory' && (
-          <div className="space-y-6">
-            <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
+          <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
+            <div className="p-5 border-b border-neutral-100 space-y-4">
               <div>
-                <h2 className="text-sm font-semibold text-neutral-900">Family Portal Credentials (Mobile + PIN)</h2>
-                <p className="text-xs text-neutral-500">Add or reset an employee&apos;s mobile number and PIN for /family login.</p>
+                <h2 className="text-sm font-semibold text-neutral-900">Staff Directory &amp; Family Portal Access</h2>
+                <p className="text-xs text-neutral-500">
+                  Unified showroom roster. Add or reset an employee&apos;s Mobile Number and PIN for /family login.
+                </p>
               </div>
               {empMsg && <p className="text-xs font-medium text-amber-800">{empMsg}</p>}
               <form onSubmit={handleSaveFamilyEmployee} className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 text-xs">
@@ -728,24 +1095,6 @@ export const HrModulePage = () => {
                   {empSaving ? 'Saving...' : 'Save Employee'}
                 </button>
               </form>
-              {familyEmployees.length > 0 && (
-                <div className="pt-2 border-t border-neutral-100 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                  {familyEmployees.map((fe) => (
-                    <div key={fe.id} className="bg-neutral-50 border border-neutral-200 rounded-xl p-3">
-                      <div className="font-semibold text-neutral-900">{fe.full_name}</div>
-                      <div className="text-neutral-500 font-mono text-[11px]">{fe.mobile_number}</div>
-                      <div className="text-neutral-400 text-[11px]">{fe.designation}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
-            <div className="px-6 py-4 border-b border-neutral-100">
-              <h2 className="text-sm font-semibold text-neutral-900">Showroom Staff Directory</h2>
-              <p className="text-xs text-neutral-500">
-                To change roles or permissions, use the Admin Panel.
-              </p>
             </div>
 
             <div className="overflow-x-auto">
@@ -753,34 +1102,67 @@ export const HrModulePage = () => {
                 <thead>
                   <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
                     <th className="py-3 px-5">Name</th>
-                    <th className="py-3 px-4">User ID</th>
+                    <th className="py-3 px-4">Phone</th>
                     <th className="py-3 px-4">Designation</th>
                     <th className="py-3 px-4">HR Level</th>
-                    <th className="py-3 px-5 text-right">Contact</th>
+                    <th className="py-3 px-4">Web Login</th>
+                    <th className="py-3 px-5 text-right">Family Portal</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 text-xs">
-                  {loadingStaff ? (
+                  {familyEmployees.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-10 text-center text-neutral-400">
-                        Loading directory...
+                      <td colSpan={6} className="py-10 text-center text-neutral-400">
+                        No staff members found.
                       </td>
                     </tr>
                   ) : (
-                    staffList.map((st) => (
-                      <tr key={st.id} className="hover:bg-neutral-50/70">
-                        <td className="py-3.5 px-5 font-medium text-neutral-900">{st.full_name}</td>
-                        <td className="py-3.5 px-4 font-mono text-neutral-600">{st.user_id}</td>
-                        <td className="py-3.5 px-4 text-neutral-600">{st.designation || 'Showroom Staff'}</td>
-                        <td className="py-3.5 px-4 text-neutral-700">{st.hr_level || 'NONE'}</td>
-                        <td className="py-3.5 px-5 text-right text-neutral-500">{st.phone || st.email || '—'}</td>
+                    familyEmployees.map((emp) => (
+                      <tr key={emp.id} className="hover:bg-neutral-50/70">
+                        <td className="py-3.5 px-5 font-medium text-neutral-900">{emp.full_name}</td>
+                        <td className="py-3.5 px-4 font-mono text-neutral-600">{emp.mobile_number || '—'}</td>
+                        <td className="py-3.5 px-4 text-neutral-600">{emp.designation || 'Staff'}</td>
+                        <td className="py-3.5 px-4 text-neutral-700">{emp.hr_level || 'NONE'}</td>
+                        <td className="py-3.5 px-4 font-mono text-neutral-500">{emp.web_user_id || '—'}</td>
+                        <td className="py-3.5 px-5 text-right">
+                          {emp.has_family_pin ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEmpForm({
+                                  full_name: emp.full_name,
+                                  mobile_number: emp.mobile_number || '',
+                                  designation: emp.designation || 'Staff',
+                                  pin: '',
+                                })
+                              }
+                              className="px-2.5 py-1 text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                            >
+                              PIN Active • Reset
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEmpForm({
+                                  full_name: emp.full_name,
+                                  mobile_number: emp.mobile_number || '',
+                                  designation: emp.designation || 'Staff',
+                                  pin: '',
+                                })
+                              }
+                              className="px-2.5 py-1 text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 rounded-lg hover:bg-amber-100 cursor-pointer"
+                            >
+                              Set PIN
+                            </button>
+                          )}
+                        </td>
                       </tr>
                     ))
                   )}
                 </tbody>
               </table>
             </div>
-          </div>
           </div>
         )}
       </main>

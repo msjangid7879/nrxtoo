@@ -17,7 +17,16 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
     gstin: activeShop?.gstin || '',
     currency: activeShop?.currency || 'INR',
     currency_symbol: activeShop?.currency_symbol || '₹',
+    inventory_types_config:
+      Array.isArray(activeShop?.inventory_types_config) && activeShop.inventory_types_config.length > 0
+        ? activeShop.inventory_types_config
+        : [
+            { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
+            { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
+            { key: 'tools', label: 'Tools & Equipment', is_enabled: false, is_online_enabled: false },
+          ],
   });
+  const [customTypeLabel, setCustomTypeLabel] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState(null);
@@ -228,6 +237,87 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
                 />
               </div>
             </div>
+          </div>
+
+          {/* Enabled Inventory Types */}
+          <div className="pt-2 border-t border-slate-100 space-y-2.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Enabled Inventory Types &amp; Online Storefront Visibility
+            </label>
+            <div className="space-y-2">
+              {formData.inventory_types_config.map((t, idx) => (
+                <div key={t.key} className="flex items-center justify-between px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+                  <label className="inline-flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!canEdit}
+                      checked={Boolean(t.is_enabled)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setFormData((prev) => ({
+                          ...prev,
+                          inventory_types_config: prev.inventory_types_config.map((x, i) =>
+                            i === idx ? { ...x, is_enabled: checked, is_online_enabled: checked ? x.is_online_enabled : false } : x
+                          ),
+                        }));
+                      }}
+                    />
+                    <span>{t.label}</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!canEdit || !t.is_enabled}
+                      checked={Boolean(t.is_online_enabled)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setFormData((prev) => ({
+                          ...prev,
+                          inventory_types_config: prev.inventory_types_config.map((x, i) =>
+                            i === idx ? { ...x, is_online_enabled: checked } : x
+                          ),
+                        }));
+                      }}
+                    />
+                    <span>Show Online</span>
+                    {t.is_enabled && t.is_online_enabled && (
+                      <span className="text-[10px] text-slate-400">(Hidden online until stock &gt; 0)</span>
+                    )}
+                  </label>
+                </div>
+              ))}
+            </div>
+            {canEdit && (
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Add custom type (e.g. Silverware)..."
+                  value={customTypeLabel}
+                  onChange={(e) => setCustomTypeLabel(e.target.value)}
+                  className="flex-1 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const lbl = customTypeLabel.trim();
+                    if (!lbl) return;
+                    const key = lbl.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+                    if (formData.inventory_types_config.some((x) => x.key === key)) return;
+                    setFormData((prev) => ({
+                      ...prev,
+                      inventory_types_config: [
+                        ...prev.inventory_types_config,
+                        { key, label: lbl, is_enabled: true, is_online_enabled: true },
+                      ],
+                    }));
+                    setCustomTypeLabel('');
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg cursor-pointer"
+                >
+                  Add
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Contact Details */}

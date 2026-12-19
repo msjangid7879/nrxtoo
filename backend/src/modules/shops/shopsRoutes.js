@@ -20,6 +20,10 @@ import {
   updateShopFamilyLeaveStatus,
   updateShopFamilyGatepassStatus,
   updateShopFamilyAttendanceStatus,
+  getShopFamilyAttendanceRegister,
+  getShopHrPayroll,
+  upsertShopHrPayroll,
+  getShopAccountingExpenses,
 } from '../family/familyController.js';
 import { authGuard } from '../../middleware/authGuard.js';
 import { requireRole } from '../../middleware/roleGuard.js';
@@ -41,6 +45,10 @@ router.get('/current/family-hr-overview', getShopFamilyHrOverview);
 router.put('/current/family-leaves/:id', updateShopFamilyLeaveStatus);
 router.put('/current/family-gatepasses/:id', updateShopFamilyGatepassStatus);
 router.put('/current/family-attendance/:id', updateShopFamilyAttendanceStatus);
+router.get('/current/family-attendance-register', getShopFamilyAttendanceRegister);
+router.get('/current/hr-payroll', getShopHrPayroll);
+router.put('/current/hr-payroll', upsertShopHrPayroll);
+router.get('/current/accounting-expenses', getShopAccountingExpenses);
 router.put('/current', requireRole(['ADMIN']), updateCurrentShop);
 router.put('/current/storefront', requireRole(['ADMIN']), updateStorefrontConfig);
 router.post('/current/modules/toggle', requireRole(['ADMIN']), toggleCurrentShopModule);

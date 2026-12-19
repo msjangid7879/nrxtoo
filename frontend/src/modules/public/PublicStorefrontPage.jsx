@@ -756,9 +756,9 @@ export const PublicStorefrontPage = () => {
                 <img
                   src={heroImg}
                   alt={shop.name}
-                  className="absolute inset-0 w-full h-full object-cover object-center"
+                  className="absolute inset-0 w-full h-full object-cover object-center opacity-35 sm:opacity-100"
                 />
-                <div className="absolute inset-0 bg-gradient-to-r from-white/95 via-white/80 to-white/15" />
+                <div className="absolute inset-0 bg-gradient-to-r from-white via-white/95 to-white/45" />
               </>
             )}
             <div className="relative z-10 max-w-7xl w-full mx-auto px-4 sm:px-6 py-12 sm:py-16">

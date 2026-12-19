@@ -33,9 +33,29 @@ export const InventoryDashboard = () => {
   });
   const [transactions, setTransactions] = useState([]);
 
+  const enabledTypes = React.useMemo(() => {
+    const cfg = activeShop?.inventory_types_config;
+    if (Array.isArray(cfg) && cfg.length > 0) {
+      const active = cfg.filter((t) => t.is_enabled);
+      if (active.length > 0) return active;
+    }
+    return [
+      { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
+      { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
+    ];
+  }, [activeShop?.inventory_types_config]);
+
   const [loading, setLoading] = useState(true);
   const [activeCategoryTab, setActiveCategoryTab] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+
+  useEffect(() => {
+    if (enabledTypes.length === 1) {
+      setActiveCategoryTab(enabledTypes[0].label);
+    } else if (activeCategoryTab !== 'ALL' && !enabledTypes.some((t) => t.label === activeCategoryTab)) {
+      setActiveCategoryTab('ALL');
+    }
+  }, [enabledTypes]);
   const [searchQuery, setSearchQuery] = useState('');
 
   const [isItemModalOpen, setIsItemModalOpen] = useState(false);
@@ -179,11 +199,13 @@ export const InventoryDashboard = () => {
         {/* Minimalist Toolbar */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-neutral-200 space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-1 p-1 bg-neutral-100 rounded-xl w-fit">
+            <div className="flex items-center gap-1 p-1 bg-neutral-100 rounded-xl w-fit flex-wrap">
               {[
-                { key: 'ALL', label: `All (${items.length})` },
-                { key: 'Jewellery', label: `Jewellery (${stats.jewellery_count})` },
-                { key: 'Stones', label: `Stones (${stats.stones_count})` },
+                ...(enabledTypes.length >= 2 ? [{ key: 'ALL', label: `All (${items.length})` }] : []),
+                ...enabledTypes.map((t) => ({
+                  key: t.label,
+                  label: `${t.label} (${items.filter((it) => String(it.category || '').toLowerCase() === t.label.toLowerCase()).length})`,
+                })),
               ].map((tab) => (
                 <button
                   key={tab.key}
@@ -343,10 +365,10 @@ export const InventoryDashboard = () => {
                               )}
                             </div>
                             <div>
-                              Gross: {item.gross_weight}g • Net: {item.net_weight}g
+                              Gross: {item.gross_weight && !Number.isNaN(Number(item.gross_weight)) ? `${item.gross_weight}g` : '—'} • Net: {item.net_weight && !Number.isNaN(Number(item.net_weight)) ? `${item.net_weight}g` : '—'}
                               {Number(item.stone_weight) > 0 && ` • Stone: ${item.stone_weight}g`}
                             </div>
-                            {item.making_charges && (
+                            {item.making_charges && !Number.isNaN(Number(item.making_charges)) && (
                               <div className="text-neutral-400">
                                 Making: {currency}{item.making_charges}
                               </div>
@@ -473,6 +495,8 @@ export const InventoryDashboard = () => {
           }}
           onSaved={fetchData}
           initialItem={editingItem}
+          enabledTypes={enabledTypes}
+          defaultCategory={activeCategoryTab !== 'ALL' ? activeCategoryTab : enabledTypes[0]?.label || 'Jewellery'}
         />
       )}
 

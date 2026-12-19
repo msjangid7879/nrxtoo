@@ -48,6 +48,32 @@ const ensurePreviousSlugsColumn = async () => {
   slugColumnEnsured = true;
 };
 
+const DEFAULT_INVENTORY_TYPES = [
+  { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
+  { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
+  { key: 'tools', label: 'Tools & Equipment', is_enabled: false, is_online_enabled: false },
+];
+
+let inventoryTypesColumnEnsured = false;
+
+const mergeInventoryTypes = (raw) => {
+  if (!Array.isArray(raw) || raw.length === 0) return DEFAULT_INVENTORY_TYPES;
+  return raw
+    .filter((t) => t && (t.key || t.label))
+    .map((t) => ({
+      key: String(t.key || t.label).toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+      label: String(t.label || t.key).trim(),
+      is_enabled: t.is_enabled !== false,
+      is_online_enabled: t.is_online_enabled !== false,
+    }));
+};
+
+const ensureInventoryTypesColumn = async () => {
+  if (inventoryTypesColumnEnsured) return;
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS inventory_types_config JSONB`);
+  inventoryTypesColumnEnsured = true;
+};
+
 const ensureStorefrontConfigColumn = async () => {
   if (storefrontColumnEnsured) return;
   await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS storefront_config JSONB DEFAULT '{}'::jsonb`);
@@ -85,6 +111,7 @@ export const getCurrentShop = async (req, res) => {
     }
 
     await ensureStorefrontConfigColumn();
+    await ensureInventoryTypesColumn();
     const shopResult = await query(`SELECT * FROM shops WHERE id = $1`, [shopId]);
     if (shopResult.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Shop not found' });
@@ -103,6 +130,7 @@ export const getCurrentShop = async (req, res) => {
     const shopData = {
       ...shopResult.rows[0],
       storefront_config: mergeStorefrontConfig(shopResult.rows[0].storefront_config),
+      inventory_types_config: mergeInventoryTypes(shopResult.rows[0].inventory_types_config),
     };
     res.json({
       success: true,
@@ -118,6 +146,7 @@ export const getCurrentShop = async (req, res) => {
 export const updateCurrentShop = async (req, res) => {
   try {
     await ensurePreviousSlugsColumn();
+    await ensureInventoryTypesColumn();
     const shopId = req.shopId;
     const {
       name,
@@ -187,10 +216,15 @@ export const updateCurrentShop = async (req, res) => {
         gstin = COALESCE($10, gstin),
         currency = COALESCE($11, currency),
         currency_symbol = COALESCE($12, currency_symbol),
+        inventory_types_config = COALESCE($13::jsonb, inventory_types_config),
         updated_at = NOW()
-      WHERE id = $13
+      WHERE id = $14
       RETURNING *
     `;
+
+    const nextInvTypes = req.body.inventory_types_config
+      ? JSON.stringify(mergeInventoryTypes(req.body.inventory_types_config))
+      : null;
 
     const result = await query(updateQuery, [
       String(name).trim(),
@@ -205,13 +239,17 @@ export const updateCurrentShop = async (req, res) => {
       gstin,
       currency,
       currency_symbol,
+      nextInvTypes,
       shopId,
     ]);
 
     res.json({
       success: true,
       message: 'Shop profile updated successfully.',
-      shop: result.rows[0],
+      shop: {
+        ...result.rows[0],
+        inventory_types_config: mergeInventoryTypes(result.rows[0].inventory_types_config),
+      },
     });
   } catch (err) {
     console.error('[updateCurrentShop Error]:', err);
@@ -223,6 +261,7 @@ export const getPublicShopBySlug = async (req, res) => {
   try {
     await ensurePreviousSlugsColumn();
     await ensureStorefrontConfigColumn();
+    await ensureInventoryTypesColumn();
     const rawSlug = String(req.params.slug || '').trim().toLowerCase();
     if (!rawSlug) {
       return res.status(400).json({ success: false, message: 'Shop slug is required.' });
@@ -230,7 +269,7 @@ export const getPublicShopBySlug = async (req, res) => {
 
     let redirectedFrom = null;
     let shopRes = await query(
-      `SELECT id, name, slug, tagline, logo_url, banner_url, address, phone, currency, currency_symbol, storefront_config
+      `SELECT id, name, slug, tagline, logo_url, banner_url, address, phone, currency, currency_symbol, storefront_config, inventory_types_config
        FROM shops
        WHERE LOWER(slug) = LOWER($1) AND is_active = TRUE`,
       [rawSlug]
@@ -238,7 +277,7 @@ export const getPublicShopBySlug = async (req, res) => {
 
     if (shopRes.rowCount === 0) {
       const oldRes = await query(
-        `SELECT id, name, slug, tagline, logo_url, banner_url, address, phone, currency, currency_symbol, storefront_config
+        `SELECT id, name, slug, tagline, logo_url, banner_url, address, phone, currency, currency_symbol, storefront_config, inventory_types_config
          FROM shops
          WHERE LOWER($1) = ANY(previous_slugs) AND is_active = TRUE
          LIMIT 1`,
@@ -309,11 +348,21 @@ export const getPublicShopBySlug = async (req, res) => {
       delete entry.total;
     });
 
+    const inventoryTypes = mergeInventoryTypes(shopRes.rows[0].inventory_types_config);
+    const onlineAllowedLabels = new Set(
+      inventoryTypes
+        .filter((t) => t.is_enabled && t.is_online_enabled)
+        .map((t) => t.label.toLowerCase())
+    );
+    const filteredPublicItems = (itemsRes.rows || []).filter((it) =>
+      onlineAllowedLabels.has(String(it.category || 'Jewellery').toLowerCase())
+    );
+
     res.json({
       success: true,
       redirected_from: redirectedFrom,
       shop,
-      items: itemsRes.rows,
+      items: filteredPublicItems,
       reviews,
       shop_rating,
       item_ratings,

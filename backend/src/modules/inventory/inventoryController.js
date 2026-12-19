@@ -9,7 +9,7 @@ export const getInventoryItems = async (req, res) => {
     const params = [shopId];
     let paramIndex = 2;
 
-    if (category && (category === 'Jewellery' || category === 'Stones')) {
+    if (category && category !== 'ALL') {
       sql += ` AND category = $${paramIndex}`;
       params.push(category);
       paramIndex++;
@@ -142,16 +142,11 @@ export const createInventoryItem = async (req, res) => {
     if (!sku || !name || !category || selling_price === undefined) {
       return res.status(400).json({
         success: false,
-        message: 'SKU, item name, category (Jewellery/Stones), and selling price are required.',
+        message: 'SKU, item name, category, and selling price are required.',
       });
     }
 
-    if (category !== 'Jewellery' && category !== 'Stones') {
-      return res.status(400).json({
-        success: false,
-        message: "Category must be either 'Jewellery' or 'Stones'.",
-      });
-    }
+    await query(`ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_category_check`);
 
     const stockNum = parseFloat(current_stock) || 0;
     const minStockNum = parseFloat(minimum_stock) || 1;

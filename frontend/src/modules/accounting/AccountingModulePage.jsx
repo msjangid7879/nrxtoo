@@ -14,6 +14,7 @@ export const AccountingModulePage = () => {
   const [activeTab, setActiveTab] = useState('vouchers');
   const [transactions, setTransactions] = useState([]);
   const [inventoryItems, setInventoryItems] = useState([]);
+  const [expenses, setExpenses] = useState([]);
   const [isSaleOpen, setIsSaleOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
 
@@ -30,6 +31,14 @@ export const AccountingModulePage = () => {
       .then((res) => {
         if (res.success && Array.isArray(res.items)) {
           setInventoryItems(res.items);
+        }
+      })
+      .catch(() => {});
+
+    apiRequest('/shops/current/accounting-expenses')
+      .then((res) => {
+        if (res.success && Array.isArray(res.expenses)) {
+          setExpenses(res.expenses);
         }
       })
       .catch(() => {});
@@ -160,7 +169,7 @@ export const AccountingModulePage = () => {
         </div>
 
         {/* Summary Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="bg-white rounded-2xl p-5 border border-neutral-200">
             <span className="text-[11px] font-medium text-neutral-500 block">
               Gross Revenue (Sales)
@@ -187,12 +196,22 @@ export const AccountingModulePage = () => {
               {currency} {gstCollected.toLocaleString()}
             </div>
           </div>
+
+          <div className="bg-white rounded-2xl p-5 border border-neutral-200">
+            <span className="text-[11px] font-medium text-neutral-500 block">
+              Payroll &amp; Expenses
+            </span>
+            <div className="text-2xl font-semibold text-neutral-900 font-mono mt-1">
+              {currency} {expenses.reduce((s, e) => s + Number(e.amount || 0), 0).toLocaleString()}
+            </div>
+          </div>
         </div>
 
         {/* Tabs */}
         <div className="flex items-center gap-1 border-b border-neutral-200 overflow-x-auto">
           {[
             { key: 'vouchers', label: 'Invoices & Bills' },
+            { key: 'expenses', label: `Expenses / Payroll (${expenses.length})` },
             { key: 'challans', label: 'Delivery Challans & E-Way' },
             { key: 'hsn', label: 'Export HSN Schedule' },
           ].map((tab) => (
@@ -212,7 +231,40 @@ export const AccountingModulePage = () => {
 
         {/* Table Content */}
         <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
-          {activeTab === 'hsn' ? (
+          {activeTab === 'expenses' ? (
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
+                  <th className="py-3.5 px-5">Expense / Voucher</th>
+                  <th className="py-3.5 px-4">Type</th>
+                  <th className="py-3.5 px-4">Period</th>
+                  <th className="py-3.5 px-4">Method</th>
+                  <th className="py-3.5 px-5 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100 text-xs">
+                {expenses.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-neutral-500">
+                      No payroll or expense entries recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  expenses.map((exp) => (
+                    <tr key={exp.id} className="hover:bg-neutral-50/70">
+                      <td className="py-3.5 px-5 font-medium text-neutral-900">{exp.title}</td>
+                      <td className="py-3.5 px-4 text-neutral-600">{exp.expense_type}</td>
+                      <td className="py-3.5 px-4 font-mono text-neutral-500">{exp.period || '—'}</td>
+                      <td className="py-3.5 px-4 text-neutral-600">{exp.payment_method}</td>
+                      <td className="py-3.5 px-5 text-right font-mono font-semibold text-neutral-900">
+                        {currency}{Number(exp.amount || 0).toLocaleString()}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          ) : activeTab === 'hsn' ? (
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">

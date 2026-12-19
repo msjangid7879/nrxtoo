@@ -9,15 +9,20 @@ export const ItemFormModal = ({
   onClose,
   onSaved,
   initialItem,
+  enabledTypes = [
+    { key: 'jewellery', label: 'Jewellery' },
+    { key: 'stones', label: 'Stones' },
+  ],
+  defaultCategory = 'Jewellery',
 }) => {
   const { activeShop } = useAuth();
   const isEditing = !!initialItem;
 
-  const [category, setCategory] = useState('Jewellery');
+  const [category, setCategory] = useState(defaultCategory || 'Jewellery');
   const [formData, setFormData] = useState({
     sku: '',
     name: '',
-    category: 'Jewellery',
+    category: defaultCategory || 'Jewellery',
     description: '',
     image_url: '',
     image_url_2: '',
@@ -83,9 +88,17 @@ export const ItemFormModal = ({
       });
     } else {
       const randomCode = Math.floor(100 + Math.random() * 900);
+      const prefix =
+        category === 'Jewellery'
+          ? 'JWL-GLD'
+          : category === 'Stones'
+            ? 'STN-GEM'
+            : category.toLowerCase().includes('tool')
+              ? 'TLS'
+              : 'ITM';
       setFormData((prev) => ({
         ...prev,
-        sku: category === 'Jewellery' ? `JWL-GLD-${randomCode}` : `STN-GEM-${randomCode}`,
+        sku: `${prefix}-${randomCode}`,
       }));
     }
   }, [initialItem, isOpen]);
@@ -96,10 +109,18 @@ export const ItemFormModal = ({
     setCategory(newCat);
     setFormData((prev) => {
       const randomCode = Math.floor(100 + Math.random() * 900);
+      const prefix =
+        newCat === 'Jewellery'
+          ? 'JWL-GLD'
+          : newCat === 'Stones'
+            ? 'STN-GEM'
+            : newCat.toLowerCase().includes('tool')
+              ? 'TLS'
+              : 'ITM';
       return {
         ...prev,
         category: newCat,
-        sku: !isEditing ? (newCat === 'Jewellery' ? `JWL-GLD-${randomCode}` : `STN-GEM-${randomCode}`) : prev.sku,
+        sku: !isEditing ? `${prefix}-${randomCode}` : prev.sku,
       };
     });
   };
@@ -169,7 +190,7 @@ export const ItemFormModal = ({
                 {isEditing ? 'Edit Item' : 'New Inventory Item'}
               </h2>
               <p className="text-xs text-slate-500">
-                Dynamic category fields for Hallmark Jewellery or Certified Stones
+                Dynamic fields for your active inventory category
               </p>
             </div>
           </div>
@@ -191,38 +212,29 @@ export const ItemFormModal = ({
           )}
 
           {/* Category Switcher Tabs */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-              Select Category (Controls Dynamic Spec Fields) *
-            </label>
-            <div className="grid grid-cols-2 gap-3 p-1 bg-slate-100 rounded-2xl">
-              <button
-                type="button"
-                onClick={() => handleCategorySwitch('Jewellery')}
-                className={`py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  category === 'Jewellery'
-                    ? 'bg-white text-amber-800 shadow-sm ring-1 ring-amber-300'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <div className="w-2.5 h-2.5 rounded-full bg-amber-500"></div>
-                <span>Jewellery (Gold, Silver, Platinum & HUID)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleCategorySwitch('Stones')}
-                className={`py-3 px-4 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  category === 'Stones'
-                    ? 'bg-white text-indigo-800 shadow-sm ring-1 ring-indigo-300'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <div className="w-2.5 h-2.5 rounded-full bg-indigo-500"></div>
-                <span>Stones (Diamonds, Sapphires, Rubies & Certs)</span>
-              </button>
+          {!isEditing && enabledTypes.length > 1 && (
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
+                Select Category (Controls Dynamic Spec Fields) *
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 p-1 bg-slate-100 rounded-2xl">
+                {enabledTypes.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => handleCategorySwitch(t.label)}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                      category === t.label
+                        ? 'bg-white text-amber-800 shadow-sm ring-1 ring-amber-300'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>{t.label}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Common General Fields */}
           <div className="space-y-4">
