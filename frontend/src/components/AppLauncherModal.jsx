@@ -73,6 +73,12 @@ export const ALL_MODULE_DEFS = [
     description: 'Team channels, direct messages & client escalations',
     path: '/chats',
   },
+  {
+    key: 'production',
+    title: 'Production',
+    description: 'Manufacturing orders, job cards & floor execution',
+    path: '/production',
+  },
 ];
 
 export const renderModuleIcon = (key, className = 'w-5 h-5') => {
@@ -95,6 +101,8 @@ export const renderModuleIcon = (key, className = 'w-5 h-5') => {
       return <Users className={className} />;
     case 'chats':
       return <BookOpen className={className} />;
+    case 'production':
+      return <GitBranch className={className} />;
     default:
       return <Gem className={className} />;
   }
@@ -110,6 +118,7 @@ const SHORT_LABELS = {
   fms: 'FMS',
   family: 'Family',
   chats: 'Chats',
+  production: 'Production',
 };
 
 export const AppLauncherModal = ({ isOpen, onClose }) => {

@@ -17,6 +17,7 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
     gstin: activeShop?.gstin || '',
     currency: activeShop?.currency || 'INR',
     currency_symbol: activeShop?.currency_symbol || '₹',
+    is_manufacturing_enabled: Boolean(activeShop?.is_manufacturing_enabled),
     inventory_types_config: (() => {
       const defaults = [
         { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
@@ -325,6 +326,22 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
                 </button>
               </div>
             )}
+          </div>
+
+          {/* Manufacturing Job Cards Toggle */}
+          <div className="pt-2 border-t border-slate-100">
+            <label className="flex items-center justify-between px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs cursor-pointer">
+              <div>
+                <span className="font-semibold text-slate-800 block">Manufacturing Job Cards (FMS)</span>
+                <span className="text-[11px] text-slate-500">Unlock Karigar Issue/Return vouchers, weight loss tracking &amp; QC gates in /fms</span>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!canEdit}
+                checked={Boolean(formData.is_manufacturing_enabled)}
+                onChange={(e) => setFormData((p) => ({ ...p, is_manufacturing_enabled: e.target.checked }))}
+              />
+            </label>
           </div>
 
           {/* Contact Details */}

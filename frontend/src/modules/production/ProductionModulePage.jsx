@@ -1,0 +1,837 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Plus,
+  Search,
+  Check,
+  ArrowRight,
+  Download,
+  Lock,
+  Layers,
+  ClipboardList,
+  Settings,
+  Play,
+  X,
+} from 'lucide-react';
+import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { useAuth } from '../../context/AuthContext.jsx';
+import { apiRequest } from '../../services/api.js';
+import { JobCardPanel } from '../fms/JobCardPanel.jsx';
+
+export const ProductionModulePage = () => {
+  const { activeShop } = useAuth();
+  const [activeTab, setActiveTab] = useState('floor'); // 'floor' | 'jobs' | 'orders' | 'bom' | 'processes'
+  const [processes, setProcesses] = useState([]);
+  const [boms, setBoms] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [orderItems, setOrderItems] = useState([]);
+  const [jobs, setJobs] = useState([]);
+  const [inventoryItems, setInventoryItems] = useState([]);
+  const [selectedJob, setSelectedJob] = useState(null);
+  const [search, setSearch] = useState('');
+
+  // Process Form
+  const [procForm, setProcForm] = useState({
+    code: '',
+    name: '',
+    sequence_order: 1,
+    allowed_loss_pct: 1.0,
+    requires_qc: false,
+    default_labour_rate: 0,
+  });
+
+  // SKU BOM Form
+  const emptyBomForm = {
+    sku: '',
+    item_name: '',
+    design_no: '',
+    collection: '',
+    category: '',
+    metal: 'Gold',
+    fineness: '22K (916)',
+    color: 'Yellow',
+    size: '',
+    gross_wt: '',
+    net_wt: '',
+    comp_wt: '',
+    fine_wt: '',
+    wastage_pct: '',
+    labour_rate: '',
+    default_process_ids: [],
+    stone_bom: [],
+    component_bom: [],
+  };
+  const [bomForm, setBomForm] = useState(emptyBomForm);
+
+  // Order Form
+  const [ordForm, setOrdForm] = useState({
+    order_type: 'Client Order',
+    client_name: '',
+    ref_no: '',
+    del_date: '',
+    remarks: '',
+    sku: '',
+    item_name: '',
+    metal: 'Gold',
+    fineness: '22K (916)',
+    color: 'Yellow',
+    size: '',
+    gross_wt: '',
+    net_wt: '',
+    pcs: '1',
+  });
+
+  // Job Assignment Modal
+  const [assignItem, setAssignItem] = useState(null);
+  const [jobForm, setJobForm] = useState({
+    job_no: '',
+    is_repair: false,
+    job_pcs: '1',
+    jlot_no: '',
+    prod_date: new Date().toISOString().slice(0, 10),
+    del_date: '',
+    remarks: '',
+    process_sequence: [],
+  });
+
+  const loadAll = () => {
+    apiRequest('/production/overview')
+      .then((res) => {
+        if (res.success) {
+          setProcesses(res.processes || []);
+          setBoms(res.boms || []);
+          setOrders(res.orders || []);
+          setOrderItems(res.order_items || []);
+          setJobs(res.jobs || []);
+          if (!selectedJob && res.jobs?.length > 0) {
+            setSelectedJob(res.jobs[0]);
+          }
+        }
+      })
+      .catch(() => {});
+
+    apiRequest('/inventory')
+      .then((res) => {
+        if (res.success) setInventoryItems(res.items || []);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (activeShop?.is_manufacturing_enabled) {
+      loadAll();
+    }
+  }, [activeShop?.is_manufacturing_enabled]);
+
+  if (!activeShop?.is_manufacturing_enabled) {
+    return (
+      <div className="min-h-screen bg-neutral-50 flex flex-col">
+        <TopNavBar currentModuleName="Production" />
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="bg-white border border-neutral-200 rounded-2xl p-8 max-w-md text-center space-y-3">
+            <Lock className="w-8 h-8 text-neutral-400 mx-auto" />
+            <h2 className="text-sm font-semibold text-neutral-900">Manufacturing Module Disabled</h2>
+            <p className="text-xs text-neutral-500">
+              Enable <strong>Manufacturing Job Cards (FMS)</strong> inside Shop Profile &amp; Branding to unlock /production.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const pendingOrderItems = useMemo(
+    () => orderItems.filter((oi) => Number(oi.pcs || 1) > Number(oi.assigned_pcs || 0)),
+    [orderItems]
+  );
+
+  const filteredJobs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return jobs;
+    return jobs.filter(
+      (j) =>
+        (j.job_no || '').toLowerCase().includes(q) ||
+        (j.order_no || '').toLowerCase().includes(q) ||
+        (j.client_name || '').toLowerCase().includes(q) ||
+        (j.sku || '').toLowerCase().includes(q)
+    );
+  }, [jobs, search]);
+
+  const handleSaveProcess = async (e) => {
+    e.preventDefault();
+    const res = await apiRequest('/production/processes', {
+      method: 'POST',
+      body: JSON.stringify(procForm),
+    });
+    if (res.success) {
+      setProcForm({ code: '', name: '', sequence_order: processes.length + 1, allowed_loss_pct: 1.0, requires_qc: false, default_labour_rate: 0 });
+      loadAll();
+    }
+  };
+
+  const handleSaveBom = async (e) => {
+    e.preventDefault();
+    const res = await apiRequest('/production/boms', {
+      method: 'POST',
+      body: JSON.stringify(bomForm),
+    });
+    if (res.success) {
+      setBomForm(emptyBomForm);
+      loadAll();
+    }
+  };
+
+  const handleSkuSelectForOrder = (skuVal) => {
+    const bom = boms.find((b) => b.sku === skuVal);
+    const inv = inventoryItems.find((i) => i.sku === skuVal);
+    setOrdForm((p) => ({
+      ...p,
+      sku: skuVal,
+      item_name: bom?.item_name || inv?.name || p.item_name,
+      metal: bom?.metal || inv?.metal_type || p.metal,
+      fineness: bom?.fineness || inv?.purity || p.fineness,
+      color: bom?.color || p.color,
+      size: bom?.size || p.size,
+      gross_wt: bom?.gross_wt || inv?.gross_weight || p.gross_wt,
+      net_wt: bom?.net_wt || inv?.net_weight || p.net_wt,
+    }));
+  };
+
+  const handleCreateOrder = async (e) => {
+    e.preventDefault();
+    const res = await apiRequest('/production/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        order_type: ordForm.order_type,
+        client_name: ordForm.client_name,
+        ref_no: ordForm.ref_no,
+        del_date: ordForm.del_date || null,
+        remarks: ordForm.remarks,
+        items: [
+          {
+            sku: ordForm.sku,
+            item_name: ordForm.item_name,
+            metal: ordForm.metal,
+            fineness: ordForm.fineness,
+            color: ordForm.color,
+            size: ordForm.size,
+            gross_wt: Number(ordForm.gross_wt || 0),
+            net_wt: Number(ordForm.net_wt || 0),
+            pcs: Number(ordForm.pcs || 1),
+            order_remarks: ordForm.remarks,
+          },
+        ],
+      }),
+    });
+    if (res.success) {
+      setOrdForm({ order_type: 'Client Order', client_name: '', ref_no: '', del_date: '', remarks: '', sku: '', item_name: '', metal: 'Gold', fineness: '22K (916)', color: 'Yellow', size: '', gross_wt: '', net_wt: '', pcs: '1' });
+      loadAll();
+      setActiveTab('jobs');
+    }
+  };
+
+  const openAssignModal = (oi) => {
+    setAssignItem(oi);
+    setJobForm({
+      job_no: `JOB-${Date.now().toString().slice(-5)}`,
+      is_repair: false,
+      job_pcs: String(Math.max(1, Number(oi.pcs || 1) - Number(oi.assigned_pcs || 0))),
+      jlot_no: '',
+      prod_date: new Date().toISOString().slice(0, 10),
+      del_date: '',
+      remarks: oi.order_remarks || '',
+      process_sequence: processes.filter((p) => p.is_active).slice(0, 5).map((p) => p.code),
+    });
+  };
+
+  const handleAssignJob = async (e) => {
+    e.preventDefault();
+    if (!assignItem) return;
+    const res = await apiRequest('/production/jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        order_item_id: assignItem.id,
+        ...jobForm,
+      }),
+    });
+    if (res.success) {
+      setAssignItem(null);
+      setSelectedJob(res.job);
+      loadAll();
+      setActiveTab('floor');
+    }
+  };
+
+  const handleAdvanceJob = async (jobId) => {
+    const res = await apiRequest(`/production/jobs/${jobId}/advance`, { method: 'POST' });
+    if (res.success) {
+      setSelectedJob(res.job);
+      loadAll();
+    }
+  };
+
+  const exportJobsCsv = () => {
+    const headers = ['Date', 'Job No', 'Repair', 'Process', 'Prod Date', 'Ord Date', 'Order No', 'Client', 'Ref No', 'SKU', 'Item', 'Metal', 'Color', 'Size', 'Ord Pcs', 'Job Pcs', 'Gross Wt', 'Net Wt', 'Del Date', 'JLot No', 'Remarks'];
+    const rows = filteredJobs.map((j) => [
+      new Date(j.created_at).toLocaleDateString(),
+      j.job_no,
+      j.is_repair ? 'Yes' : 'No',
+      `"${(j.process_sequence || []).join(' -> ')}"`,
+      j.prod_date ? String(j.prod_date).slice(0, 10) : '',
+      j.order_date ? String(j.order_date).slice(0, 10) : '',
+      j.order_no || '',
+      `"${j.client_name || ''}"`,
+      j.ref_no || '',
+      j.sku || '',
+      `"${j.item_name || ''}"`,
+      j.metal || '',
+      j.color || '',
+      j.size || '',
+      j.ord_pcs,
+      j.job_pcs,
+      j.gross_wt,
+      j.net_wt,
+      j.del_date ? String(j.del_date).slice(0, 10) : '',
+      j.jlot_no || '',
+      `"${j.remarks || ''}"`,
+    ]);
+    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `job-definition-register.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="min-h-screen bg-neutral-50 flex flex-col">
+      <TopNavBar currentModuleName="Production" />
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 border-b border-neutral-200 pb-2 overflow-x-auto">
+            {[
+              { id: 'floor', label: `Floor Execution (${jobs.length})`, icon: Play },
+              { id: 'jobs', label: `Job Definition (${pendingOrderItems.length} Pending)`, icon: ClipboardList },
+              { id: 'orders', label: `Orders (${orders.length})`, icon: Plus },
+              { id: 'bom', label: `SKU BOM (${boms.length})`, icon: Layers },
+              { id: 'processes', label: `Process Master (${processes.length})`, icon: Settings },
+            ].map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap cursor-pointer ${
+                  activeTab === id ? 'bg-amber-700 text-white' : 'bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* TAB 1: FLOOR EXECUTION */}
+        {activeTab === 'floor' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-4 bg-white border border-neutral-200 rounded-2xl p-4 space-y-2 h-fit">
+              <h2 className="text-xs font-semibold uppercase text-neutral-500 px-1">Active Job Cards</h2>
+              {jobs.length === 0 ? (
+                <p className="text-xs text-neutral-400 py-6 text-center">No jobs assigned yet. Create an Order and assign a Job.</p>
+              ) : (
+                jobs.map((j) => (
+                  <button
+                    key={j.id}
+                    type="button"
+                    onClick={() => setSelectedJob(j)}
+                    className={`w-full text-left p-3 rounded-xl border text-xs cursor-pointer ${
+                      selectedJob?.id === j.id ? 'border-amber-700 bg-amber-50/40' : 'border-neutral-200 hover:bg-neutral-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-semibold text-neutral-900">
+                      <span className="font-mono">{j.job_no}</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700">{j.status}</span>
+                    </div>
+                    <div className="text-[11px] text-neutral-500 mt-0.5">
+                      {j.sku} • {j.client_name || 'Stock'} • {j.job_pcs} pcs
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+
+            <div className="lg:col-span-8 space-y-4">
+              {selectedJob ? (
+                <>
+                  <div className="bg-white border border-neutral-200 rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-semibold text-neutral-900">
+                          {selectedJob.job_no} • {selectedJob.item_name || selectedJob.sku}
+                        </h3>
+                        <p className="text-xs text-neutral-500">
+                          Order: {selectedJob.order_no} • Client: {selectedJob.client_name || 'Stock'} • {selectedJob.metal} ({selectedJob.color})
+                        </p>
+                      </div>
+                      {selectedJob.status !== 'COMPLETED' && (
+                        <button
+                          type="button"
+                          onClick={() => handleAdvanceJob(selectedJob.id)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl cursor-pointer"
+                        >
+                          <span>Advance Stage</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(selectedJob.process_sequence || []).map((code, idx) => {
+                        const isCur = idx === selectedJob.current_process_idx && selectedJob.status !== 'COMPLETED';
+                        const isDone = idx < selectedJob.current_process_idx || selectedJob.status === 'COMPLETED';
+                        return (
+                          <span
+                            key={`${code}-${idx}`}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-medium border ${
+                              isCur
+                                ? 'bg-amber-700 text-white border-amber-700'
+                                : isDone
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-neutral-50 text-neutral-500 border-neutral-200'
+                            }`}
+                          >
+                            {code}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <JobCardPanel
+                    runId={selectedJob.id}
+                    currentStageName={(selectedJob.process_sequence || [])[selectedJob.current_process_idx] || 'Stage'}
+                    stages={selectedJob.process_sequence || []}
+                  />
+                </>
+              ) : (
+                <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center text-xs text-neutral-400">
+                  Select a Job Card to view floor execution.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: JOB DEFINITION & REGISTER */}
+        {activeTab === 'jobs' && (
+          <div className="space-y-6">
+            {pendingOrderItems.length > 0 && (
+              <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">
+                  Pending Orders Ready for Job Assignment ({pendingOrderItems.length})
+                </div>
+                <div className="divide-y divide-neutral-100 text-xs">
+                  {pendingOrderItems.map((oi) => (
+                    <div key={oi.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <span className="font-mono font-semibold text-neutral-900">{oi.sku}</span>
+                        <span className="ml-2 text-neutral-700">{oi.item_name}</span>
+                        <span className="ml-2 text-neutral-400">
+                          • {oi.metal} {oi.fineness} • Pending: {Number(oi.pcs) - Number(oi.assigned_pcs || 0)} pcs
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openAssignModal(oi)}
+                        className="px-3 py-1.5 bg-amber-700 text-white rounded-lg font-medium cursor-pointer"
+                      >
+                        Assign Job Card
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-neutral-100 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-sm font-semibold text-neutral-900">Job Definition Register</h2>
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="Search job, order, SKU..."
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      className="pl-8 pr-3 py-1.5 text-xs border border-neutral-200 rounded-lg"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={exportJobsCsv}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-neutral-900 text-white text-xs font-medium rounded-lg cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> CSV
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap">
+                  <thead>
+                    <tr className="bg-neutral-50 border-b border-neutral-200 font-semibold text-neutral-500 uppercase">
+                      <th className="py-2.5 px-3">Date</th>
+                      <th className="py-2.5 px-3">Job No</th>
+                      <th className="py-2.5 px-3">Repair</th>
+                      <th className="py-2.5 px-3">Process</th>
+                      <th className="py-2.5 px-3">Order No</th>
+                      <th className="py-2.5 px-3">Client</th>
+                      <th className="py-2.5 px-3">SKU</th>
+                      <th className="py-2.5 px-3">Item</th>
+                      <th className="py-2.5 px-3">Metal</th>
+                      <th className="py-2.5 px-3 text-right">Ord Pcs</th>
+                      <th className="py-2.5 px-3 text-right">Job Pcs</th>
+                      <th className="py-2.5 px-3 text-right">Gross Wt</th>
+                      <th className="py-2.5 px-3 text-right">Net Wt</th>
+                      <th className="py-2.5 px-3">JLot No</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-100">
+                    {filteredJobs.map((j) => (
+                      <tr key={j.id} className="hover:bg-neutral-50/70">
+                        <td className="py-2.5 px-3">{new Date(j.created_at).toLocaleDateString()}</td>
+                        <td className="py-2.5 px-3 font-mono font-semibold text-amber-800">{j.job_no}</td>
+                        <td className="py-2.5 px-3">{j.is_repair ? 'Yes' : 'No'}</td>
+                        <td className="py-2.5 px-3 font-mono">{(j.process_sequence || []).join(' → ')}</td>
+                        <td className="py-2.5 px-3 font-mono">{j.order_no}</td>
+                        <td className="py-2.5 px-3">{j.client_name || 'Stock'}</td>
+                        <td className="py-2.5 px-3 font-mono">{j.sku}</td>
+                        <td className="py-2.5 px-3">{j.item_name}</td>
+                        <td className="py-2.5 px-3">{j.metal}</td>
+                        <td className="py-2.5 px-3 text-right">{j.ord_pcs}</td>
+                        <td className="py-2.5 px-3 text-right font-semibold">{j.job_pcs}</td>
+                        <td className="py-2.5 px-3 text-right font-mono">{j.gross_wt}g</td>
+                        <td className="py-2.5 px-3 text-right font-mono">{j.net_wt}g</td>
+                        <td className="py-2.5 px-3 font-mono">{j.jlot_no || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: ORDERS */}
+        {activeTab === 'orders' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form onSubmit={handleCreateOrder} className="lg:col-span-5 bg-white border border-neutral-200 rounded-2xl p-5 space-y-3 text-xs h-fit">
+              <h2 className="text-sm font-semibold text-neutral-900">Create Production Order</h2>
+              <select
+                value={ordForm.sku}
+                onChange={(e) => handleSkuSelectForOrder(e.target.value)}
+                className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-white"
+              >
+                <option value="">Pick SKU to auto-fill specs...</option>
+                {boms.map((b) => (
+                  <option key={b.id} value={b.sku}>{b.sku} — {b.item_name}</option>
+                ))}
+                {inventoryItems.map((it) => (
+                  <option key={it.id} value={it.sku}>{it.sku} — {it.name}</option>
+                ))}
+              </select>
+              <div className="grid grid-cols-2 gap-2.5">
+                <input type="text" required placeholder="SKU *" value={ordForm.sku} onChange={(e) => setOrdForm((p) => ({ ...p, sku: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                <input type="text" required placeholder="Item Name *" value={ordForm.item_name} onChange={(e) => setOrdForm((p) => ({ ...p, item_name: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <select value={ordForm.order_type} onChange={(e) => setOrdForm((p) => ({ ...p, order_type: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg bg-white">
+                  <option>Client Order</option>
+                  <option>Stock</option>
+                  <option>Repair</option>
+                </select>
+                <input type="text" placeholder="Client Name" value={ordForm.client_name} onChange={(e) => setOrdForm((p) => ({ ...p, client_name: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="number" min="1" required placeholder="Qty / Pcs *" value={ordForm.pcs} onChange={(e) => setOrdForm((p) => ({ ...p, pcs: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="date" value={ordForm.del_date} onChange={(e) => setOrdForm((p) => ({ ...p, del_date: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+              </div>
+              <textarea rows={2} placeholder="Client remarks..." value={ordForm.remarks} onChange={(e) => setOrdForm((p) => ({ ...p, remarks: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+              <button type="submit" className="w-full py-2.5 bg-amber-700 text-white font-medium rounded-xl cursor-pointer">
+                Save Production Order
+              </button>
+            </form>
+
+            <div className="lg:col-span-7 bg-white border border-neutral-200 rounded-2xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">Production Orders</div>
+              <div className="divide-y divide-neutral-100 text-xs">
+                {orders.map((o) => (
+                  <div key={o.id} className="p-4 flex items-center justify-between">
+                    <div>
+                      <span className="font-mono font-semibold text-neutral-900">{o.order_no}</span>
+                      <span className="ml-2 text-neutral-600">{o.client_name || 'Stock'}</span>
+                      <span className="ml-2 text-[11px] text-amber-800">{o.order_type}</span>
+                    </div>
+                    <span className="text-[11px] text-neutral-400">{new Date(o.created_at).toLocaleDateString()}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: SKU BOM */}
+        {activeTab === 'bom' && (
+          <div className="space-y-6">
+            <form onSubmit={handleSaveBom} className="bg-white border border-neutral-200 rounded-2xl p-5 space-y-5 text-xs">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-neutral-900">SKU Master BOM</h2>
+                <button
+                  type="button"
+                  onClick={() => setBomForm(emptyBomForm)}
+                  className="text-xs text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                >
+                  Clear Form
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <input type="text" required placeholder="SKU *" value={bomForm.sku} onChange={(e) => setBomForm((p) => ({ ...p, sku: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                <input type="text" required placeholder="Item Name *" value={bomForm.item_name} onChange={(e) => setBomForm((p) => ({ ...p, item_name: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="text" placeholder="Design No" value={bomForm.design_no} onChange={(e) => setBomForm((p) => ({ ...p, design_no: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="text" placeholder="Category (e.g. Ring)" value={bomForm.category} onChange={(e) => setBomForm((p) => ({ ...p, category: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="text" placeholder="Metal (e.g. Gold)" value={bomForm.metal} onChange={(e) => setBomForm((p) => ({ ...p, metal: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="text" placeholder="Fineness (e.g. 22K)" value={bomForm.fineness} onChange={(e) => setBomForm((p) => ({ ...p, fineness: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="text" placeholder="Color (e.g. Yellow)" value={bomForm.color} onChange={(e) => setBomForm((p) => ({ ...p, color: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="text" placeholder="Size (e.g. 16)" value={bomForm.size} onChange={(e) => setBomForm((p) => ({ ...p, size: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="number" step="0.001" placeholder="Gross Wt (g)" value={bomForm.gross_wt} onChange={(e) => setBomForm((p) => ({ ...p, gross_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="number" step="0.001" placeholder="Net Wt (g)" value={bomForm.net_wt} onChange={(e) => setBomForm((p) => ({ ...p, net_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="number" step="0.001" placeholder="Comp Wt (g)" value={bomForm.comp_wt} onChange={(e) => setBomForm((p) => ({ ...p, comp_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="number" step="0.001" placeholder="Fine Wt (g)" value={bomForm.fine_wt} onChange={(e) => setBomForm((p) => ({ ...p, fine_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="number" step="0.1" placeholder="Wastage %" value={bomForm.wastage_pct} onChange={(e) => setBomForm((p) => ({ ...p, wastage_pct: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="number" placeholder="Labour Rate" value={bomForm.labour_rate} onChange={(e) => setBomForm((p) => ({ ...p, labour_rate: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+              </div>
+
+              {/* Default Process Sequence */}
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1.5">Default Process Sequence</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {processes.map((pr) => {
+                    const active = (bomForm.default_process_ids || []).includes(pr.code);
+                    return (
+                      <button
+                        key={pr.code}
+                        type="button"
+                        onClick={() =>
+                          setBomForm((p) => ({
+                            ...p,
+                            default_process_ids: active
+                              ? (p.default_process_ids || []).filter((c) => c !== pr.code)
+                              : [...(p.default_process_ids || []), pr.code],
+                          }))
+                        }
+                        className={`px-2.5 py-1 rounded-lg font-mono border cursor-pointer ${
+                          active ? 'bg-amber-700 text-white border-amber-700' : 'bg-neutral-50 text-neutral-600 border-neutral-200'
+                        }`}
+                      >
+                        {pr.code}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Stone BOM Lines */}
+              <div className="space-y-2 pt-2 border-t border-neutral-100">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-neutral-800">Stone BOM Lines</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBomForm((p) => ({
+                        ...p,
+                        stone_bom: [
+                          ...(p.stone_bom || []),
+                          { stone_sku: '', shape: '', quality: '', color: '', size: '', pcs: 1, wt_per_pcs: 0, total_ct: 0, setting_type: '', setting_rate: 0 },
+                        ],
+                      }))
+                    }
+                    className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 rounded-lg font-medium cursor-pointer"
+                  >
+                    + Add Stone Row
+                  </button>
+                </div>
+                {(bomForm.stone_bom || []).map((st, idx) => (
+                  <div key={idx} className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-neutral-50 p-2.5 rounded-xl border border-neutral-200">
+                    <input type="text" placeholder="Stone SKU/Name" value={st.stone_sku} onChange={(e) => setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.map((x, i) => (i === idx ? { ...x, stone_sku: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
+                    <input type="text" placeholder="Shape" value={st.shape} onChange={(e) => setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.map((x, i) => (i === idx ? { ...x, shape: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
+                    <input type="number" placeholder="Pcs" value={st.pcs} onChange={(e) => {
+                      const pcs = Number(e.target.value || 0);
+                      setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.map((x, i) => (i === idx ? { ...x, pcs, total_ct: Number((pcs * Number(x.wt_per_pcs || 0)).toFixed(3)) } : x)) }));
+                    }} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
+                    <input type="number" step="0.001" placeholder="Wt/Pcs (ct)" value={st.wt_per_pcs} onChange={(e) => {
+                      const w = Number(e.target.value || 0);
+                      setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.map((x, i) => (i === idx ? { ...x, wt_per_pcs: w, total_ct: Number((Number(x.pcs || 0) * w).toFixed(3)) } : x)) }));
+                    }} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
+                    <input type="text" readOnly value={`Total: ${st.total_ct} ct`} className="px-2 py-1 bg-neutral-100 border border-neutral-200 rounded font-mono" />
+                    <button type="button" onClick={() => setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.filter((_, i) => i !== idx) }))} className="text-red-600 hover:underline text-left cursor-pointer">Remove</button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Component BOM Lines */}
+              <div className="space-y-2 pt-2 border-t border-neutral-100">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-neutral-800">Component BOM Lines</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBomForm((p) => ({
+                        ...p,
+                        component_bom: [
+                          ...(p.component_bom || []),
+                          { component_name: '', metal: 'Gold', purity: '22K', pcs: 1, weight: 0, loss_pct: 0, rate: 0 },
+                        ],
+                      }))
+                    }
+                    className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 rounded-lg font-medium cursor-pointer"
+                  >
+                    + Add Component Row
+                  </button>
+                </div>
+                {(bomForm.component_bom || []).map((cp, idx) => (
+                  <div key={idx} className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-neutral-50 p-2.5 rounded-xl border border-neutral-200">
+                    <input type="text" placeholder="Component Name" value={cp.component_name} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, component_name: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
+                    <input type="text" placeholder="Metal" value={cp.metal} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, metal: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
+                    <input type="number" placeholder="Pcs" value={cp.pcs} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, pcs: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
+                    <input type="number" step="0.001" placeholder="Weight (g)" value={cp.weight} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, weight: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
+                    <input type="number" placeholder="Rate" value={cp.rate} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, rate: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
+                    <button type="button" onClick={() => setBomForm((p) => ({ ...p, component_bom: p.component_bom.filter((_, i) => i !== idx) }))} className="text-red-600 hover:underline text-left cursor-pointer">Remove</button>
+                  </div>
+                ))}
+              </div>
+
+              <button type="submit" className="px-6 py-2.5 bg-amber-700 hover:bg-amber-800 text-white font-medium rounded-xl cursor-pointer">
+                Save SKU BOM
+              </button>
+            </form>
+
+            <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">Saved SKU BOMs ({boms.length})</div>
+              <div className="divide-y divide-neutral-100 text-xs">
+                {boms.map((b) => (
+                  <div key={b.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="font-mono font-semibold text-neutral-900">{b.sku}</span>
+                      <span className="ml-2 text-neutral-700">{b.item_name}</span>
+                      <span className="ml-2 text-[11px] text-neutral-400">
+                        • {(b.stone_bom || []).length} Stones • {(b.component_bom || []).length} Components
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="text-neutral-500 font-mono">{b.metal} {b.fineness} • {b.gross_wt}g / {b.net_wt}g</span>
+                      <button
+                        type="button"
+                        onClick={() => setBomForm({ ...emptyBomForm, ...b })}
+                        className="px-2.5 py-1 border border-neutral-200 rounded-lg hover:bg-neutral-50 text-neutral-700 cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: PROCESS MASTER */}
+        {activeTab === 'processes' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form onSubmit={handleSaveProcess} className="lg:col-span-4 bg-white border border-neutral-200 rounded-2xl p-5 space-y-3 text-xs h-fit">
+              <h2 className="text-sm font-semibold text-neutral-900">Add / Update Process</h2>
+              <input type="text" required placeholder="Code (e.g. CAD, ST, QC) *" value={procForm.code} onChange={(e) => setProcForm((p) => ({ ...p, code: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono uppercase" />
+              <input type="text" required placeholder="Process Name *" value={procForm.name} onChange={(e) => setProcForm((p) => ({ ...p, name: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+              <div className="grid grid-cols-2 gap-2">
+                <input type="number" placeholder="Order" value={procForm.sequence_order} onChange={(e) => setProcForm((p) => ({ ...p, sequence_order: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="number" step="0.1" placeholder="Allowed Loss %" value={procForm.allowed_loss_pct} onChange={(e) => setProcForm((p) => ({ ...p, allowed_loss_pct: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+              </div>
+              <label className="inline-flex items-center gap-2 text-neutral-700 cursor-pointer">
+                <input type="checkbox" checked={procForm.requires_qc} onChange={(e) => setProcForm((p) => ({ ...p, requires_qc: e.target.checked }))} />
+                Requires QC Approval
+              </label>
+              <button type="submit" className="w-full py-2.5 bg-amber-700 text-white font-medium rounded-xl cursor-pointer">Save Process</button>
+            </form>
+            <div className="lg:col-span-8 bg-white border border-neutral-200 rounded-2xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">Process Master</div>
+              <div className="divide-y divide-neutral-100 text-xs">
+                {processes.map((p) => (
+                  <div key={p.id} className="px-5 py-3 flex items-center justify-between">
+                    <div>
+                      <span className="font-mono font-semibold text-amber-800">{p.code}</span>
+                      <span className="ml-2 font-medium text-neutral-900">{p.name}</span>
+                    </div>
+                    <span className="text-neutral-500">
+                      Loss: {p.allowed_loss_pct}% {p.requires_qc ? '• QC Gate' : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Assign Job Modal */}
+      {assignItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="bg-white border border-neutral-200 rounded-2xl max-w-lg w-full p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
+              <h3 className="text-sm font-semibold">Assign Job Card ({assignItem.sku})</h3>
+              <button type="button" onClick={() => setAssignItem(null)} className="p-1 text-neutral-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <form onSubmit={handleAssignJob} className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <input type="text" required placeholder="Job No *" value={jobForm.job_no} onChange={(e) => setJobForm((p) => ({ ...p, job_no: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                <input type="number" min="1" required placeholder="Job Pcs *" value={jobForm.job_pcs} onChange={(e) => setJobForm((p) => ({ ...p, job_pcs: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                <input type="text" placeholder="JLot No" value={jobForm.jlot_no} onChange={(e) => setJobForm((p) => ({ ...p, jlot_no: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                <label className="inline-flex items-center gap-2 px-3 py-2 border border-neutral-200 rounded-lg cursor-pointer">
+                  <input type="checkbox" checked={jobForm.is_repair} onChange={(e) => setJobForm((p) => ({ ...p, is_repair: e.target.checked }))} />
+                  <span>Repair Job</span>
+                </label>
+              </div>
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1.5">Select Process Sequence</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {processes.map((pr) => {
+                    const active = jobForm.process_sequence.includes(pr.code);
+                    return (
+                      <button
+                        key={pr.code}
+                        type="button"
+                        onClick={() =>
+                          setJobForm((p) => ({
+                            ...p,
+                            process_sequence: active
+                              ? p.process_sequence.filter((c) => c !== pr.code)
+                              : [...p.process_sequence, pr.code],
+                          }))
+                        }
+                        className={`px-2.5 py-1 rounded-lg font-mono border cursor-pointer ${
+                          active ? 'bg-amber-700 text-white border-amber-700' : 'bg-neutral-50 text-neutral-600 border-neutral-200'
+                        }`}
+                      >
+                        {pr.code}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <button type="submit" className="w-full py-2.5 bg-amber-700 text-white font-medium rounded-xl cursor-pointer inline-flex items-center justify-center gap-1.5">
+                <Check className="w-3.5 h-3.5" /> Create Job Card
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

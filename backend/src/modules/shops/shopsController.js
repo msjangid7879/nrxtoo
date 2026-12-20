@@ -56,6 +56,13 @@ const DEFAULT_INVENTORY_TYPES = [
 ];
 
 let inventoryTypesColumnEnsured = false;
+let manufacturingColumnEnsured = false;
+
+const ensureManufacturingColumn = async () => {
+  if (manufacturingColumnEnsured) return;
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS is_manufacturing_enabled BOOLEAN DEFAULT FALSE`);
+  manufacturingColumnEnsured = true;
+};
 
 const mergeInventoryTypes = (raw) => {
   if (!Array.isArray(raw) || raw.length === 0) return DEFAULT_INVENTORY_TYPES;
@@ -119,6 +126,7 @@ export const getCurrentShop = async (req, res) => {
 
     await ensureStorefrontConfigColumn();
     await ensureInventoryTypesColumn();
+    await ensureManufacturingColumn();
     const shopResult = await query(`SELECT * FROM shops WHERE id = $1`, [shopId]);
     if (shopResult.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Shop not found' });
@@ -154,6 +162,7 @@ export const updateCurrentShop = async (req, res) => {
   try {
     await ensurePreviousSlugsColumn();
     await ensureInventoryTypesColumn();
+    await ensureManufacturingColumn();
     const shopId = req.shopId;
     const {
       name,
@@ -224,8 +233,9 @@ export const updateCurrentShop = async (req, res) => {
         currency = COALESCE($11, currency),
         currency_symbol = COALESCE($12, currency_symbol),
         inventory_types_config = COALESCE($13::jsonb, inventory_types_config),
+        is_manufacturing_enabled = COALESCE($14, is_manufacturing_enabled),
         updated_at = NOW()
-      WHERE id = $14
+      WHERE id = $15
       RETURNING *
     `;
 
@@ -247,6 +257,7 @@ export const updateCurrentShop = async (req, res) => {
       currency,
       currency_symbol,
       nextInvTypes,
+      req.body.is_manufacturing_enabled !== undefined ? Boolean(req.body.is_manufacturing_enabled) : null,
       shopId,
     ]);
 
@@ -269,6 +280,7 @@ export const getPublicShopBySlug = async (req, res) => {
     await ensurePreviousSlugsColumn();
     await ensureStorefrontConfigColumn();
     await ensureInventoryTypesColumn();
+    await ensureManufacturingColumn();
     const rawSlug = String(req.params.slug || '').trim().toLowerCase();
     if (!rawSlug) {
       return res.status(400).json({ success: false, message: 'Shop slug is required.' });

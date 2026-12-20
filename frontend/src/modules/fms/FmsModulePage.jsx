@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import {
   GitBranch,
   Plus,
@@ -17,6 +18,8 @@ import {
 } from 'lucide-react';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { apiRequest } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.jsx';
+import { JobCardPanel } from './JobCardPanel.jsx';
 
 const STEP_TYPES = [
   { value: 'INTAKE', label: 'Intake / Import' },
@@ -35,6 +38,7 @@ const OUTCOME_TYPES = [
 ];
 
 export const FmsModulePage = () => {
+  const { activeShop } = useAuth();
   const [activeTab, setActiveTab] = useState('runs');
   const [flows, setFlows] = useState([]);
   const [runs, setRuns] = useState([]);
@@ -391,6 +395,14 @@ export const FmsModulePage = () => {
           <p className="text-xs text-neutral-500">
             Build custom process flows with branching outcomes and execute tracked runs.
           </p>
+          {activeShop?.is_manufacturing_enabled && (
+            <Link
+              to="/production"
+              className="px-3.5 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-medium hover:bg-amber-100"
+            >
+              Open in Production &rarr;
+            </Link>
+          )}
 
           <div className="flex items-center gap-2 ml-auto">
             <button
@@ -758,6 +770,13 @@ export const FmsModulePage = () => {
                       ))}
                     </div>
                   </div>
+                  {activeShop?.is_manufacturing_enabled && currentRun && (
+                    <JobCardPanel
+                      runId={currentRun.id}
+                      currentStageName={currentRunStep?.step_name || 'Stage'}
+                      stages={runSteps}
+                    />
+                  )}
                 </>
               )}
             </div>
