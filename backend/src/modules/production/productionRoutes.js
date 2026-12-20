@@ -7,6 +7,7 @@ import {
   createProductionOrder,
   createProductionJob,
   advanceProductionJob,
+  getProductionRegister,
 } from './productionController.js';
 
 const router = Router();
@@ -20,5 +21,6 @@ router.put('/boms/:id', upsertSkuBom);
 router.post('/orders', createProductionOrder);
 router.post('/jobs', createProductionJob);
 router.post('/jobs/:id/advance', advanceProductionJob);
+router.get('/register', getProductionRegister);
 
 export default router;

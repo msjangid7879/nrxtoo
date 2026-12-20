@@ -13,9 +13,11 @@ import {
   X,
 } from 'lucide-react';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
 import { JobCardPanel } from '../fms/JobCardPanel.jsx';
+import { JobStatusPanel } from './JobStatusPanel.jsx';
 
 export const ProductionModulePage = () => {
   const { activeShop } = useAuth();
@@ -28,6 +30,10 @@ export const ProductionModulePage = () => {
   const [inventoryItems, setInventoryItems] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
   const [search, setSearch] = useState('');
+  const [registerRows, setRegisterRows] = useState([]);
+  const [registerPreset, setRegisterPreset] = useState('ALL');
+  const [registerSearch, setRegisterSearch] = useState('');
+  const [activeProcessCode, setActiveProcessCode] = useState(null);
 
   // Process Form
   const [procForm, setProcForm] = useState({
@@ -59,8 +65,47 @@ export const ProductionModulePage = () => {
     default_process_ids: [],
     stone_bom: [],
     component_bom: [],
+    images: [],
   };
   const [bomForm, setBomForm] = useState(emptyBomForm);
+  const [manualWtOverride, setManualWtOverride] = useState(false);
+
+  const parsePurityPct = (fineness) => {
+    const s = String(fineness || '').toUpperCase();
+    if (s.includes('999') || s.includes('24K')) return 0.999;
+    if (s.includes('916') || s.includes('22K')) return 0.916;
+    if (s.includes('750') || s.includes('18K')) return 0.75;
+    if (s.includes('585') || s.includes('14K')) return 0.585;
+    if (s.includes('925')) return 0.925;
+    const m = s.match(/(\d+(?:\.\d+)?)\s*%/);
+    if (m) return Number(m[1]) / 100;
+    return 0.916;
+  };
+
+  useEffect(() => {
+    if (manualWtOverride) return;
+    const stoneCt = (bomForm.stone_bom || []).reduce((s, st) => s + Number(st.total_ct || 0), 0);
+    const stoneWtG = stoneCt * 0.2;
+    const compWtG = (bomForm.component_bom || []).reduce((s, cp) => s + Number(cp.weight || 0), 0);
+    const netWtG = Number(bomForm.net_wt || 0);
+    const grossWtG = Number((netWtG + compWtG + stoneWtG).toFixed(3));
+    const fineWtG = Number((netWtG * parsePurityPct(bomForm.fineness)).toFixed(3));
+    setBomForm((prev) => {
+      if (
+        Number(prev.comp_wt || 0) === Number(compWtG.toFixed(3)) &&
+        Number(prev.gross_wt || 0) === grossWtG &&
+        Number(prev.fine_wt || 0) === fineWtG
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        comp_wt: compWtG > 0 ? String(Number(compWtG.toFixed(3))) : prev.comp_wt,
+        gross_wt: grossWtG > 0 ? String(grossWtG) : prev.gross_wt,
+        fine_wt: fineWtG > 0 ? String(fineWtG) : prev.fine_wt,
+      };
+    });
+  }, [bomForm.net_wt, bomForm.fineness, bomForm.stone_bom, bomForm.component_bom, manualWtOverride]);
 
   // Order Form
   const [ordForm, setOrdForm] = useState({
@@ -112,6 +157,12 @@ export const ProductionModulePage = () => {
     apiRequest('/inventory')
       .then((res) => {
         if (res.success) setInventoryItems(res.items || []);
+      })
+      .catch(() => {});
+
+    apiRequest('/production/register')
+      .then((res) => {
+        if (res.success) setRegisterRows(res.rows || []);
       })
       .catch(() => {});
   };
@@ -313,6 +364,8 @@ export const ProductionModulePage = () => {
           <div className="flex items-center gap-1.5 border-b border-neutral-200 pb-2 overflow-x-auto">
             {[
               { id: 'floor', label: `Floor Execution (${jobs.length})`, icon: Play },
+              { id: 'job_status', label: 'Job Status', icon: Layers },
+              { id: 'registers', label: `Registers (${registerRows.length})`, icon: ClipboardList },
               { id: 'jobs', label: `Job Definition (${pendingOrderItems.length} Pending)`, icon: ClipboardList },
               { id: 'orders', label: `Orders (${orders.length})`, icon: Plus },
               { id: 'bom', label: `SKU BOM (${boms.length})`, icon: Layers },
@@ -375,16 +428,25 @@ export const ProductionModulePage = () => {
                           Order: {selectedJob.order_no} • Client: {selectedJob.client_name || 'Stock'} • {selectedJob.metal} ({selectedJob.color})
                         </p>
                       </div>
-                      {selectedJob.status !== 'COMPLETED' && (
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => handleAdvanceJob(selectedJob.id)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl cursor-pointer"
+                          onClick={() => setActiveTab('job_status')}
+                          className="px-3 py-2 bg-white border border-neutral-200 hover:bg-neutral-50 text-neutral-800 text-xs font-medium rounded-xl cursor-pointer"
                         >
-                          <span>Advance Stage</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
+                          View Job Status
                         </button>
-                      )}
+                        {selectedJob.status !== 'COMPLETED' && (
+                          <button
+                            type="button"
+                            onClick={() => handleAdvanceJob(selectedJob.id)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl cursor-pointer"
+                          >
+                            <span>Advance Stage</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -392,18 +454,21 @@ export const ProductionModulePage = () => {
                         const isCur = idx === selectedJob.current_process_idx && selectedJob.status !== 'COMPLETED';
                         const isDone = idx < selectedJob.current_process_idx || selectedJob.status === 'COMPLETED';
                         return (
-                          <span
+                          <button
                             key={`${code}-${idx}`}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-medium border ${
+                            type="button"
+                            onClick={() => setActiveProcessCode(code)}
+                            title="Open Process Console"
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-medium border cursor-pointer ${
                               isCur
                                 ? 'bg-amber-700 text-white border-amber-700'
                                 : isDone
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : 'bg-neutral-50 text-neutral-500 border-neutral-200'
+                                  : 'bg-neutral-50 text-neutral-500 border-neutral-200 hover:border-amber-700/50'
                             }`}
                           >
                             {code}
-                          </span>
+                          </button>
                         );
                       })}
                     </div>
@@ -423,6 +488,155 @@ export const ProductionModulePage = () => {
             </div>
           </div>
         )}
+
+        {/* TAB 1B: DEDICATED JOB STATUS TAB */}
+        {activeTab === 'job_status' && (
+          selectedJob ? (
+            <JobStatusPanel
+              jobs={jobs}
+              selectedJob={selectedJob}
+              onSelectJob={setSelectedJob}
+              boms={boms}
+              processes={processes}
+              onRefresh={loadAll}
+              onJumpToProcessDef={() => setActiveTab('processes')}
+            />
+          ) : (
+            <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center text-xs text-neutral-400">
+              No job cards available. Assign a job card from Job Definition first.
+            </div>
+          )
+        )}
+
+        {/* TAB 1C: PRODUCTION REGISTERS */}
+        {activeTab === 'registers' && (() => {
+          const filteredReg = registerRows.filter((r) => {
+            if (registerPreset === 'WIP' && r.stage_status !== 'WIP') return false;
+            if (registerPreset === 'PENDING' && r.stage_status !== 'PENDING') return false;
+            if (registerPreset === 'ISSUE' && r.issue_voucher === '—') return false;
+            if (registerPreset === 'RETURN' && r.return_voucher === '—') return false;
+            if (registerPreset === 'QC' && r.qc_status === 'PENDING') return false;
+            if (registerSearch.trim()) {
+              const q = registerSearch.toLowerCase();
+              const hit =
+                (r.job_no || '').toLowerCase().includes(q) ||
+                (r.sku || '').toLowerCase().includes(q) ||
+                (r.client_name || '').toLowerCase().includes(q) ||
+                (r.process_code || '').toLowerCase().includes(q) ||
+                (r.worker_name || '').toLowerCase().includes(q);
+              if (!hit) return false;
+            }
+            return true;
+          });
+
+          const exportRegCsv = () => {
+            const headers = ['Job No', 'Order No', 'Client', 'SKU', 'Process', 'Status', 'Worker', 'Issue Voucher', 'Return Voucher', 'Iss Wt', 'Ret Wt', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'QC'];
+            const csv = [
+              headers.join(','),
+              ...filteredReg.map((r) => [
+                r.job_no, r.order_no, `"${r.client_name}"`, r.sku, r.process_code, r.stage_status,
+                `"${r.worker_name}"`, r.issue_voucher, r.return_voucher, r.iss_gross_wt, r.ret_gross_wt,
+                r.scrap_wt, r.dust_wt, r.loss_wt, r.loss_pct, r.qc_status,
+              ].join(',')),
+            ].join('\n');
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `production-register-${registerPreset.toLowerCase()}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+          };
+
+          return (
+            <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
+              <div className="p-4 border-b border-neutral-100 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {[
+                    { id: 'ALL', label: 'All Rows' },
+                    { id: 'WIP', label: 'WIP Register' },
+                    { id: 'PENDING', label: 'Pending Register' },
+                    { id: 'ISSUE', label: 'Issue Register' },
+                    { id: 'RETURN', label: 'Return / Performance' },
+                    { id: 'QC', label: 'QC Confirmation' },
+                  ].map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setRegisterPreset(p.id)}
+                      className={`px-2.5 py-1 rounded-lg font-medium cursor-pointer ${
+                        registerPreset === p.id ? 'bg-amber-700 text-white' : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="Filter job, SKU, client, process..."
+                    value={registerSearch}
+                    onChange={(e) => setRegisterSearch(e.target.value)}
+                    className="px-3 py-1.5 text-xs border border-neutral-200 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={exportRegCsv}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-neutral-900 text-white text-xs font-medium rounded-lg cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export CSV
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto max-h-[520px]">
+                <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap">
+                  <thead className="sticky top-0 z-10 bg-neutral-50 border-b border-neutral-200 text-neutral-500 uppercase font-semibold">
+                    <tr>
+                      <th className="py-2.5 px-3">Job No</th>
+                      <th className="py-2.5 px-3">SKU</th>
+                      <th className="py-2.5 px-3">Client</th>
+                      <th className="py-2.5 px-3">Process</th>
+                      <th className="py-2.5 px-3">Status</th>
+                      <th className="py-2.5 px-3">Worker</th>
+                      <th className="py-2.5 px-3">Issue Vch</th>
+                      <th className="py-2.5 px-3">Return Vch</th>
+                      <th className="py-2.5 px-3 text-right">Iss Wt</th>
+                      <th className="py-2.5 px-3 text-right">Ret Wt</th>
+                      <th className="py-2.5 px-3 text-right">Loss Wt</th>
+                      <th className="py-2.5 px-3 text-right">Loss %</th>
+                      <th className="py-2.5 px-3">QC</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-100">
+                    {filteredReg.length === 0 ? (
+                      <tr><td colSpan={13} className="py-10 text-center text-neutral-400">No register rows match this filter.</td></tr>
+                    ) : (
+                      filteredReg.map((r) => (
+                        <tr key={r.row_id} className="hover:bg-neutral-50/70">
+                          <td className="py-2 px-3 font-mono font-semibold text-amber-800">{r.job_no}</td>
+                          <td className="py-2 px-3 font-mono">{r.sku}</td>
+                          <td className="py-2 px-3">{r.client_name}</td>
+                          <td className="py-2 px-3 font-mono font-semibold">{r.process_code}</td>
+                          <td className="py-2 px-3">{r.stage_status}</td>
+                          <td className="py-2 px-3">{r.worker_name}</td>
+                          <td className="py-2 px-3 font-mono">{r.issue_voucher}</td>
+                          <td className="py-2 px-3 font-mono">{r.return_voucher}</td>
+                          <td className="py-2 px-3 text-right font-mono">{r.iss_gross_wt}g</td>
+                          <td className="py-2 px-3 text-right font-mono">{r.ret_gross_wt}g</td>
+                          <td className="py-2 px-3 text-right font-mono">{r.loss_wt}g</td>
+                          <td className="py-2 px-3 text-right font-mono">{r.loss_pct}%</td>
+                          <td className="py-2 px-3">{r.qc_status}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* TAB 2: JOB DEFINITION & REGISTER */}
         {activeTab === 'jobs' && (
@@ -582,32 +796,151 @@ export const ProductionModulePage = () => {
         {activeTab === 'bom' && (
           <div className="space-y-6">
             <form onSubmit={handleSaveBom} className="bg-white border border-neutral-200 rounded-2xl p-5 space-y-5 text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-neutral-900">SKU Master BOM</h2>
-                <button
-                  type="button"
-                  onClick={() => setBomForm(emptyBomForm)}
-                  className="text-xs text-neutral-500 hover:text-neutral-900 cursor-pointer"
-                >
-                  Clear Form
-                </button>
+                <div className="flex items-center gap-4">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={manualWtOverride}
+                      onChange={(e) => setManualWtOverride(e.target.checked)}
+                    />
+                    <span>Manual Weight Override</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualWtOverride(false);
+                      setBomForm(emptyBomForm);
+                    }}
+                    className="text-xs text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                  >
+                    Clear Form
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <input type="text" required placeholder="SKU *" value={bomForm.sku} onChange={(e) => setBomForm((p) => ({ ...p, sku: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                <input type="text" required placeholder="Item Name *" value={bomForm.item_name} onChange={(e) => setBomForm((p) => ({ ...p, item_name: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="text" placeholder="Design No" value={bomForm.design_no} onChange={(e) => setBomForm((p) => ({ ...p, design_no: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="text" placeholder="Category (e.g. Ring)" value={bomForm.category} onChange={(e) => setBomForm((p) => ({ ...p, category: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="text" placeholder="Metal (e.g. Gold)" value={bomForm.metal} onChange={(e) => setBomForm((p) => ({ ...p, metal: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="text" placeholder="Fineness (e.g. 22K)" value={bomForm.fineness} onChange={(e) => setBomForm((p) => ({ ...p, fineness: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="text" placeholder="Color (e.g. Yellow)" value={bomForm.color} onChange={(e) => setBomForm((p) => ({ ...p, color: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="text" placeholder="Size (e.g. 16)" value={bomForm.size} onChange={(e) => setBomForm((p) => ({ ...p, size: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="number" step="0.001" placeholder="Gross Wt (g)" value={bomForm.gross_wt} onChange={(e) => setBomForm((p) => ({ ...p, gross_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="number" step="0.001" placeholder="Net Wt (g)" value={bomForm.net_wt} onChange={(e) => setBomForm((p) => ({ ...p, net_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="number" step="0.001" placeholder="Comp Wt (g)" value={bomForm.comp_wt} onChange={(e) => setBomForm((p) => ({ ...p, comp_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="number" step="0.001" placeholder="Fine Wt (g)" value={bomForm.fine_wt} onChange={(e) => setBomForm((p) => ({ ...p, fine_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="number" step="0.1" placeholder="Wastage %" value={bomForm.wastage_pct} onChange={(e) => setBomForm((p) => ({ ...p, wastage_pct: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="number" placeholder="Labour Rate" value={bomForm.labour_rate} onChange={(e) => setBomForm((p) => ({ ...p, labour_rate: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">SKU *</label>
+                  <input type="text" required placeholder="e.g. BGP-1120" value={bomForm.sku} onChange={(e) => setBomForm((p) => ({ ...p, sku: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Item Name *</label>
+                  <input type="text" required placeholder="e.g. Solitaire Pendant" value={bomForm.item_name} onChange={(e) => setBomForm((p) => ({ ...p, item_name: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Design No</label>
+                  <input type="text" placeholder="e.g. D-402" value={bomForm.design_no} onChange={(e) => setBomForm((p) => ({ ...p, design_no: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Item Type / Category</label>
+                  <input type="text" placeholder="e.g. Ring, Pendant" value={bomForm.category} onChange={(e) => setBomForm((p) => ({ ...p, category: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Metal</label>
+                  <input type="text" placeholder="e.g. Gold" value={bomForm.metal} onChange={(e) => setBomForm((p) => ({ ...p, metal: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Purity / Touch</label>
+                  <input type="text" placeholder="e.g. 22K (916)" value={bomForm.fineness} onChange={(e) => setBomForm((p) => ({ ...p, fineness: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Color</label>
+                  <input type="text" placeholder="e.g. Yellow" value={bomForm.color} onChange={(e) => setBomForm((p) => ({ ...p, color: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Size</label>
+                  <input type="text" placeholder="e.g. 16" value={bomForm.size} onChange={(e) => setBomForm((p) => ({ ...p, size: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Net Wt (g)</label>
+                  <input type="number" step="0.001" placeholder="0.000" value={bomForm.net_wt} onChange={(e) => setBomForm((p) => ({ ...p, net_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Comp Wt (g)</label>
+                  <input type="number" step="0.001" placeholder="0.000" value={bomForm.comp_wt} onChange={(e) => setBomForm((p) => ({ ...p, comp_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Gross Wt (g)</label>
+                  <input type="number" step="0.001" placeholder="0.000" value={bomForm.gross_wt} onChange={(e) => setBomForm((p) => ({ ...p, gross_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Fine Wt (g)</label>
+                  <input type="number" step="0.001" placeholder="0.000" value={bomForm.fine_wt} onChange={(e) => setBomForm((p) => ({ ...p, fine_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Wastage %</label>
+                  <input type="number" step="0.1" placeholder="0.0" value={bomForm.wastage_pct} onChange={(e) => setBomForm((p) => ({ ...p, wastage_pct: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Labour Rate</label>
+                  <input type="number" placeholder="0" value={bomForm.labour_rate} onChange={(e) => setBomForm((p) => ({ ...p, labour_rate: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                </div>
+              </div>
+
+              {/* SKU Images Upload */}
+              <div className="space-y-2 pt-2 border-t border-neutral-100">
+                <label className="block font-semibold text-neutral-800">SKU Images</label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files || []);
+                    files.forEach((file) => {
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        setBomForm((p) => ({
+                          ...p,
+                          images: [...(p.images || []), String(reader.result || '')],
+                        }));
+                      };
+                      reader.readAsDataURL(file);
+                    });
+                  }}
+                  className="text-[11px] text-neutral-500 file:mr-2 file:py-1 file:px-3 file:rounded-lg file:border file:border-neutral-200 file:bg-neutral-50 file:text-neutral-700 cursor-pointer"
+                />
+                {(bomForm.images || []).length > 0 && (
+                  <div className="flex flex-wrap gap-2.5 pt-1">
+                    {(bomForm.images || []).map((imgSrc, idx) => (
+                      <div key={idx} className="relative border border-neutral-200 rounded-xl p-1 bg-neutral-50">
+                        <img src={imgSrc} alt={`SKU ${idx + 1}`} className="w-16 h-16 object-contain rounded-lg" />
+                        <div className="flex items-center justify-between gap-1 mt-1 text-[10px]">
+                          {idx === 0 ? (
+                            <span className="text-amber-700 font-semibold">Primary</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBomForm((p) => {
+                                  const arr = [...(p.images || [])];
+                                  const [picked] = arr.splice(idx, 1);
+                                  return { ...p, images: [picked, ...arr] };
+                                })
+                              }
+                              className="text-neutral-600 hover:underline cursor-pointer"
+                            >
+                              Set Primary
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBomForm((p) => ({
+                                ...p,
+                                images: (p.images || []).filter((_, i) => i !== idx),
+                              }))
+                            }
+                            className="text-red-600 hover:underline cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Default Process Sequence */}
@@ -779,6 +1112,38 @@ export const ProductionModulePage = () => {
           </div>
         )}
       </main>
+
+      {/* Process Console Modal */}
+      {activeProcessCode && selectedJob && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="bg-white border border-neutral-200 rounded-2xl max-w-md w-full p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
+              <h3 className="text-sm font-semibold text-neutral-900">
+                Process Console: <span className="font-mono text-amber-800">{activeProcessCode}</span> ({selectedJob.job_no})
+              </h3>
+              <button type="button" onClick={() => setActiveProcessCode(null)} className="p-1 text-neutral-400 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="space-y-2.5">
+              <Link
+                to={`/inventory?jobCard=${encodeURIComponent(selectedJob.job_no)}&process=${encodeURIComponent(activeProcessCode)}`}
+                className="block w-full py-2.5 px-4 bg-amber-700 hover:bg-amber-800 text-white font-medium rounded-xl text-center"
+              >
+                Issue Material from Inventory ({activeProcessCode})
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveProcessCode(null);
+                  setActiveTab('job_status');
+                }}
+                className="w-full py-2.5 px-4 bg-neutral-900 hover:bg-neutral-800 text-white font-medium rounded-xl cursor-pointer"
+              >
+                View Return / Performance &amp; QC in Job Status
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Assign Job Modal */}
       {assignItem && (

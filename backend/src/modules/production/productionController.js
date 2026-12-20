@@ -64,6 +64,7 @@ export const ensureProductionTables = async () => {
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS wastage_pct NUMERIC(5,2) DEFAULT 0`);
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS labour_rate NUMERIC(12,2) DEFAULT 0`);
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS category VARCHAR(80)`);
+  await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS images JSONB DEFAULT '[]'::jsonb`);
   await query(`
     CREATE TABLE IF NOT EXISTS production_orders (
       id VARCHAR(36) PRIMARY KEY,
@@ -209,28 +210,28 @@ export const upsertSkuBom = async (req, res) => {
     const {
       sku, item_name = '', design_no = '', collection = '', category = '', metal = 'Gold', fineness = '22K (916)',
       color = 'Yellow', size = '', gross_wt = 0, net_wt = 0, comp_wt = 0, fine_wt = 0, wastage_pct = 0, labour_rate = 0,
-      default_process_ids = [], stone_bom = [], component_bom = [],
+      default_process_ids = [], stone_bom = [], component_bom = [], images = [],
     } = req.body || {};
     if (!sku) return res.status(400).json({ success: false, message: 'SKU is required.' });
 
     const saved = await query(
       `INSERT INTO production_sku_boms (
          id, shop_id, sku, item_name, design_no, collection, category, metal, fineness, color, size,
-         gross_wt, net_wt, comp_wt, fine_wt, wastage_pct, labour_rate, default_process_ids, stone_bom, component_bom, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::jsonb, $20::jsonb, NOW())
+         gross_wt, net_wt, comp_wt, fine_wt, wastage_pct, labour_rate, default_process_ids, stone_bom, component_bom, images, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::jsonb, $20::jsonb, $21::jsonb, NOW())
        ON CONFLICT (shop_id, sku)
        DO UPDATE SET item_name = EXCLUDED.item_name, design_no = EXCLUDED.design_no, collection = EXCLUDED.collection,
                      category = EXCLUDED.category, metal = EXCLUDED.metal, fineness = EXCLUDED.fineness, color = EXCLUDED.color, size = EXCLUDED.size,
                      gross_wt = EXCLUDED.gross_wt, net_wt = EXCLUDED.net_wt, comp_wt = EXCLUDED.comp_wt,
                      fine_wt = EXCLUDED.fine_wt, wastage_pct = EXCLUDED.wastage_pct, labour_rate = EXCLUDED.labour_rate,
                      default_process_ids = EXCLUDED.default_process_ids, stone_bom = EXCLUDED.stone_bom,
-                     component_bom = EXCLUDED.component_bom, updated_at = NOW()
+                     component_bom = EXCLUDED.component_bom, images = EXCLUDED.images, updated_at = NOW()
        RETURNING *`,
       [
         crypto.randomUUID(), req.shopId, String(sku).trim(), item_name, design_no, collection, category,
         metal, fineness, color, size, Number(gross_wt || 0), Number(net_wt || 0), Number(comp_wt || 0),
         Number(fine_wt || 0), Number(wastage_pct || 0), Number(labour_rate || 0),
-        JSON.stringify(default_process_ids), JSON.stringify(stone_bom), JSON.stringify(component_bom),
+        JSON.stringify(default_process_ids), JSON.stringify(stone_bom), JSON.stringify(component_bom), JSON.stringify(images),
       ]
     );
     res.json({ success: true, bom: saved.rows[0] });
@@ -351,5 +352,78 @@ export const advanceProductionJob = async (req, res) => {
   } catch (err) {
     console.error('[advanceProductionJob Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to advance job', error: err.message });
+  }
+};
+
+export const getProductionRegister = async (req, res) => {
+  try {
+    await ensureProductionTables();
+    const shopId = req.shopId;
+
+    const jobsRes = await query(
+      `SELECT * FROM production_jobs WHERE shop_id = $1 ORDER BY created_at DESC`,
+      [shopId]
+    );
+    let vouchers = [];
+    let materials = [];
+    try {
+      const vRes = await query(`SELECT * FROM job_card_vouchers WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]);
+      const mRes = await query(`SELECT * FROM job_card_materials WHERE shop_id = $1`, [shopId]);
+      vouchers = vRes.rows || [];
+      materials = mRes.rows || [];
+    } catch {
+      // tables may not be initialized yet if no job card opened
+    }
+
+    const rows = [];
+    (jobsRes.rows || []).forEach((job) => {
+      const seq = Array.isArray(job.process_sequence) && job.process_sequence.length > 0 ? job.process_sequence : ['STAGE'];
+      seq.forEach((procCode, idx) => {
+        const issV = vouchers.find((v) => v.flow_run_id === job.id && v.voucher_type === 'ISSUE' && v.stage_name === procCode);
+        const retV = vouchers.find((v) => v.flow_run_id === job.id && v.voucher_type === 'RETURN' && v.stage_name === procCode);
+        const issMats = materials.filter((m) => m.voucher_id === issV?.id);
+        const retMats = materials.filter((m) => m.voucher_id === retV?.id);
+
+        const issGross = issMats.reduce((s, m) => s + Number(m.gross_wt || 0), 0);
+        const retGross = retMats.reduce((s, m) => s + Number(m.gross_wt || 0), 0);
+        const scrap = retMats.reduce((s, m) => s + Number(m.scrap_wt || 0), 0);
+        const dust = retMats.reduce((s, m) => s + Number(m.dust_wt || 0), 0);
+        const lossWt = Math.max(0, issGross - (retGross + scrap + dust));
+        const lossPct = issGross > 0 ? Number(((lossWt / issGross) * 100).toFixed(2)) : 0;
+
+        let stageStatus = 'PENDING';
+        if (job.status === 'COMPLETED' || idx < job.current_process_idx) stageStatus = 'COMPLETED';
+        else if (idx === job.current_process_idx) stageStatus = 'WIP';
+
+        rows.push({
+          row_id: `${job.id}-${procCode}-${idx}`,
+          job_id: job.id,
+          job_no: job.job_no,
+          order_no: job.order_no || '',
+          client_name: job.client_name || 'Stock',
+          sku: job.sku || '',
+          item_name: job.item_name || '',
+          metal: job.metal || '',
+          process_code: procCode,
+          stage_status: stageStatus,
+          worker_name: retV?.worker_name || issV?.worker_name || '—',
+          issue_voucher: issV?.voucher_no || '—',
+          return_voucher: retV?.voucher_no || '—',
+          iss_gross_wt: Number(issGross.toFixed(3)),
+          ret_gross_wt: Number(retGross.toFixed(3)),
+          scrap_wt: Number(scrap.toFixed(3)),
+          dust_wt: Number(dust.toFixed(3)),
+          loss_wt: Number(lossWt.toFixed(3)),
+          loss_pct: lossPct,
+          qc_status: job.qc_status || 'PENDING',
+          created_at: job.created_at,
+        });
+      });
+    });
+
+    res.json({ success: true, rows });
+  } catch (err) {
+    console.error('[getProductionRegister Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to load production register', error: err.message });
   }
 };
