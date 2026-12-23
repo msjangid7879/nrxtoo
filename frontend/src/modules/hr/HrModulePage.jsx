@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ModuleShell } from '../../components/ModuleShell.jsx';
+import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { apiRequest } from '../../services/api.js';
 
 export const HrModulePage = () => {
@@ -344,8 +346,12 @@ export const HrModulePage = () => {
   };
 
   return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col font-sans">
-      <TopNavBar currentModuleName="HR Management" />
+    <ModuleShell
+      moduleName="HR Management"
+      navItems={MODULE_NAV_CONFIG.hr}
+      activeTab={activeTab}
+      onTabChange={(t) => setActiveTab(t === 'dashboard' ? 'attendance' : t)}
+    >
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
         {/* Compact Access & Action Strip */}
@@ -358,29 +364,6 @@ export const HrModulePage = () => {
           <span className="text-xs text-neutral-600 bg-white border border-neutral-200 px-3 py-1.5 rounded-xl ml-auto">
             Level: <span className="font-semibold text-neutral-900">{user?.hr_level || role}</span>
           </span>
-        </div>
-
-        {/* Clean Tabs */}
-        <div className="flex items-center gap-1 border-b border-neutral-200 overflow-x-auto">
-          {[
-            { key: 'attendance', label: 'Attendance' },
-            { key: 'salary', label: 'Salary & Payroll' },
-            { key: 'leave', label: 'Leave Requests' },
-            { key: 'gatepass', label: 'Gatepasses' },
-            { key: 'directory', label: 'Staff Directory' },
-          ].map((tab) => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
-              className={`px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                activeTab === tab.key
-                  ? 'border-amber-700 text-amber-800'
-                  : 'border-transparent text-neutral-500 hover:text-neutral-800'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
         </div>
 
         {/* Tab 1: Attendance */}
@@ -1311,6 +1294,6 @@ export const HrModulePage = () => {
           </div>
         </div>
       )}
-    </div>
+    </ModuleShell>
   );
 };

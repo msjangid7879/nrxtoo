@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Receipt, Gem, Printer, Plus, Eye } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ModuleShell } from '../../components/ModuleShell.jsx';
+import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { apiRequest } from '../../services/api.js';
 import { printDocument } from '../../utils/printDocument.js';
 import { SaleModal } from '../inventory/SaleModal.jsx';
@@ -140,10 +142,13 @@ export const AccountingModulePage = () => {
   };
 
   return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col font-sans">
-      <TopNavBar currentModuleName="Accounting & Billing" />
-
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
+    <ModuleShell
+      moduleName="Accounting & Billing"
+      navItems={MODULE_NAV_CONFIG.accounting}
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+    >
+      <main className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
         {/* Compact Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-neutral-500">
@@ -207,29 +212,22 @@ export const AccountingModulePage = () => {
           </div>
         </div>
 
-        {/* Tabs */}
-        <div className="flex items-center gap-1 border-b border-neutral-200 overflow-x-auto">
-          {[
-            { key: 'vouchers', label: 'Invoices & Bills' },
-            { key: 'expenses', label: `Expenses / Payroll (${expenses.length})` },
-            { key: 'challans', label: 'Delivery Challans & E-Way' },
-            { key: 'hsn', label: 'Export HSN Schedule' },
-          ].map((tab) => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
-              className={`px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                activeTab === tab.key
-                  ? 'border-amber-700 text-amber-800'
-                  : 'border-transparent text-neutral-500 hover:text-neutral-800'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        {/* Dashboard View */}
+        {activeTab === 'dashboard' && (
+          <div className="bg-white rounded-2xl border border-neutral-200 p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-neutral-900">Accounting &amp; Billing Overview</h2>
+              <p className="text-xs text-neutral-500">Jump to invoices, payroll expenses, challans, or HSN schedules.</p>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              <button type="button" onClick={() => setActiveTab('vouchers')} className="px-3.5 py-2 bg-amber-700 text-white rounded-xl font-medium cursor-pointer">Invoices &amp; Bills</button>
+              <button type="button" onClick={() => setActiveTab('expenses')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Expenses / Payroll</button>
+            </div>
+          </div>
+        )}
 
         {/* Table Content */}
+        {activeTab !== 'dashboard' && (
         <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
           {activeTab === 'expenses' ? (
             <table className="w-full text-left border-collapse">
@@ -338,6 +336,7 @@ export const AccountingModulePage = () => {
             </table>
           )}
         </div>
+        )}
       </main>
 
       <SaleModal
@@ -354,6 +353,6 @@ export const AccountingModulePage = () => {
         activeShop={activeShop}
         onUpdated={loadData}
       />
-    </div>
+    </ModuleShell>
   );
 };

@@ -11,8 +11,10 @@ import {
   Settings,
   Play,
   X,
+  LayoutDashboard,
 } from 'lucide-react';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
@@ -21,7 +23,7 @@ import { JobStatusPanel } from './JobStatusPanel.jsx';
 
 export const ProductionModulePage = () => {
   const { activeShop } = useAuth();
-  const [activeTab, setActiveTab] = useState('floor'); // 'floor' | 'jobs' | 'orders' | 'bom' | 'processes'
+  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'floor' | 'job_status' | 'registers' | 'jobs' | 'orders' | 'bom' | 'processes'
   const [processes, setProcesses] = useState([]);
   const [boms, setBoms] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -355,36 +357,60 @@ export const ProductionModulePage = () => {
     URL.revokeObjectURL(url);
   };
 
-  return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col">
-      <TopNavBar currentModuleName="Production" />
+  const productionNavItems = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'floor', label: 'Floor Execution', icon: Play, badge: jobs.length },
+    { id: 'job_status', label: 'Job Status', icon: Layers },
+    { id: 'registers', label: 'Registers', icon: ClipboardList, badge: registerRows.length },
+    { id: 'jobs', label: 'Job Definition', icon: ClipboardList, badge: pendingOrderItems.length },
+    { id: 'orders', label: 'Orders', icon: Plus, badge: orders.length },
+    { id: 'bom', label: 'SKU BOM', icon: Layers, badge: boms.length },
+    { id: 'processes', label: 'Process Master', icon: Settings, badge: processes.length },
+  ];
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 border-b border-neutral-200 pb-2 overflow-x-auto">
-            {[
-              { id: 'floor', label: `Floor Execution (${jobs.length})`, icon: Play },
-              { id: 'job_status', label: 'Job Status', icon: Layers },
-              { id: 'registers', label: `Registers (${registerRows.length})`, icon: ClipboardList },
-              { id: 'jobs', label: `Job Definition (${pendingOrderItems.length} Pending)`, icon: ClipboardList },
-              { id: 'orders', label: `Orders (${orders.length})`, icon: Plus },
-              { id: 'bom', label: `SKU BOM (${boms.length})`, icon: Layers },
-              { id: 'processes', label: `Process Master (${processes.length})`, icon: Settings },
-            ].map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  activeTab === id ? 'bg-amber-700 text-white' : 'bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-50'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{label}</span>
-              </button>
-            ))}
+  return (
+    <ModuleShell
+      moduleName="Production"
+      navItems={productionNavItems}
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+    >
+      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
+        {/* TAB 0: PRODUCTION DASHBOARD */}
+        {activeTab === 'dashboard' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white border border-neutral-200 rounded-2xl p-5">
+                <span className="text-[11px] font-medium text-neutral-500 block">Active Job Cards</span>
+                <div className="text-2xl font-semibold text-neutral-900 mt-1">{jobs.length}</div>
+              </div>
+              <div className="bg-white border border-neutral-200 rounded-2xl p-5">
+                <span className="text-[11px] font-medium text-neutral-500 block">Pending Order Items</span>
+                <div className="text-2xl font-semibold text-amber-700 mt-1">{pendingOrderItems.length}</div>
+              </div>
+              <div className="bg-white border border-neutral-200 rounded-2xl p-5">
+                <span className="text-[11px] font-medium text-neutral-500 block">Production Orders</span>
+                <div className="text-2xl font-semibold text-neutral-900 mt-1">{orders.length}</div>
+              </div>
+              <div className="bg-white border border-neutral-200 rounded-2xl p-5">
+                <span className="text-[11px] font-medium text-neutral-500 block">Saved SKU BOMs</span>
+                <div className="text-2xl font-semibold text-neutral-900 mt-1">{boms.length}</div>
+              </div>
+            </div>
+
+            <div className="bg-white border border-neutral-200 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-neutral-900">Quick Actions</h2>
+                <p className="text-xs text-neutral-500">Jump directly to creating orders, assigning jobs, or tracking floor execution.</p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <button type="button" onClick={() => setActiveTab('orders')} className="px-3.5 py-2 bg-amber-700 text-white rounded-xl font-medium cursor-pointer">+ New Order</button>
+                <button type="button" onClick={() => setActiveTab('jobs')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Assign Job Card</button>
+                <button type="button" onClick={() => setActiveTab('floor')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Floor Execution</button>
+              </div>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* TAB 1: FLOOR EXECUTION */}
         {activeTab === 'floor' && (
@@ -1197,6 +1223,6 @@ export const ProductionModulePage = () => {
           </div>
         </div>
       )}
-    </div>
+    </ModuleShell>
   );
 };

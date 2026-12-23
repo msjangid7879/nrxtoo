@@ -14,7 +14,8 @@ export const query = async (text, params) => {
   try {
     const res = await pool.query(text, params);
     const duration = Date.now() - start;
-    if (config.nodeEnv === 'development' && duration > 500) {
+    const slowThreshold = Number(process.env.SLOW_QUERY_MS || 1000);
+    if (config.nodeEnv === 'development' && duration > slowThreshold) {
       console.log(`[PostgreSQL Slow Query] ${duration}ms: ${text.slice(0, 100)}...`);
     }
     return res;

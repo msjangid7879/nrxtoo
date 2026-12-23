@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ModuleShell } from '../../components/ModuleShell.jsx';
+import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { apiRequest } from '../../services/api.js';
 import StorefrontCustomizeModal from './StorefrontCustomizeModal.jsx';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
@@ -95,9 +97,15 @@ export const EcommerceModulePage = () => {
     { id: 'ORD-8814', customer: 'Nandini Kulkarni', type: 'Storefront Order', stage: 'Delivered • Insured OTP Verified', eta: 'Completed' },
   ];
 
+  const [ecomTab, setEcomTab] = useState('dashboard');
+
   return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col font-sans">
-      <TopNavBar currentModuleName="Online Shop & E-Commerce" />
+    <ModuleShell
+      moduleName="Online Shop & E-Commerce"
+      navItems={MODULE_NAV_CONFIG.ecommerce}
+      activeTab={ecomTab}
+      onTabChange={setEcomTab}
+    >
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
         {/* Compact Action Bar */}
@@ -352,6 +360,6 @@ export const EcommerceModulePage = () => {
           if (updatedShop) updateActiveShop(updatedShop);
         }}
       />
-    </div>
+    </ModuleShell>
   );
 };

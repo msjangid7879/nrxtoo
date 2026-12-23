@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ModuleShell } from '../../components/ModuleShell.jsx';
+import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { apiRequest } from '../../services/api.js';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
 
@@ -234,8 +236,12 @@ export const ClientsModulePage = () => {
   );
 
   return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col font-sans">
-      <TopNavBar currentModuleName="Client & Catalogue Portal" />
+    <ModuleShell
+      moduleName="Client & Catalogue Portal"
+      navItems={MODULE_NAV_CONFIG.clients}
+      activeTab={activeTab}
+      onTabChange={(t) => setActiveTab(t === 'dashboard' ? 'clients' : t)}
+    >
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
         {/* Compact Action Bar */}
@@ -250,42 +256,6 @@ export const ClientsModulePage = () => {
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Client</span>
-          </button>
-        </div>
-
-        {/* Minimalist Tabs */}
-        <div className="flex items-center gap-1 border-b border-neutral-200 overflow-x-auto">
-          <button
-            onClick={() => setActiveTab('clients')}
-            className={`px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'clients'
-                ? 'border-amber-700 text-amber-800'
-                : 'border-transparent text-neutral-500 hover:text-neutral-800'
-            }`}
-          >
-            VIP Clients ({clients.length})
-          </button>
-
-          <button
-            onClick={() => setActiveTab('catalogues')}
-            className={`px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'catalogues'
-                ? 'border-amber-700 text-amber-800'
-                : 'border-transparent text-neutral-500 hover:text-neutral-800'
-            }`}
-          >
-            Private Catalogue Links
-          </button>
-
-          <button
-            onClick={() => setActiveTab('messages')}
-            className={`px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'messages'
-                ? 'border-amber-700 text-amber-800'
-                : 'border-transparent text-neutral-500 hover:text-neutral-800'
-            }`}
-          >
-            Client Inquiries
           </button>
         </div>
 
@@ -873,6 +843,6 @@ export const ClientsModulePage = () => {
           </div>
         </div>
       )}
-    </div>
+    </ModuleShell>
   );
 };

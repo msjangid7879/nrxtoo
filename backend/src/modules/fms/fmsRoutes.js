@@ -16,6 +16,9 @@ import {
   issueJobCardMaterial,
   returnJobCardMaterial,
   recordJobCardQc,
+  issueStoneToJobCard,
+  returnStoneFromJobCard,
+  getJobCardStoneRegister,
 } from './jobCardController.js';
 
 const router = Router();
@@ -39,5 +42,8 @@ router.put('/job-cards/:runId', authGuard, updateJobCardMeta);
 router.post('/job-cards/:runId/issue', authGuard, issueJobCardMaterial);
 router.post('/job-cards/:runId/return', authGuard, returnJobCardMaterial);
 router.post('/job-cards/:runId/qc', authGuard, recordJobCardQc);
+router.post('/job-cards/stone-issue', authGuard, issueStoneToJobCard);
+router.post('/job-cards/stone-return', authGuard, returnStoneFromJobCard);
+router.get('/job-cards/stone-register', authGuard, getJobCardStoneRegister);
 
 export default router;

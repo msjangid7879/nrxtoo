@@ -17,6 +17,8 @@ import {
   PauseCircle,
 } from 'lucide-react';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ModuleShell } from '../../components/ModuleShell.jsx';
+import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { apiRequest } from '../../services/api.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { JobCardPanel } from './JobCardPanel.jsx';
@@ -386,8 +388,12 @@ export const FmsModulePage = () => {
   const currentRunStep = runSteps.find((s) => s.id === currentRun?.current_step_id);
 
   return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col font-sans">
-      <TopNavBar currentModuleName="Flow Chart Management" />
+    <ModuleShell
+      moduleName="Flow Chart Management"
+      navItems={MODULE_NAV_CONFIG.fms}
+      activeTab={activeTab}
+      onTabChange={(t) => setActiveTab(t === 'dashboard' ? 'runs' : t)}
+    >
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
         {/* Compact Action Bar */}
@@ -443,31 +449,6 @@ export const FmsModulePage = () => {
             </button>
           </div>
         )}
-
-        {/* Tabs */}
-        <div className="flex items-center gap-1 border-b border-neutral-200 overflow-x-auto">
-          <button
-            onClick={() => setActiveTab('runs')}
-            className={`px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'runs'
-                ? 'border-amber-700 text-amber-800'
-                : 'border-transparent text-neutral-500 hover:text-neutral-800'
-            }`}
-          >
-            Flow Runs & Execution ({runs.length})
-          </button>
-
-          <button
-            onClick={() => setActiveTab('builder')}
-            className={`px-4 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-              activeTab === 'builder'
-                ? 'border-amber-700 text-amber-800'
-                : 'border-transparent text-neutral-500 hover:text-neutral-800'
-            }`}
-          >
-            Flow Builder & Branching ({flows.length})
-          </button>
-        </div>
 
         {/* TAB 1: FLOW EXECUTION & RUN VIEW */}
         {activeTab === 'runs' && (
@@ -1334,6 +1315,6 @@ export const FmsModulePage = () => {
           </div>
         </div>
       )}
-    </div>
+    </ModuleShell>
   );
 };

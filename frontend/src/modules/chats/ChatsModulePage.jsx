@@ -12,6 +12,8 @@ import {
   Lock,
 } from 'lucide-react';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ModuleShell } from '../../components/ModuleShell.jsx';
+import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
 
@@ -176,9 +178,19 @@ export const ChatsModulePage = () => {
     );
   };
 
+  const [chatTab, setChatTab] = useState('threads');
+
   return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col">
-      <TopNavBar currentModuleName="Chats" />
+    <ModuleShell
+      moduleName="Chats"
+      navItems={MODULE_NAV_CONFIG.chats}
+      activeTab={chatTab}
+      onTabChange={(t) => {
+        setChatTab(t);
+        if (t === 'channels') setFilter('group');
+        else if (t === 'threads') setFilter('all');
+      }}
+    >
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -529,6 +541,6 @@ export const ChatsModulePage = () => {
           </div>
         </div>
       )}
-    </div>
+    </ModuleShell>
   );
 };

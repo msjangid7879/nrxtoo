@@ -386,3 +386,273 @@ export const recordJobCardQc = async (req, res) => {
     res.status(500).json({ success: false, message: 'Failed to record QC', error: err.message });
   }
 };
+
+const checkProductionAccess = async (req, res) => {
+  const shopRes = await query(`SELECT is_manufacturing_enabled FROM shops WHERE id = $1`, [req.shopId]);
+  if (!shopRes.rows[0]?.is_manufacturing_enabled) {
+    res.status(403).json({ success: false, message: 'Manufacturing module is disabled for this shop.' });
+    return false;
+  }
+  const user = req.user || {};
+  if (user.role === 'ADMIN' || user.hr_level === 'DIRECTOR') return true;
+  const perms = Array.isArray(user.permissions) ? user.permissions : [];
+  if (perms.some((p) => String(p).startsWith('production:')) && !perms.includes('production:view')) {
+    res.status(403).json({ success: false, message: 'Forbidden: Production permission required.' });
+    return false;
+  }
+  return true;
+};
+
+export const issueStoneToJobCard = async (req, res) => {
+  const client = await getClient();
+  try {
+    await ensureJobCardTables();
+    if (!(await checkProductionAccess(req, res))) return;
+    const shopId = req.shopId;
+    const { job_id, job_no, process_code = 'ST', worker_name = '', inventory_item_id, pcs = 1, carat_wt = 0, material_type = 'STONE', remarks = '' } = req.body || {};
+
+    if (!inventory_item_id || !job_no) {
+      return res.status(400).json({ success: false, message: 'Job No and Stone item are required.' });
+    }
+    const qtyPcs = Number(pcs || 0);
+    const qtyCt = Number(carat_wt || 0);
+    if (qtyPcs <= 0) return res.status(400).json({ success: false, message: 'Pcs must be greater than zero.' });
+
+    await client.query('BEGIN');
+    const invRes = await client.query(
+      `SELECT id, name, sku, current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [inventory_item_id, shopId]
+    );
+    if (invRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Stone item not found.' });
+    }
+    const inv = invRes.rows[0];
+    const avail = Number(inv.current_stock || 0);
+    if (qtyPcs > avail) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: `Insufficient stock! Available: ${avail}` });
+    }
+
+    const nextStock = avail - qtyPcs;
+    await client.query(
+      `UPDATE inventory_items SET current_stock = $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+      [nextStock, inventory_item_id, shopId]
+    );
+
+    const voucherId = crypto.randomUUID();
+    const voucherNo = `VR-ST-ISS-${Date.now().toString().slice(-5)}`;
+    const runId = job_id || job_no;
+
+    await client.query(
+      `INSERT INTO stock_transactions (id, shop_id, item_id, transaction_type, quantity, unit_price, total_amount, party_name, invoice_no, notes, performed_by)
+       VALUES ($1, $2, $3, 'PRODUCTION_ISSUE', $4, 0, 0, $5, $6, $7, $8)`,
+      [`txn-st-iss-${Date.now()}`, shopId, inventory_item_id, qtyPcs, worker_name || 'Karigar', `${job_no} / ${voucherNo}`, remarks || `Issued to ${process_code}`, req.user?.userId || null]
+    );
+
+    await client.query(
+      `INSERT INTO job_card_vouchers (id, shop_id, voucher_no, voucher_type, flow_run_id, stage_name, worker_name, created_by, remarks)
+       VALUES ($1, $2, $3, 'ISSUE', $4, $5, $6, $7, $8)`,
+      [voucherId, shopId, voucherNo, runId, process_code, worker_name, req.user?.full_name || 'Staff', remarks]
+    );
+
+    await client.query(
+      `INSERT INTO job_card_materials (id, shop_id, voucher_id, flow_run_id, stage_id, inventory_item_id, item_name, material_type, action, pcs, gross_wt, net_wt, stone_wt_ct)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ISSUE', $9, $10, $11, $12)`,
+      [crypto.randomUUID(), shopId, voucherId, runId, process_code, inventory_item_id, inv.name, material_type, qtyPcs, material_type === 'STONE' ? 0 : qtyCt, material_type === 'STONE' ? 0 : qtyCt, material_type === 'STONE' ? qtyCt : 0]
+    );
+
+    await client.query('COMMIT');
+    res.status(201).json({ success: true, voucher_no: voucherNo, new_stock: nextStock });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[issueStoneToJobCard Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to issue stone', error: err.message });
+  } finally {
+    client.release();
+  }
+};
+
+export const returnStoneFromJobCard = async (req, res) => {
+  const client = await getClient();
+  try {
+    await ensureJobCardTables();
+    if (!(await checkProductionAccess(req, res))) return;
+    const shopId = req.shopId;
+    const {
+      job_id, job_no, process_code = 'ST', worker_name = '', inventory_item_id,
+      return_pcs = 0, return_ct = 0, used_pcs = 0, break_pcs = 0, lost_pcs = 0, material_type = 'STONE', remarks = '',
+    } = req.body || {};
+
+    if (!inventory_item_id || !job_no) {
+      return res.status(400).json({ success: false, message: 'Job No and Stone item are required.' });
+    }
+
+    await client.query('BEGIN');
+    const invRes = await client.query(
+      `SELECT id, name, current_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [inventory_item_id, shopId]
+    );
+    if (invRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Stone item not found.' });
+    }
+    const inv = invRes.rows[0];
+    const retPcs = Number(return_pcs || 0);
+    const retCt = Number(return_ct || 0);
+    const usedPcsNum = Number(used_pcs || 0);
+    const breakPcsNum = Number(break_pcs || 0);
+    const lostPcsNum = Number(lost_pcs || 0);
+    const totalReconciled = retPcs + usedPcsNum + breakPcsNum + lostPcsNum;
+    const runId = job_id || job_no;
+
+    if (totalReconciled <= 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Enter at least one return, used, break, or lost quantity.' });
+    }
+
+    const balRes = await client.query(
+      `SELECT action, COALESCE(SUM(pcs), 0)::int AS total_pcs
+       FROM job_card_materials
+       WHERE shop_id = $1 AND flow_run_id = $2 AND inventory_item_id = $3
+       GROUP BY action`,
+      [shopId, runId, inventory_item_id]
+    );
+    let issuedTotal = 0;
+    let closedTotal = 0;
+    (balRes.rows || []).forEach((r) => {
+      if (r.action === 'ISSUE') issuedTotal += Number(r.total_pcs || 0);
+      else if (['RETURN', 'USED', 'BREAK', 'LOST'].includes(r.action)) closedTotal += Number(r.total_pcs || 0);
+    });
+    const openBalance = Math.max(0, issuedTotal - closedTotal);
+
+    if (issuedTotal <= 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'No stones of this item were issued to this Job Card.' });
+    }
+    if (totalReconciled > openBalance) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: `Total reconciled (${totalReconciled} pcs) exceeds open balance (${openBalance} pcs).`,
+      });
+    }
+
+    if (retPcs > 0) {
+      const nextStock = Number(inv.current_stock || 0) + retPcs;
+      await client.query(
+        `UPDATE inventory_items SET current_stock = $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+        [nextStock, inventory_item_id, shopId]
+      );
+      await client.query(
+        `INSERT INTO stock_transactions (id, shop_id, item_id, transaction_type, quantity, unit_price, total_amount, party_name, invoice_no, notes, performed_by)
+         VALUES ($1, $2, $3, 'PRODUCTION_RETURN', $4, 0, 0, $5, $6, $7, $8)`,
+        [`txn-st-ret-${Date.now()}`, shopId, inventory_item_id, retPcs, worker_name || 'Karigar', job_no, remarks || 'Unused stone return', req.user?.userId || null]
+      );
+    }
+
+    const voucherId = crypto.randomUUID();
+    const voucherNo = `VR-ST-RET-${Date.now().toString().slice(-5)}`;
+
+    await client.query(
+      `INSERT INTO job_card_vouchers (id, shop_id, voucher_no, voucher_type, flow_run_id, stage_name, worker_name, created_by, remarks)
+       VALUES ($1, $2, $3, 'RETURN', $4, $5, $6, $7, $8)`,
+      [voucherId, shopId, voucherNo, runId, process_code, worker_name, req.user?.full_name || 'Staff', remarks]
+    );
+
+    const actions = [
+      { action: 'RETURN', pcs: retPcs, ct: retCt },
+      { action: 'USED', pcs: Number(used_pcs || 0), ct: 0 },
+      { action: 'BREAK', pcs: Number(break_pcs || 0), ct: 0 },
+      { action: 'LOST', pcs: Number(lost_pcs || 0), ct: 0 },
+    ];
+    for (const a of actions) {
+      if (a.pcs > 0 || a.ct > 0) {
+        await client.query(
+          `INSERT INTO job_card_materials (id, shop_id, voucher_id, flow_run_id, stage_id, inventory_item_id, item_name, material_type, action, pcs, gross_wt, net_wt, stone_wt_ct)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+          [crypto.randomUUID(), shopId, voucherId, runId, process_code, inventory_item_id, inv.name, material_type, a.action, a.pcs, material_type === 'STONE' ? 0 : a.ct, material_type === 'STONE' ? 0 : a.ct, material_type === 'STONE' ? a.ct : 0]
+        );
+      }
+    }
+
+    await client.query('COMMIT');
+    res.status(201).json({ success: true, voucher_no: voucherNo });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[returnStoneFromJobCard Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to return stone', error: err.message });
+  } finally {
+    client.release();
+  }
+};
+
+export const getJobCardStoneRegister = async (req, res) => {
+  try {
+    await ensureJobCardTables();
+    if (!(await checkProductionAccess(req, res))) return;
+    const shopId = req.shopId;
+
+    const filterType = String(req.query.type || 'STONE').toUpperCase();
+    const typeClause =
+      filterType === 'METAL_COMPONENT'
+        ? `m.material_type IN ('METAL', 'COMPONENT')`
+        : `m.material_type = 'STONE'`;
+
+    const matsRes = await query(
+      `SELECT m.*, v.voucher_no, v.worker_name, v.stage_name, j.job_no
+       FROM job_card_materials m
+       LEFT JOIN job_card_vouchers v ON v.id = m.voucher_id
+       LEFT JOIN production_jobs j ON j.id = m.flow_run_id
+       WHERE m.shop_id = $1 AND ${typeClause}
+       ORDER BY m.created_at DESC`,
+      [shopId]
+    );
+
+    const map = {};
+    (matsRes.rows || []).forEach((m) => {
+      const jobNo = m.job_no || m.flow_run_id;
+      const key = `${jobNo}::${m.inventory_item_id || m.item_name}`;
+      if (!map[key]) {
+        map[key] = {
+          key,
+          job_no: jobNo,
+          item_id: m.inventory_item_id,
+          stone_name: m.item_name,
+          worker_name: m.worker_name || '—',
+          issued_pcs: 0,
+          issued_ct: 0,
+          returned_pcs: 0,
+          returned_ct: 0,
+          used_pcs: 0,
+          break_pcs: 0,
+          lost_pcs: 0,
+        };
+      }
+      const r = map[key];
+      if (m.action === 'ISSUE') {
+        r.issued_pcs += Number(m.pcs || 0);
+        r.issued_ct += Number(m.stone_wt_ct || 0);
+      } else if (m.action === 'RETURN') {
+        r.returned_pcs += Number(m.pcs || 0);
+        r.returned_ct += Number(m.stone_wt_ct || 0);
+      } else if (m.action === 'USED') {
+        r.used_pcs += Number(m.pcs || 0);
+      } else if (m.action === 'BREAK') {
+        r.break_pcs += Number(m.pcs || 0);
+      } else if (m.action === 'LOST') {
+        r.lost_pcs += Number(m.pcs || 0);
+      }
+    });
+
+    const rows = Object.values(map).map((r) => ({
+      ...r,
+      pending_pcs: Math.max(0, r.issued_pcs - (r.returned_pcs + r.used_pcs + r.break_pcs + r.lost_pcs)),
+    }));
+
+    res.json({ success: true, rows });
+  } catch (err) {
+    console.error('[getJobCardStoneRegister Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to load stone register', error: err.message });
+  }
+};

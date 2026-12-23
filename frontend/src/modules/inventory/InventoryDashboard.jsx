@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Gem,
   Plus,
@@ -10,15 +11,19 @@ import {
   Edit,
   History,
   RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ModuleShell } from '../../components/ModuleShell.jsx';
+import { getInventoryNavItems } from '../../config/moduleNavConfig.js';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { apiRequest } from '../../services/api.js';
 import { ItemFormModal } from './ItemFormModal.jsx';
 import { PurchaseModal } from './PurchaseModal.jsx';
 import { SaleModal } from './SaleModal.jsx';
 import { ShopProfileModal } from './ShopProfileModal.jsx';
+import { StoneJobCardModal } from './StoneJobCardModal.jsx';
 
 export const InventoryDashboard = () => {
   const { user, activeShop, hasRole, hasPermission } = useAuth();
@@ -50,17 +55,29 @@ export const InventoryDashboard = () => {
     return base.filter((t) => perms.includes(`inventory:type:${t.key}:view`));
   }, [activeShop?.inventory_types_config, user]);
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
-  const [activeCategoryTab, setActiveCategoryTab] = useState('ALL');
+  const [activeCategoryTab, setActiveCategoryTab] = useState(() => {
+    const t = searchParams.get('tab');
+    if (!t || t === 'ALL') return 'DASHBOARD';
+    return t;
+  });
   const [statusFilter, setStatusFilter] = useState('ALL');
 
   useEffect(() => {
-    if (enabledTypes.length === 1) {
-      setActiveCategoryTab(enabledTypes[0].label);
-    } else if (activeCategoryTab !== 'ALL' && !enabledTypes.some((t) => t.label === activeCategoryTab)) {
-      setActiveCategoryTab('ALL');
+    if (searchParams.get('tab') === 'ALL') {
+      const next = new URLSearchParams(searchParams);
+      next.set('tab', 'DASHBOARD');
+      setSearchParams(next, { replace: true });
+      setActiveCategoryTab('DASHBOARD');
     }
-  }, [enabledTypes]);
+  }, [searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (activeCategoryTab !== 'DASHBOARD' && !enabledTypes.some((t) => t.label === activeCategoryTab)) {
+      setActiveCategoryTab('DASHBOARD');
+    }
+  }, [enabledTypes, activeCategoryTab]);
   const [searchQuery, setSearchQuery] = useState('');
 
   const [isItemModalOpen, setIsItemModalOpen] = useState(false);
@@ -68,6 +85,12 @@ export const InventoryDashboard = () => {
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
   const [isSaleModalOpen, setIsSaleModalOpen] = useState(false);
   const [modalSelectedItem, setModalSelectedItem] = useState(null);
+  const [stoneJcModal, setStoneJcModal] = useState({ open: false, mode: 'issue' });
+
+  const hasProductionAccess = Boolean(
+    activeShop?.is_manufacturing_enabled &&
+    (user?.role === 'ADMIN' || user?.hr_level === 'DIRECTOR' || !user?.permissions?.some((p) => String(p).startsWith('production:')) || hasPermission('production:view'))
+  );
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isHistoryDrawerOpen, setIsHistoryDrawerOpen] = useState(false);
 
@@ -111,7 +134,7 @@ export const InventoryDashboard = () => {
   };
 
   const filteredItems = items.filter((item) => {
-    if (activeCategoryTab !== 'ALL' && item.category !== activeCategoryTab) return false;
+    if (activeCategoryTab !== 'ALL' && activeCategoryTab !== 'DASHBOARD' && item.category !== activeCategoryTab) return false;
     if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
@@ -129,12 +152,34 @@ export const InventoryDashboard = () => {
 
   const currency = activeShop?.currency_symbol || '₹';
 
+  const inventoryNavItems = getInventoryNavItems({
+    enabledTypes,
+    items,
+    hasProductionAccess,
+  });
+
+  const handleInventoryNav = (tabId) => {
+    if (tabId === 'STONE_REG') {
+      setStoneJcModal({ open: true, mode: 'register' });
+      setActiveCategoryTab('Stones');
+      return;
+    }
+    if (tabId === 'METAL_REG') {
+      setStoneJcModal({ open: true, mode: 'register' });
+      setActiveCategoryTab('Metals & Components');
+      return;
+    }
+    setActiveCategoryTab(tabId);
+  };
+
   return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col font-sans">
-      <TopNavBar
-        currentModuleName="Shop & Inventory"
-        onOpenShopProfile={canManageShop ? () => setIsProfileModalOpen(true) : undefined}
-      />
+    <ModuleShell
+      moduleName="Shop & Inventory"
+      navItems={inventoryNavItems}
+      activeTab={activeCategoryTab}
+      onTabChange={handleInventoryNav}
+      onOpenShopProfile={canManageShop ? () => setIsProfileModalOpen(true) : undefined}
+    >
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
         {/* Compact Action Bar */}
@@ -165,145 +210,322 @@ export const InventoryDashboard = () => {
           </div>
         </div>
 
-        {/* Clean Metric Strip */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-          <div className="bg-white p-4 rounded-2xl border border-neutral-200">
-            <span className="text-[11px] font-medium text-neutral-500 block">Total Items</span>
-            <span className="text-2xl font-semibold text-neutral-900 mt-1 block">{stats.total_items}</span>
-          </div>
-
-          <div className="bg-white p-4 rounded-2xl border border-neutral-200">
-            <span className="text-[11px] font-medium text-neutral-500 block">Jewellery</span>
-            <span className="text-2xl font-semibold text-neutral-900 mt-1 block">{stats.jewellery_count}</span>
-          </div>
-
-          <div className="bg-white p-4 rounded-2xl border border-neutral-200">
-            <span className="text-[11px] font-medium text-neutral-500 block">Stones</span>
-            <span className="text-2xl font-semibold text-neutral-900 mt-1 block">{stats.stones_count}</span>
-          </div>
-
-          <div className="bg-white p-4 rounded-2xl border border-neutral-200">
-            <span className="text-[11px] font-medium text-neutral-500 block">Vault Valuation</span>
-            <span className="text-xl font-semibold text-neutral-900 font-mono mt-1 block">
-              {currency}{(stats.total_valuation || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-            </span>
-          </div>
-
-          <div className="bg-white p-4 rounded-2xl border border-neutral-200">
-            <span className="text-[11px] font-medium text-neutral-500 block">Low Stock Alerts</span>
-            <span
-              className={`text-2xl font-semibold mt-1 block ${
-                stats.low_stock_count > 0 ? 'text-amber-700' : 'text-neutral-900'
-              }`}
-            >
-              {stats.low_stock_count}
-            </span>
-          </div>
-        </div>
-
-        {/* Minimalist Toolbar */}
-        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-neutral-200 space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="flex items-center gap-1 p-1 bg-neutral-100 rounded-xl w-fit flex-wrap">
-              {[
-                ...(enabledTypes.length >= 2 ? [{ key: 'ALL', label: `All (${items.length})` }] : []),
-                ...enabledTypes.map((t) => ({
-                  key: t.label,
-                  label: `${t.label} (${items.filter((it) => String(it.category || '').toLowerCase() === t.label.toLowerCase()).length})`,
-                })),
-              ].map((tab) => (
-                <button
-                  key={tab.key}
-                  onClick={() => setActiveCategoryTab(tab.key)}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    activeCategoryTab === tab.key
-                      ? 'bg-white text-neutral-900 shadow-2xs'
-                      : 'text-neutral-600 hover:text-neutral-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                onClick={() => {
-                  setModalSelectedItem(null);
-                  setIsPurchaseModalOpen(true);
-                }}
-                className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-              >
-                <ArrowDownLeft className="w-3.5 h-3.5 text-neutral-500" />
-                <span>Purchase Stock</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setModalSelectedItem(null);
-                  setIsSaleModalOpen(true);
-                }}
-                className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-              >
-                <ArrowUpRight className="w-3.5 h-3.5 text-neutral-500" />
-                <span>Record Sale</span>
-              </button>
-
-              {canCreate && (
-                <button
-                  onClick={() => {
-                    setEditingItem(null);
-                    setIsItemModalOpen(true);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>New Item</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-neutral-100">
-            <div className="relative w-full sm:w-80">
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search SKU, name, HUID, cert #, metal..."
-                className="w-full pl-9 pr-4 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-800 focus:outline-none focus:border-amber-700"
-              />
-              <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-2.5" />
-            </div>
-
-            <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-              <div className="flex items-center gap-1.5 text-xs">
-                <span className="text-neutral-400 text-[11px]">Status:</span>
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-700 focus:outline-none focus:border-amber-700"
-                >
-                  <option value="ALL">All</option>
-                  <option value="IN_STOCK">In Stock</option>
-                  <option value="LOW_STOCK">Low Stock</option>
-                  <option value="OUT_OF_STOCK">Out of Stock</option>
-                </select>
+        {activeCategoryTab === 'DASHBOARD' ? (
+          <>
+            {/* Dashboard KPI Metric Strip */}
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+              <div className="bg-white p-4 rounded-2xl border border-neutral-200">
+                <span className="text-[11px] font-medium text-neutral-500 block">Total Items</span>
+                <span className="text-2xl font-semibold text-neutral-900 mt-1 block">{stats.total_items}</span>
               </div>
 
-              <button
-                onClick={fetchData}
-                className="p-2 rounded-lg text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 transition-colors cursor-pointer"
-                title="Refresh"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </div>
+              <div className="bg-white p-4 rounded-2xl border border-neutral-200">
+                <span className="text-[11px] font-medium text-neutral-500 block">Jewellery</span>
+                <span className="text-2xl font-semibold text-neutral-900 mt-1 block">{stats.jewellery_count}</span>
+              </div>
 
-        {/* Clean Table */}
-        <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
+              <div className="bg-white p-4 rounded-2xl border border-neutral-200">
+                <span className="text-[11px] font-medium text-neutral-500 block">Stones</span>
+                <span className="text-2xl font-semibold text-neutral-900 mt-1 block">{stats.stones_count}</span>
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border border-neutral-200">
+                <span className="text-[11px] font-medium text-neutral-500 block">Vault Valuation</span>
+                <span className="text-xl font-semibold text-neutral-900 font-mono mt-1 block">
+                  {currency}{(stats.total_valuation || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                </span>
+              </div>
+
+              <div className="bg-white p-4 rounded-2xl border border-neutral-200">
+                <span className="text-[11px] font-medium text-neutral-500 block">Low Stock Alerts</span>
+                <span
+                  className={`text-2xl font-semibold mt-1 block ${
+                    stats.low_stock_count > 0 ? 'text-amber-700' : 'text-neutral-900'
+                  }`}
+                >
+                  {stats.low_stock_count}
+                </span>
+              </div>
+            </div>
+
+            {/* Quick Actions */}
+            <div className="bg-white rounded-2xl p-4 sm:p-5 border border-neutral-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">Quick Actions</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalSelectedItem(null);
+                      setIsPurchaseModalOpen(true);
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowDownLeft className="w-3.5 h-3.5 text-neutral-500" />
+                    <span>Purchase Stock</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalSelectedItem(null);
+                      setIsSaleModalOpen(true);
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5 text-neutral-500" />
+                    <span>Record Sale</span>
+                  </button>
+
+                  {canCreate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingItem(null);
+                        setIsItemModalOpen(true);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>New Item</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-neutral-100">
+                <span className="text-[11px] text-neutral-400 mr-1">Categories:</span>
+                {enabledTypes.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setActiveCategoryTab(t.label)}
+                    className="px-3 py-1.5 rounded-lg border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-700 text-xs font-medium cursor-pointer"
+                  >
+                    {t.label} ({items.filter((it) => String(it.category || '').toLowerCase() === t.label.toLowerCase()).length})
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Low-Stock Alerts & Recent Activity */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Low-Stock Alerts</span>
+                  </h2>
+                  <span className="text-[11px] text-neutral-400">
+                    {items.filter((it) => it.status === 'LOW_STOCK' || it.status === 'OUT_OF_STOCK').length} flagged
+                  </span>
+                </div>
+
+                {loading ? (
+                  <p className="text-xs text-neutral-400 py-6 text-center">Loading alerts...</p>
+                ) : items.filter((it) => it.status === 'LOW_STOCK' || it.status === 'OUT_OF_STOCK').length === 0 ? (
+                  <p className="text-xs text-neutral-400 py-6 text-center">All inventory items are well stocked.</p>
+                ) : (
+                  <div className="divide-y divide-neutral-100">
+                    {items
+                      .filter((it) => it.status === 'LOW_STOCK' || it.status === 'OUT_OF_STOCK')
+                      .slice(0, 6)
+                      .map((it) => (
+                        <div key={it.id} className="py-2.5 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-neutral-900 truncate">{it.name}</p>
+                            <p className="text-[11px] text-neutral-500 truncate">
+                              {it.sku} • {it.category}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                                it.status === 'OUT_OF_STOCK'
+                                  ? 'bg-rose-50 text-rose-700'
+                                  : 'bg-amber-50 text-amber-700'
+                              }`}
+                            >
+                              {it.current_stock} {it.stock_unit || 'pcs'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveCategoryTab(it.category)}
+                              className="text-[11px] text-amber-700 hover:underline cursor-pointer"
+                            >
+                              View
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 flex items-center gap-1.5">
+                    <History className="w-3.5 h-3.5 text-neutral-500" />
+                    <span>Recent Stock & Issue/Return Activity</span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setIsHistoryDrawerOpen(true)}
+                    className="text-[11px] text-amber-700 hover:underline cursor-pointer"
+                  >
+                    Open Ledger
+                  </button>
+                </div>
+
+                {loading ? (
+                  <p className="text-xs text-neutral-400 py-6 text-center">Loading activity...</p>
+                ) : transactions.length === 0 ? (
+                  <p className="text-xs text-neutral-400 py-6 text-center">No recent stock movements recorded.</p>
+                ) : (
+                  <div className="divide-y divide-neutral-100">
+                    {transactions.slice(0, 6).map((txn) => (
+                      <div key={txn.id} className="py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-neutral-900 truncate">
+                            {txn.item_name || txn.sku || txn.invoice_number || 'Stock Movement'}
+                          </p>
+                          <p className="text-[11px] text-neutral-500 truncate">
+                            {txn.transaction_type} {txn.party_name ? `• ${txn.party_name}` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span className="text-xs font-mono font-medium text-neutral-800 block">
+                            {txn.quantity} {txn.stock_unit || 'pcs'}
+                          </span>
+                          <span className="text-[10px] text-neutral-400">
+                            {txn.created_at ? new Date(txn.created_at).toLocaleDateString('en-IN') : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Minimalist Category Toolbar */}
+            <div className="bg-white rounded-2xl p-4 sm:p-5 border border-neutral-200 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="text-xs font-semibold text-neutral-700">
+                  {activeCategoryTab}
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  {hasProductionAccess && (activeCategoryTab === 'Stones' || activeCategoryTab === 'Metals & Components') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalSelectedItem(null);
+                          setStoneJcModal({ open: true, mode: 'issue' });
+                        }}
+                        className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                      >
+                        {activeCategoryTab === 'Stones' ? 'Issue Stone to Job Card' : 'Issue Metal/Comp to Job Card'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalSelectedItem(null);
+                          setStoneJcModal({ open: true, mode: 'return' });
+                        }}
+                        className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                      >
+                        {activeCategoryTab === 'Stones' ? 'Return Stone from Job Card' : 'Return Metal/Comp from Job Card'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStoneJcModal({ open: true, mode: 'register' })}
+                        className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                      >
+                        {activeCategoryTab === 'Stones' ? 'Stone Register' : 'Metal/Component Register'}
+                      </button>
+                    </>
+                  )}
+                  <button
+                    onClick={() => {
+                      setModalSelectedItem(null);
+                      setIsPurchaseModalOpen(true);
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowDownLeft className="w-3.5 h-3.5 text-neutral-500" />
+                    <span>Purchase Stock</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setModalSelectedItem(null);
+                      setIsSaleModalOpen(true);
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5 text-neutral-500" />
+                    <span>Record Sale</span>
+                  </button>
+
+                  {canCreate && (
+                    <button
+                      onClick={() => {
+                        setEditingItem(null);
+                        setIsItemModalOpen(true);
+                      }}
+                      className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>New Item</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-neutral-100">
+                <div className="relative w-full sm:w-80">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search SKU, name, HUID, cert #, metal..."
+                    className="w-full pl-9 pr-4 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-800 focus:outline-none focus:border-amber-700"
+                  />
+                  <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-2.5" />
+                </div>
+
+                <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="text-neutral-400 text-[11px]">Status:</span>
+                    <select
+                      value={statusFilter}
+                      onChange={(e) => setStatusFilter(e.target.value)}
+                      className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-700 focus:outline-none focus:border-amber-700"
+                    >
+                      <option value="ALL">All</option>
+                      <option value="IN_STOCK">In Stock</option>
+                      <option value="LOW_STOCK">Low Stock</option>
+                      <option value="OUT_OF_STOCK">Out of Stock</option>
+                    </select>
+                  </div>
+
+                  <button
+                    onClick={fetchData}
+                    className="p-2 rounded-lg text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 transition-colors cursor-pointer"
+                    title="Refresh"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Clean Table */}
+            <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
           {loading ? (
             <div className="p-12 text-center text-neutral-400 text-xs">
               Loading inventory...
@@ -504,7 +726,23 @@ export const InventoryDashboard = () => {
             </div>
           )}
         </div>
+          </>
+        )}
       </main>
+
+      <StoneJobCardModal
+        isOpen={stoneJcModal.open}
+        onClose={() => setStoneJcModal((p) => ({ ...p, open: false }))}
+        mode={stoneJcModal.mode}
+        materialType={activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE'}
+        stoneItems={items.filter((it) =>
+          activeCategoryTab === 'Metals & Components'
+            ? it.category === 'Metals & Components'
+            : String(it.category || '').toLowerCase() === 'stones'
+        )}
+        preselectedItem={modalSelectedItem}
+        onSuccess={fetchData}
+      />
 
       {isItemModalOpen && (
         <ItemFormModal
@@ -620,6 +858,6 @@ export const InventoryDashboard = () => {
           </div>
         </div>
       )}
-    </div>
+    </ModuleShell>
   );
 };
