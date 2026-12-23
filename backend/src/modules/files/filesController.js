@@ -1,0 +1,356 @@
+import crypto from 'crypto';
+import { query } from '../../database/db.js';
+import {
+  ALLOWED_MODULES,
+  checkStorageWritability,
+  deleteFileFromStorage,
+  detectDefaultDriverMode,
+  getMediaRootDir,
+  normalizeModuleName,
+  sanitizeSegment,
+  saveFileToStorage,
+} from './storageDriver.js';
+
+let tablesEnsured = false;
+
+export const ensureFilesTables = async () => {
+  if (tablesEnsured) return;
+  await query(`
+    CREATE TABLE IF NOT EXISTS shop_files (
+      id VARCHAR(36) PRIMARY KEY,
+      shop_id VARCHAR(36) NOT NULL,
+      module VARCHAR(40) NOT NULL DEFAULT 'general',
+      entity_ref VARCHAR(120) DEFAULT 'misc',
+      original_name VARCHAR(255) NOT NULL,
+      stored_name VARCHAR(255) NOT NULL,
+      relative_path TEXT NOT NULL,
+      public_url TEXT NOT NULL,
+      mime_type VARCHAR(120),
+      file_ext VARCHAR(20),
+      size_bytes BIGINT DEFAULT 0,
+      storage_driver VARCHAR(30) NOT NULL,
+      uploaded_by VARCHAR(100),
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+  `);
+  await query(`
+    CREATE INDEX IF NOT EXISTS idx_shop_files_shop_module
+    ON shop_files (shop_id, module, created_at DESC);
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS shop_storage_configs (
+      shop_id VARCHAR(36) PRIMARY KEY,
+      driver_mode VARCHAR(30),
+      public_base_url TEXT,
+      s3_endpoint TEXT,
+      s3_bucket TEXT,
+      s3_region VARCHAR(60),
+      s3_public_base_url TEXT,
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
+  `);
+  tablesEnsured = true;
+};
+
+const getShopDriverConfig = async (shopId) => {
+  await ensureFilesTables();
+  const res = await query(`SELECT * FROM shop_storage_configs WHERE shop_id = $1`, [shopId]);
+  const row = res.rows[0] || {};
+  return {
+    driver_mode: row.driver_mode || detectDefaultDriverMode(),
+    public_base_url: row.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '',
+    s3_endpoint: row.s3_endpoint || process.env.S3_ENDPOINT || '',
+    s3_bucket: row.s3_bucket || process.env.S3_BUCKET || '',
+    s3_region: row.s3_region || process.env.S3_REGION || 'auto',
+    s3_public_base_url: row.s3_public_base_url || process.env.S3_PUBLIC_BASE_URL || '',
+    updated_at: row.updated_at || null,
+  };
+};
+
+const parseDataUrl = (dataUrl, fallbackName = 'upload.png') => {
+  const match = String(dataUrl || '').match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) {
+    throw new Error('Invalid base64 dataUrl payload.');
+  }
+  const mimeType = match[1];
+  const buffer = Buffer.from(match[2], 'base64');
+  return { mimeType, buffer, originalName: fallbackName };
+};
+
+export const uploadShopFiles = async (req, res, next) => {
+  try {
+    await ensureFilesTables();
+    const shopId = req.shopId;
+    const rawModule = req.body?.module || req.query?.module || 'general';
+    const rawEntityRef = req.body?.entityRef || req.body?.entity_ref || req.query?.entityRef || 'misc';
+
+    if (String(rawModule).includes('..') || String(rawEntityRef).includes('..')) {
+      return res.status(400).json({ success: false, message: 'Invalid path segment.' });
+    }
+
+    const moduleName = normalizeModuleName(rawModule);
+    const entityRef = sanitizeSegment(rawEntityRef, 'misc');
+    const driverConfig = await getShopDriverConfig(shopId);
+
+    const incoming = [];
+    if (req.files?.file) {
+      incoming.push(...req.files.file);
+    }
+    if (req.files?.files) {
+      incoming.push(...req.files.files);
+    }
+    if (req.file) {
+      incoming.push(req.file);
+    }
+    if (incoming.length === 0 && req.body?.dataUrl) {
+      const parsed = parseDataUrl(req.body.dataUrl, req.body.filename || 'asset.png');
+      incoming.push({
+        originalname: parsed.originalName,
+        mimetype: parsed.mimeType,
+        buffer: parsed.buffer,
+      });
+    }
+
+    if (incoming.length === 0) {
+      return res.status(400).json({ success: false, message: 'No file or dataUrl provided.' });
+    }
+
+    const savedRecords = [];
+    for (const item of incoming) {
+      const stored = await saveFileToStorage({
+        shopId,
+        module: moduleName,
+        entityRef,
+        originalName: item.originalname,
+        mimeType: item.mimetype,
+        buffer: item.buffer,
+        driverConfig,
+      });
+
+      const id = crypto.randomUUID();
+      const uploadedBy = req.user?.userId || req.user?.fullName || req.user?.id || 'staff';
+      const insertRes = await query(
+        `INSERT INTO shop_files (
+          id, shop_id, module, entity_ref, original_name, stored_name,
+          relative_path, public_url, mime_type, file_ext, size_bytes,
+          storage_driver, uploaded_by
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        RETURNING *`,
+        [
+          id,
+          shopId,
+          moduleName,
+          entityRef,
+          item.originalname,
+          stored.storedName,
+          stored.relativePath,
+          stored.publicUrl,
+          item.mimetype,
+          stored.fileExt,
+          stored.sizeBytes,
+          stored.storageDriver,
+          uploadedBy,
+        ]
+      );
+      savedRecords.push(insertRes.rows[0]);
+    }
+
+    res.status(201).json({
+      success: true,
+      file: savedRecords[0],
+      files: savedRecords,
+    });
+  } catch (err) {
+    if (err.message && (err.message.includes('Invalid') || err.message.includes('Unsupported'))) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+    next(err);
+  }
+};
+
+export const listShopFiles = async (req, res, next) => {
+  try {
+    await ensureFilesTables();
+    const shopId = req.shopId;
+    const { module: modFilter, ext, q } = req.query;
+
+    const params = [shopId];
+    const where = ['shop_id = $1'];
+
+    if (modFilter && modFilter !== 'all') {
+      params.push(String(modFilter).toLowerCase());
+      where.push(`module = $${params.length}`);
+    }
+    if (ext && ext !== 'all') {
+      const normalizedExt = String(ext).toLowerCase() === 'jpeg' ? 'jpg' : String(ext).toLowerCase();
+      params.push(normalizedExt);
+      where.push(`LOWER(file_ext) = $${params.length}`);
+    }
+    if (q && String(q).trim()) {
+      params.push(`%${String(q).trim()}%`);
+      where.push(`(original_name ILIKE $${params.length} OR entity_ref ILIKE $${params.length} OR relative_path ILIKE $${params.length})`);
+    }
+
+    const filesRes = await query(
+      `SELECT * FROM shop_files WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT 500`,
+      params
+    );
+
+    const statsRes = await query(
+      `SELECT
+        COUNT(*)::int AS total_count,
+        COALESCE(SUM(size_bytes), 0)::bigint AS total_bytes,
+        COUNT(*) FILTER (WHERE module = 'branding')::int AS branding_count,
+        COUNT(*) FILTER (WHERE module IN ('skus', 'inventory'))::int AS inventory_sku_count,
+        COUNT(*) FILTER (WHERE module = 'production')::int AS production_count
+       FROM shop_files
+       WHERE shop_id = $1`,
+      [shopId]
+    );
+
+    res.json({
+      success: true,
+      files: filesRes.rows,
+      stats: statsRes.rows[0] || {
+        total_count: 0,
+        total_bytes: 0,
+        branding_count: 0,
+        inventory_sku_count: 0,
+        production_count: 0,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const deleteShopFile = async (req, res, next) => {
+  try {
+    await ensureFilesTables();
+    const { id } = req.params;
+    const shopId = req.shopId;
+
+    const existing = await query(
+      `SELECT * FROM shop_files WHERE id = $1 AND shop_id = $2`,
+      [id, shopId]
+    );
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'File not found for this shop.' });
+    }
+
+    const file = existing.rows[0];
+    await deleteFileFromStorage({
+      relativePath: file.relative_path,
+      storageDriver: file.storage_driver,
+    });
+
+    await query(`DELETE FROM shop_files WHERE id = $1 AND shop_id = $2`, [id, shopId]);
+    res.json({ success: true, message: 'File deleted.' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getFilesConfig = async (req, res, next) => {
+  try {
+    const driverConfig = await getShopDriverConfig(req.shopId);
+    const writability = await checkStorageWritability(driverConfig);
+    res.json({
+      success: true,
+      config: {
+        driver_mode: driverConfig.driver_mode,
+        detected_env_driver: detectDefaultDriverMode(),
+        media_root_dir: getMediaRootDir(),
+        public_base_url: driverConfig.public_base_url,
+        s3_endpoint: driverConfig.s3_endpoint,
+        s3_bucket: driverConfig.s3_bucket,
+        s3_region: driverConfig.s3_region,
+        s3_public_base_url: driverConfig.s3_public_base_url,
+        s3_credentials_configured: Boolean(process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY),
+        allowed_modules: ALLOWED_MODULES,
+        writability,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const updateFilesConfig = async (req, res, next) => {
+  try {
+    await ensureFilesTables();
+    const shopId = req.shopId;
+    const {
+      driver_mode,
+      public_base_url = '',
+      s3_endpoint = '',
+      s3_bucket = '',
+      s3_region = 'auto',
+      s3_public_base_url = '',
+    } = req.body || {};
+
+    const validDrivers = ['VOLUME', 'OBJECT_STORAGE', 'LOCAL_DEV'];
+    const nextDriver = validDrivers.includes(driver_mode) ? driver_mode : detectDefaultDriverMode();
+
+    const writability = await checkStorageWritability({
+      driver_mode: nextDriver,
+      s3_endpoint,
+      s3_bucket,
+    });
+
+    if (!writability.writable) {
+      return res.status(400).json({
+        success: false,
+        message: writability.error || 'Target storage driver is not writable.',
+        writability,
+      });
+    }
+
+    await query(
+      `INSERT INTO shop_storage_configs (
+        shop_id, driver_mode, public_base_url, s3_endpoint, s3_bucket, s3_region, s3_public_base_url, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+      ON CONFLICT (shop_id) DO UPDATE SET
+        driver_mode = EXCLUDED.driver_mode,
+        public_base_url = EXCLUDED.public_base_url,
+        s3_endpoint = EXCLUDED.s3_endpoint,
+        s3_bucket = EXCLUDED.s3_bucket,
+        s3_region = EXCLUDED.s3_region,
+        s3_public_base_url = EXCLUDED.s3_public_base_url,
+        updated_at = NOW()`,
+      [shopId, nextDriver, public_base_url, s3_endpoint, s3_bucket, s3_region, s3_public_base_url]
+    );
+
+    res.json({
+      success: true,
+      message: `Storage driver set to ${nextDriver} and verified writable.`,
+      writability,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getExportManifest = async (req, res, next) => {
+  try {
+    await ensureFilesTables();
+    const shopId = req.shopId;
+    const filesRes = await query(
+      `SELECT id, module, entity_ref, original_name, relative_path, public_url, size_bytes, storage_driver, created_at
+       FROM shop_files
+       WHERE shop_id = $1
+       ORDER BY created_at DESC`,
+      [shopId]
+    );
+
+    res.json({
+      success: true,
+      shop_id: shopId,
+      generated_at: new Date().toISOString(),
+      total_files: filesRes.rows.length,
+      files: filesRes.rows,
+    });
+  } catch (err) {
+    next(err);
+  }
+};

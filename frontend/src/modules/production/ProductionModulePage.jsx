@@ -18,6 +18,8 @@ import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
+import { uploadShopFiles } from '../../utils/filesService.js';
+import { FilePickerModal } from '../../components/FilePickerModal.jsx';
 import { JobCardPanel } from '../fms/JobCardPanel.jsx';
 import { JobStatusPanel } from './JobStatusPanel.jsx';
 
@@ -32,6 +34,7 @@ export const ProductionModulePage = () => {
   const [inventoryItems, setInventoryItems] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
   const [search, setSearch] = useState('');
+  const [isBomFilePickerOpen, setIsBomFilePickerOpen] = useState(false);
   const [registerRows, setRegisterRows] = useState([]);
   const [registerPreset, setRegisterPreset] = useState('ALL');
   const [registerSearch, setRegisterSearch] = useState('');
@@ -908,25 +911,43 @@ export const ProductionModulePage = () => {
               {/* SKU Images Upload */}
               <div className="space-y-2 pt-2 border-t border-neutral-100">
                 <label className="block font-semibold text-neutral-800">SKU Images</label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  onChange={(e) => {
-                    const files = Array.from(e.target.files || []);
-                    files.forEach((file) => {
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        setBomForm((p) => ({
-                          ...p,
-                          images: [...(p.images || []), String(reader.result || '')],
-                        }));
-                      };
-                      reader.readAsDataURL(file);
-                    });
-                  }}
-                  className="text-[11px] text-neutral-500 file:mr-2 file:py-1 file:px-3 file:rounded-lg file:border file:border-neutral-200 file:bg-neutral-50 file:text-neutral-700 cursor-pointer"
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={async (e) => {
+                      const files = Array.from(e.target.files || []);
+                      if (files.length === 0) return;
+                      try {
+                        const res = await uploadShopFiles({
+                          files,
+                          module: 'skus',
+                          entityRef: bomForm.sku || 'sku-bom',
+                        });
+                        const urls = (res.files || []).map((f) => f.public_url).filter(Boolean);
+                        if (urls.length > 0) {
+                          setBomForm((p) => ({
+                            ...p,
+                            images: [...(p.images || []), ...urls],
+                          }));
+                        }
+                      } catch (err) {
+                        alert(err.message || 'Failed to upload SKU images.');
+                      } finally {
+                        e.target.value = '';
+                      }
+                    }}
+                    className="text-[11px] text-neutral-500 file:mr-2 file:py-1 file:px-3 file:rounded-lg file:border file:border-neutral-200 file:bg-neutral-50 file:text-neutral-700 cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setIsBomFilePickerOpen(true)}
+                    className="px-3 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-[11px] font-medium text-neutral-700 cursor-pointer"
+                  >
+                    Pick from Files
+                  </button>
+                </div>
                 {(bomForm.images || []).length > 0 && (
                   <div className="flex flex-wrap gap-2.5 pt-1">
                     {(bomForm.images || []).map((imgSrc, idx) => (
@@ -1223,6 +1244,19 @@ export const ProductionModulePage = () => {
           </div>
         </div>
       )}
+      <FilePickerModal
+        isOpen={isBomFilePickerOpen}
+        onClose={() => setIsBomFilePickerOpen(false)}
+        module="skus"
+        entityRef={bomForm.sku || 'sku-bom'}
+        title="Select or Upload SKU Image"
+        onSelect={(url) => {
+          setBomForm((p) => ({
+            ...p,
+            images: [...(p.images || []), url],
+          }));
+        }}
+      />
     </ModuleShell>
   );
 };

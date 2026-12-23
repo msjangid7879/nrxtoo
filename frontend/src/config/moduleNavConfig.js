@@ -17,6 +17,8 @@ import {
   ShoppingBag,
   MessageSquare,
   ShieldCheck,
+  FolderOpen,
+  HardDrive,
 } from 'lucide-react';
 
 export const getInventoryNavItems = ({ enabledTypes = [], items = [], hasProductionAccess = false } = {}) => [
@@ -94,5 +96,13 @@ export const MODULE_NAV_CONFIG = {
     { id: 'users', label: 'Users & Roles', icon: Users },
     { id: 'permissions', label: 'Granular Permissions', icon: Settings },
     { id: 'modules', label: 'Module Visibility', icon: ShieldCheck },
+  ],
+  files: [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'all', label: 'All Files', icon: FolderOpen },
+    { id: 'branding', label: 'Branding & Banners', icon: ShoppingBag },
+    { id: 'skus_inventory', label: 'SKU & Inventory', icon: Gem },
+    { id: 'production', label: 'QC & Production', icon: ClipboardList },
+    { id: 'settings', label: 'Folder & Storage Settings', icon: HardDrive },
   ],
 };

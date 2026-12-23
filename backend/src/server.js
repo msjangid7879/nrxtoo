@@ -28,6 +28,8 @@ import superAdminRoutes from './modules/superAdmin/superAdminRoutes.js';
 import helpTicketsRoutes from './modules/helpTickets/helpTicketsRoutes.js';
 import chatsRoutes from './modules/chats/chatsRoutes.js';
 import productionRoutes from './modules/production/productionRoutes.js';
+import filesRoutes from './modules/files/filesRoutes.js';
+import { getMediaRootDir } from './modules/files/storageDriver.js';
 import { getModulePricing } from './modules/platformAdmin/platformAdminController.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -35,8 +37,8 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 
-// Ensure uploads folder exists
-const uploadPath = path.resolve(config.uploadDir);
+// Ensure uploads / media volume folder exists
+const uploadPath = getMediaRootDir();
 if (!fs.existsSync(uploadPath)) {
   fs.mkdirSync(uploadPath, { recursive: true });
 }
@@ -85,6 +87,7 @@ app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/help-tickets', helpTicketsRoutes);
 app.use('/api/chats', chatsRoutes);
 app.use('/api/production', productionRoutes);
+app.use('/api/files', filesRoutes);
 app.get('/api/module-pricing', getModulePricing);
 
 // Global Error Handler

@@ -12,6 +12,7 @@ import { FamilyPortalPage } from './modules/family/FamilyPortalPage.jsx';
 import { SuperAdminPage } from './modules/superAdmin/SuperAdminPage.jsx';
 import { ChatsModulePage } from './modules/chats/ChatsModulePage.jsx';
 import { ProductionModulePage } from './modules/production/ProductionModulePage.jsx';
+import { FilesModulePage } from './modules/files/FilesModulePage.jsx';
 
 // Auth Pages
 import { LoginPage } from './modules/auth/LoginPage';
@@ -144,6 +145,16 @@ export const App = () => {
             element={
               <ProtectedRoute requiredModule="fms">
                 <FmsModulePage />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Module 8: Files & Media */}
+          <Route
+            path="/files"
+            element={
+              <ProtectedRoute requiredModule="files">
+                <FilesModulePage />
               </ProtectedRoute>
             }
           />

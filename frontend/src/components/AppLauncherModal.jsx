@@ -9,6 +9,7 @@ import {
   ShoppingBag,
   GitBranch,
   ArrowUpRight,
+  FolderOpen,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 
@@ -79,6 +80,12 @@ export const ALL_MODULE_DEFS = [
     description: 'Manufacturing orders, job cards & floor execution',
     path: '/production',
   },
+  {
+    key: 'files',
+    title: 'Files & Media',
+    description: 'Persistent media vault for logos, SKUs & QC assets',
+    path: '/files',
+  },
 ];
 
 export const renderModuleIcon = (key, className = 'w-5 h-5') => {
@@ -103,6 +110,8 @@ export const renderModuleIcon = (key, className = 'w-5 h-5') => {
       return <BookOpen className={className} />;
     case 'production':
       return <GitBranch className={className} />;
+    case 'files':
+      return <FolderOpen className={className} />;
     default:
       return <Gem className={className} />;
   }
@@ -119,6 +128,7 @@ const SHORT_LABELS = {
   family: 'Family',
   chats: 'Chats',
   production: 'Production',
+  files: 'Files',
 };
 
 export const AppLauncherModal = ({ isOpen, onClose }) => {

@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { X, Building2, Upload, Check, AlertCircle } from 'lucide-react';
+import { X, Building2, Upload, Check, AlertCircle, FolderOpen } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
+import { uploadShopFile } from '../../utils/filesService.js';
+import { FilePickerModal } from '../../components/FilePickerModal.jsx';
 
 export const ShopProfileModal = ({ isOpen, onClose }) => {
   const { activeShop, updateActiveShop, hasRole } = useAuth();
@@ -42,6 +44,7 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
 
   if (!isOpen) return null;
 
+  const [filePickerTarget, setFilePickerTarget] = useState(null);
   const canEdit = hasRole(['ADMIN']);
 
   const handleInputChange = (e) => {
@@ -49,25 +52,31 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
-  const handleLogoUpload = (e) => {
+  const handleLogoUpload = async (e) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setFormData((prev) => ({ ...prev, logo_url: reader.result }));
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setErrorMsg(null);
+    try {
+      const saved = await uploadShopFile({ file, module: 'branding', entityRef: 'logo' });
+      if (saved?.public_url) {
+        setFormData((prev) => ({ ...prev, logo_url: saved.public_url }));
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Logo upload failed.');
     }
   };
 
-  const handleBannerUpload = (e) => {
+  const handleBannerUpload = async (e) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setFormData((prev) => ({ ...prev, banner_url: reader.result }));
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setErrorMsg(null);
+    try {
+      const saved = await uploadShopFile({ file, module: 'branding', entityRef: 'banner' });
+      if (saved?.public_url) {
+        setFormData((prev) => ({ ...prev, banner_url: saved.public_url }));
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Banner upload failed.');
     }
   };
 
@@ -169,7 +178,7 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
               )}
             </div>
 
-            <div className="mt-1.5">
+            <div className="mt-1.5 flex items-center gap-2">
               <input
                 type="text"
                 name="banner_url"
@@ -177,8 +186,17 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
                 onChange={handleInputChange}
                 disabled={!canEdit}
                 placeholder="Or paste banner image URL..."
-                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 font-mono focus:outline-none focus:ring-1 focus:ring-amber-500"
+                className="flex-1 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 font-mono focus:outline-none focus:ring-1 focus:ring-amber-500"
               />
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setFilePickerTarget('banner')}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" /> Files
+                </button>
+              )}
             </div>
           </div>
 
@@ -212,6 +230,15 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
                   </label>
                 )}
               </div>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setFilePickerTarget('logo')}
+                  className="mt-1.5 w-24 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[10px] font-medium text-slate-600 inline-flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <FolderOpen className="w-3 h-3" /> Pick Logo
+                </button>
+              )}
             </div>
 
             <div className="flex-1 space-y-3 w-full">
@@ -467,6 +494,21 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
           </div>
         </form>
       </div>
+
+      <FilePickerModal
+        isOpen={Boolean(filePickerTarget)}
+        onClose={() => setFilePickerTarget(null)}
+        module="branding"
+        entityRef={filePickerTarget || 'shop-profile'}
+        title={filePickerTarget === 'logo' ? 'Select or Upload Shop Logo' : 'Select or Upload Shop Banner'}
+        onSelect={(url) => {
+          if (filePickerTarget === 'logo') {
+            setFormData((prev) => ({ ...prev, logo_url: url }));
+          } else if (filePickerTarget === 'banner') {
+            setFormData((prev) => ({ ...prev, banner_url: url }));
+          }
+        }}
+      />
     </div>
   );
 };

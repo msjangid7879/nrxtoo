@@ -64,6 +64,13 @@ export const DEFAULT_SHOP_MODULES = [
     icon: 'MessageSquare',
     defaultEnabled: true,
   },
+  {
+    key: 'files',
+    name: 'Files & Media',
+    description: 'Persistent media storage for logos, banners, SKUs & QC assets',
+    icon: 'FolderOpen',
+    defaultEnabled: true,
+  },
 ];
 
 export const ALL_USER_PERMISSIONS = [
@@ -97,7 +104,8 @@ export const MODULE_ORDER_SQL = `
     WHEN 'fms' THEN 7 
     WHEN 'family' THEN 8 
     WHEN 'chats' THEN 9 
-    ELSE 10 
+    WHEN 'files' THEN 10
+    ELSE 11 
   END
 `;
 

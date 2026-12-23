@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X, Gem, AlertCircle, Check } from 'lucide-react';
+import { X, Gem, AlertCircle, Check, FolderOpen } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { FilePickerModal } from '../../components/FilePickerModal.jsx';
 
 export const ItemFormModal = ({
   isOpen,
@@ -19,6 +20,7 @@ export const ItemFormModal = ({
   const isEditing = !!initialItem;
 
   const [category, setCategory] = useState(defaultCategory || 'Jewellery');
+  const [filePickerField, setFilePickerField] = useState(null);
   const [formData, setFormData] = useState({
     sku: '',
     name: '',
@@ -364,30 +366,31 @@ export const ItemFormModal = ({
               <label className="block text-xs font-semibold text-slate-700">
                 Product Images (Up to 3 Views)
               </label>
-              <input
-                type="text"
-                name="image_url"
-                value={formData.image_url}
-                onChange={handleInputChange}
-                placeholder="View 1: Front / Main Image URL"
-                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-              />
-              <input
-                type="text"
-                name="image_url_2"
-                value={formData.image_url_2}
-                onChange={handleInputChange}
-                placeholder="View 2: Side / Detail Image URL (optional)"
-                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-              />
-              <input
-                type="text"
-                name="image_url_3"
-                value={formData.image_url_3}
-                onChange={handleInputChange}
-                placeholder="View 3: On-Model / Alternate URL (optional)"
-                className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-              />
+              {[
+                { field: 'image_url', placeholder: 'View 1: Front / Main Image URL' },
+                { field: 'image_url_2', placeholder: 'View 2: Side / Detail Image URL (optional)' },
+                { field: 'image_url_3', placeholder: 'View 3: On-Model / Alternate URL (optional)' },
+              ].map((row) => (
+                <div key={row.field} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    name={row.field}
+                    value={formData[row.field]}
+                    onChange={handleInputChange}
+                    placeholder={row.placeholder}
+                    className="flex-1 px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setFilePickerField(row.field)}
+                    className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    title="Upload or pick from Files"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Files</span>
+                  </button>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -782,6 +785,18 @@ export const ItemFormModal = ({
           </div>
         </form>
       </div>
+
+      <FilePickerModal
+        isOpen={Boolean(filePickerField)}
+        onClose={() => setFilePickerField(null)}
+        module="inventory"
+        entityRef={formData.sku || 'item'}
+        title="Upload or Pick Product Image"
+        onSelect={(url) => {
+          if (!filePickerField) return;
+          handleInputChange({ target: { name: filePickerField, value: url } });
+        }}
+      />
     </div>
   );
 };
