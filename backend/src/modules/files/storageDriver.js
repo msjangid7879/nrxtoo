@@ -19,10 +19,37 @@ export const detectDefaultDriverMode = () => {
   ) {
     return 'OBJECT_STORAGE';
   }
-  if (process.env.MEDIA_ROOT_DIR) {
+  if (process.env.MEDIA_ROOT_DIR || process.env.NODE_ENV === 'production') {
     return 'VOLUME';
   }
   return 'LOCAL_DEV';
+};
+
+export const formatShopFolder = (shopId) => {
+  const safe = sanitizeSegment(shopId, 'unknown');
+  const stripped = safe.replace(/^shop[-_]+/i, '');
+  return `shop_${stripped || safe}`;
+};
+
+export const getMimeTypeFromExt = (extOrPath = '') => {
+  const ext = String(extOrPath).split('.').pop().toLowerCase();
+  switch (ext) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    case 'svg':
+      return 'image/svg+xml';
+    case 'pdf':
+      return 'application/pdf';
+    default:
+      return 'application/octet-stream';
+  }
 };
 
 export const sanitizeSegment = (value, fallback = 'misc') => {
@@ -179,7 +206,7 @@ export const saveFileToStorage = async ({
     throw new Error('Invalid path characters detected.');
   }
 
-  const safeShopId = sanitizeSegment(shopId, 'unknown');
+  const shopFolder = formatShopFolder(shopId);
   const safeModule = normalizeModuleName(module);
   const safeEntityRef = sanitizeSegment(entityRef, 'misc');
 
@@ -206,7 +233,7 @@ export const saveFileToStorage = async ({
   const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const storedName = `${uniqueSuffix}-${baseName}.${fileExt}`;
 
-  const relativePath = `shop_${safeShopId}/${safeModule}/${safeEntityRef}/${storedName}`;
+  const relativePath = `${shopFolder}/${safeModule}/${safeEntityRef}/${storedName}`;
   const driverMode = driverConfig.driver_mode || detectDefaultDriverMode();
 
   if (driverMode === 'OBJECT_STORAGE') {
@@ -248,7 +275,8 @@ export const saveFileToStorage = async ({
   fs.writeFileSync(targetPath, buffer);
 
   const publicBase = (driverConfig.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '').replace(/\/+$/, '');
-  const publicUrl = publicBase ? `${publicBase}/uploads/${relativePath}` : `/uploads/${relativePath}`;
+  const rawRoute = `/api/files/raw?path=${encodeURIComponent(relativePath)}`;
+  const publicUrl = publicBase ? `${publicBase}${rawRoute}` : rawRoute;
 
   return {
     relativePath,

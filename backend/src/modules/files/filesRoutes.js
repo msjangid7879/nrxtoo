@@ -7,6 +7,7 @@ import {
   getExportManifest,
   getFilesConfig,
   listShopFiles,
+  serveRawFile,
   updateFilesConfig,
   uploadShopFiles,
 } from './filesController.js';
@@ -19,6 +20,9 @@ const upload = multer({
     fileSize: 15 * 1024 * 1024, // 15MB
   },
 });
+
+// Public/token-validated raw media streaming (supports <img> tags & direct links)
+router.get('/raw', serveRawFile);
 
 router.use(authGuard);
 

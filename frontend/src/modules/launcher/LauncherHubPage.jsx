@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -10,11 +10,17 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ALL_MODULE_DEFS, renderModuleIcon } from '../../components/AppLauncherModal.jsx';
 import { ShopProfileModal } from '../inventory/ShopProfileModal.jsx';
+import { resolveMediaUrl } from '../../utils/imageUrl.js';
 
 export const LauncherHubPage = () => {
   const { user, activeShop, role, enabledModules, hasRole, hasPermission } = useAuth();
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [logoError, setLogoError] = useState(false);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [activeShop?.logo_url]);
 
   const canAccessModule = (mod) => {
     if (!enabledModules.includes(mod.key)) return false;
@@ -40,15 +46,16 @@ export const LauncherHubPage = () => {
         {/* Flat Minimalist Shop Header */}
         <section className="bg-white rounded-2xl border border-neutral-200 p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center gap-5">
-            {activeShop?.logo_url ? (
+            {activeShop?.logo_url && !logoError ? (
               <img
-                src={activeShop.logo_url}
+                src={resolveMediaUrl(activeShop.logo_url)}
                 alt={activeShop.name}
+                onError={() => setLogoError(true)}
                 className="w-16 h-16 rounded-xl object-cover border border-neutral-200 flex-shrink-0"
               />
             ) : (
-              <div className="w-16 h-16 rounded-xl bg-neutral-900 text-white flex items-center justify-center flex-shrink-0">
-                <Store className="w-7 h-7" />
+              <div className="w-16 h-16 rounded-xl bg-neutral-900 text-white flex items-center justify-center flex-shrink-0 font-serif text-xl font-semibold">
+                {activeShop?.name ? activeShop.name.charAt(0).toUpperCase() : <Store className="w-7 h-7" />}
               </div>
             )}
 

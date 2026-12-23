@@ -12,14 +12,20 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { AppLauncherModal } from './AppLauncherModal.jsx';
 import { HelpTicketModal } from './HelpTicketModal.jsx';
 import { LifeBuoy } from 'lucide-react';
+import { resolveMediaUrl } from '../utils/imageUrl.js';
 
 export const TopNavBar = ({ currentModuleName, onOpenShopProfile }) => {
   const { user, activeShop, role, logout } = useAuth();
   const [isLauncherOpen, setIsLauncherOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [logoError, setLogoError] = useState(false);
   const navigate = useNavigate();
   const userMenuRef = useRef(null);
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [activeShop?.logo_url]);
 
   useEffect(() => {
     if (activeShop?.name) {
@@ -69,10 +75,11 @@ export const TopNavBar = ({ currentModuleName, onOpenShopProfile }) => {
           className="flex items-center gap-3 text-left focus:outline-none cursor-pointer group min-w-0"
           title="Return to App Launcher"
         >
-          {activeShop?.logo_url ? (
+          {activeShop?.logo_url && !logoError ? (
             <img
-              src={activeShop.logo_url}
+              src={resolveMediaUrl(activeShop.logo_url)}
               alt={activeShop.name}
+              onError={() => setLogoError(true)}
               className="w-9 h-9 rounded-lg object-cover border border-neutral-200 flex-shrink-0"
             />
           ) : (

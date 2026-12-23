@@ -1,11 +1,17 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import jwt from 'jsonwebtoken';
+import { config } from '../../config/index.js';
 import { query } from '../../database/db.js';
 import {
   ALLOWED_MODULES,
+  assertSafeRelativePath,
   checkStorageWritability,
   deleteFileFromStorage,
   detectDefaultDriverMode,
+  formatShopFolder,
   getMediaRootDir,
+  getMimeTypeFromExt,
   normalizeModuleName,
   sanitizeSegment,
   saveFileToStorage,
@@ -351,6 +357,66 @@ export const getExportManifest = async (req, res, next) => {
       files: filesRes.rows,
     });
   } catch (err) {
+    next(err);
+  }
+};
+
+export const serveRawFile = async (req, res, next) => {
+  try {
+    let relativePath = String(req.query.path || '').replace(/^\/+/, '').trim();
+    const fileId = req.query.id ? String(req.query.id).trim() : '';
+
+    if (!relativePath && fileId) {
+      await ensureFilesTables();
+      const lookup = await query(`SELECT relative_path, public_url, storage_driver FROM shop_files WHERE id = $1`, [fileId]);
+      if (lookup.rows.length === 0) {
+        return res.status(404).json({ success: false, message: 'File not found.' });
+      }
+      relativePath = lookup.rows[0].relative_path;
+    }
+
+    if (!relativePath || relativePath.includes('..') || relativePath.includes('\\') || relativePath.includes('\0')) {
+      return res.status(400).json({ success: false, message: 'Invalid file path.' });
+    }
+
+    // Strip optional /uploads/ prefix if passed
+    relativePath = relativePath.replace(/^uploads\//, '');
+
+    const segments = relativePath.split('/');
+    if (segments.length < 3 || !segments[0].startsWith('shop_') || !ALLOWED_MODULES.includes(segments[1])) {
+      return res.status(400).json({ success: false, message: 'Invalid shop media path structure.' });
+    }
+
+    // Optional token-based cross-tenant check when Authorization header or token query is supplied
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.split(' ')[1] : req.query.token ? String(req.query.token) : '';
+    if (token) {
+      try {
+        const decoded = jwt.verify(token, config.jwtSecret);
+        const expectedFolder = formatShopFolder(decoded.shopId);
+        const legacyFolder = `shop_${sanitizeSegment(decoded.shopId, 'unknown')}`;
+        if (segments[0] !== expectedFolder && segments[0] !== legacyFolder) {
+          return res.status(403).json({ success: false, message: 'Forbidden: cross-shop file access denied.' });
+        }
+      } catch (_jwtErr) {
+        return res.status(401).json({ success: false, message: 'Invalid token.' });
+      }
+    }
+
+    const rootDir = getMediaRootDir();
+    const targetPath = assertSafeRelativePath(rootDir, relativePath);
+
+    if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+      return res.status(404).json({ success: false, message: 'Media file not found on storage volume.' });
+    }
+
+    res.setHeader('Content-Type', getMimeTypeFromExt(targetPath));
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.sendFile(targetPath);
+  } catch (err) {
+    if (err.message && err.message.includes('Invalid file path')) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     next(err);
   }
 };

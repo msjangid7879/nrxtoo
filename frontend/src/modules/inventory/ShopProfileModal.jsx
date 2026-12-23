@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
 import { uploadShopFile } from '../../utils/filesService.js';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
+import { resolveMediaUrl } from '../../utils/imageUrl.js';
 
 export const ShopProfileModal = ({ isOpen, onClose }) => {
   const { activeShop, updateActiveShop, hasRole } = useAuth();
@@ -156,7 +157,7 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
             <div className="relative h-32 rounded-2xl overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center group">
               {formData.banner_url ? (
                 <img
-                  src={formData.banner_url}
+                  src={resolveMediaUrl(formData.banner_url)}
                   alt="Shop Banner"
                   className="w-full h-full object-cover"
                 />
@@ -209,7 +210,7 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
               <div className="relative w-24 h-24 rounded-2xl overflow-hidden bg-slate-100 border border-slate-200 flex items-center justify-center group mx-auto sm:mx-0">
                 {formData.logo_url ? (
                   <img
-                    src={formData.logo_url}
+                    src={resolveMediaUrl(formData.logo_url)}
                     alt="Logo"
                     className="w-full h-full object-cover"
                   />

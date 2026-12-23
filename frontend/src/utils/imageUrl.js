@@ -1,7 +1,17 @@
-export const resolveImageUrl = (rawUrl) => {
+const getApiBases = () => {
+  const rawApi = (import.meta.env?.VITE_API_URL || '/api').replace(/\/+$/, '');
+  const apiRoot = rawApi.replace(/\/api$/, '');
+  return { apiBase: rawApi, apiRoot };
+};
+
+export const resolveMediaUrl = (rawUrl) => {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   const url = rawUrl.trim();
   if (!url) return '';
+
+  if (url.startsWith('data:') || url.startsWith('blob:')) {
+    return url;
+  }
 
   // Match drive.google.com/file/d/<ID>/...
   const fileMatch = url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
@@ -17,5 +27,22 @@ export const resolveImageUrl = (rawUrl) => {
     }
   }
 
+  const { apiBase, apiRoot } = getApiBases();
+
+  if (url.startsWith('/api/files/raw')) {
+    return apiRoot ? `${apiRoot}${url}` : url;
+  }
+
+  if (url.startsWith('/uploads/')) {
+    const rel = url.replace(/^\/uploads\//, '');
+    return `${apiBase}/files/raw?path=${encodeURIComponent(rel)}`;
+  }
+
+  if (url.startsWith('shop_') && !url.startsWith('http')) {
+    return `${apiBase}/files/raw?path=${encodeURIComponent(url)}`;
+  }
+
   return url;
 };
+
+export const resolveImageUrl = resolveMediaUrl;
