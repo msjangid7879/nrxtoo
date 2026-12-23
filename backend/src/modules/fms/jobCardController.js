@@ -393,6 +393,14 @@ const checkProductionAccess = async (req, res) => {
     res.status(403).json({ success: false, message: 'Manufacturing module is disabled for this shop.' });
     return false;
   }
+  const modRes = await query(
+    `SELECT is_enabled FROM shop_modules WHERE shop_id = $1 AND module_key = 'production'`,
+    [req.shopId]
+  );
+  if (!modRes.rows[0]?.is_enabled) {
+    res.status(403).json({ success: false, message: 'Production module is disabled for this shop.' });
+    return false;
+  }
   const user = req.user || {};
   if (user.role === 'ADMIN' || user.hr_level === 'DIRECTOR') return true;
   const perms = Array.isArray(user.permissions) ? user.permissions : [];

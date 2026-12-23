@@ -132,14 +132,97 @@ export const StoneJobCardModal = ({ isOpen, onClose, mode = 'issue', materialTyp
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'job-card-stone-register.csv';
+    a.download =
+      materialType === 'METAL_COMPONENT'
+        ? 'job-card-metal-component-register.csv'
+        : 'job-card-stone-register.csv';
     a.click();
     URL.revokeObjectURL(url);
   };
 
+  if (mode === 'register') {
+    return (
+      <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden flex flex-col">
+        <div className="px-5 py-4 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-3 bg-neutral-50/70">
+          <div>
+            <h2 className="text-sm font-semibold text-neutral-900">
+              {materialType === 'METAL_COMPONENT'
+                ? 'Metal & Component Register'
+                : 'Job Card Stone Register'}
+            </h2>
+            <p className="text-xs text-neutral-500 mt-0.5">
+              {registerRows.length} tracked movement(s)
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={exportCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-neutral-900 text-white text-xs font-medium rounded-xl cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" /> Export CSV
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3 py-1.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700 cursor-pointer"
+              >
+                Back
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold uppercase text-neutral-500">
+                <th className="py-3 px-4">Job No</th>
+                <th className="py-3 px-4">{materialType === 'METAL_COMPONENT' ? 'Metal / Comp' : 'Stone'}</th>
+                <th className="py-3 px-4">Worker</th>
+                <th className="py-3 px-4 text-right">Iss Pcs / Ct</th>
+                <th className="py-3 px-4 text-right">Rtn Pcs</th>
+                <th className="py-3 px-4 text-right">Used</th>
+                <th className="py-3 px-4 text-right">Break</th>
+                <th className="py-3 px-4 text-right">Lost</th>
+                <th className="py-3 px-4 text-right">Pending</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-100">
+              {registerRows.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-12 text-center text-neutral-400">
+                    {materialType === 'METAL_COMPONENT'
+                      ? 'No metal/component movements recorded yet.'
+                      : 'No stone movements recorded yet.'}
+                  </td>
+                </tr>
+              ) : (
+                registerRows.map((r) => (
+                  <tr key={r.key} className="hover:bg-neutral-50">
+                    <td className="py-3 px-4 font-mono font-semibold text-amber-800">{r.job_no}</td>
+                    <td className="py-3 px-4">{r.stone_name}</td>
+                    <td className="py-3 px-4">{r.worker_name}</td>
+                    <td className="py-3 px-4 text-right font-mono">{r.issued_pcs} / {r.issued_ct.toFixed(2)}ct</td>
+                    <td className="py-3 px-4 text-right">{r.returned_pcs}</td>
+                    <td className="py-3 px-4 text-right">{r.used_pcs}</td>
+                    <td className="py-3 px-4 text-right">{r.break_pcs}</td>
+                    <td className="py-3 px-4 text-right">{r.lost_pcs}</td>
+                    <td className="py-3 px-4 text-right font-semibold">{r.pending_pcs}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className={`bg-white border border-neutral-200 rounded-2xl w-full ${mode === 'register' ? 'max-w-4xl' : 'max-w-md'} max-h-[88vh] flex flex-col overflow-hidden`}>
+      <div className="bg-white border border-neutral-200 rounded-2xl w-full max-w-md max-h-[88vh] flex flex-col overflow-hidden">
         <div className="px-5 py-3.5 border-b border-neutral-200 flex items-center justify-between">
           <h3 className="text-sm font-semibold text-neutral-900">
             {materialType === 'METAL_COMPONENT'

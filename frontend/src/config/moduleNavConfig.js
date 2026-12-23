@@ -19,23 +19,31 @@ import {
   ShieldCheck,
   FolderOpen,
   HardDrive,
+  ArrowUpRight,
+  ArrowDownLeft,
 } from 'lucide-react';
 
-export const getInventoryNavItems = ({ enabledTypes = [], items = [], hasProductionAccess = false } = {}) => [
-  { id: 'DASHBOARD', label: 'Dashboard', icon: LayoutDashboard },
-  ...enabledTypes.map((t) => ({
-    id: t.label,
-    label: t.label,
-    icon: Gem,
-    badge: items.filter((it) => String(it.category || '').toLowerCase() === t.label.toLowerCase()).length,
-  })),
-  ...(hasProductionAccess
-    ? [
-        { id: 'STONE_REG', label: 'Stone Register', icon: ClipboardList },
-        { id: 'METAL_REG', label: 'Metal & Comp Register', icon: ClipboardList },
-      ]
-    : []),
-];
+export const getInventoryNavItems = ({ enabledTypes = [], items = [], hasProductionAccess = false } = {}) => {
+  const hasToolsEnabled = enabledTypes.some((t) => String(t.label || '').toLowerCase().includes('tool'));
+  return [
+    { id: 'DASHBOARD', label: 'Dashboard', icon: LayoutDashboard },
+    ...enabledTypes.map((t) => ({
+      id: t.label,
+      label: t.label,
+      icon: Gem,
+      badge: items.filter((it) => String(it.category || '').toLowerCase() === t.label.toLowerCase()).length,
+    })),
+    { id: 'SALES', label: 'Sales', icon: ArrowUpRight },
+    { id: 'PURCHASES', label: 'Purchase', icon: ArrowDownLeft },
+    ...(hasToolsEnabled ? [{ id: 'TOOLS_REG', label: 'Tools Register', icon: ClipboardList }] : []),
+    ...(hasProductionAccess
+      ? [
+          { id: 'STONE_REG', label: 'Stone Register', icon: ClipboardList },
+          { id: 'METAL_REG', label: 'Metal & Comp Register', icon: ClipboardList },
+        ]
+      : []),
+  ];
+};
 
 export const MODULE_NAV_CONFIG = {
   production: [

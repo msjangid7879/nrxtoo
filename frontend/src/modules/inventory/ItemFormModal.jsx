@@ -15,6 +15,7 @@ export const ItemFormModal = ({
     { key: 'stones', label: 'Stones' },
   ],
   defaultCategory = 'Jewellery',
+  lockCategory = false,
 }) => {
   const { activeShop } = useAuth();
   const isEditing = !!initialItem;
@@ -50,7 +51,52 @@ export const ItemFormModal = ({
     carat_weight: '',
     treatment_origin: 'Natural Untreated',
     lab_certificate_no: '',
+    // Tools & Equipment dynamic fields
+    tool_type: '',
+    brand_model: '',
+    serial_code: '',
+    department_custodian: '',
   });
+
+  const getCategorySpecDefaults = (cat) => {
+    const base = {
+      metal_type: '',
+      purity: '',
+      gross_weight: '',
+      net_weight: '',
+      stone_weight: '',
+      making_charges: '',
+      huid_hallmark: '',
+      stone_type: '',
+      shape_cut: '',
+      color: '',
+      clarity: '',
+      carat_weight: '',
+      treatment_origin: '',
+      lab_certificate_no: '',
+      tool_type: '',
+      brand_model: '',
+      serial_code: '',
+      department_custodian: '',
+    };
+    if (cat === 'Jewellery') {
+      return { ...base, metal_type: 'Gold', purity: '22K (916)', stone_weight: '0' };
+    }
+    if (cat === 'Stones') {
+      return {
+        ...base,
+        stone_type: 'Diamond',
+        shape_cut: 'Round Brilliant',
+        color: 'D (Colorless)',
+        clarity: 'VVS1',
+        treatment_origin: 'Natural Untreated',
+      };
+    }
+    if (cat === 'Metals & Components') {
+      return { ...base, metal_type: 'Gold', purity: '24K (999)', shape_cut: 'Bar/Bullion' };
+    }
+    return base;
+  };
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
@@ -87,25 +133,34 @@ export const ItemFormModal = ({
         carat_weight: initialItem.carat_weight || '',
         treatment_origin: initialItem.treatment_origin || 'Natural Untreated',
         lab_certificate_no: initialItem.lab_certificate_no || '',
+        // Tools & Equipment
+        tool_type: initialItem.tool_type || '',
+        brand_model: initialItem.brand_model || '',
+        serial_code: initialItem.serial_code || '',
+        department_custodian: initialItem.department_custodian || '',
       });
     } else {
+      const targetCat = defaultCategory || 'Jewellery';
+      setCategory(targetCat);
       const randomCode = Math.floor(100 + Math.random() * 900);
       const prefix =
-        category === 'Jewellery'
+        targetCat === 'Jewellery'
           ? 'JWL-GLD'
-          : category === 'Stones'
+          : targetCat === 'Stones'
             ? 'STN-GEM'
-            : category.toLowerCase().includes('metal')
+            : targetCat.toLowerCase().includes('metal')
               ? 'MTL'
-              : category.toLowerCase().includes('tool')
+              : targetCat.toLowerCase().includes('tool')
                 ? 'TLS'
                 : 'ITM';
       setFormData((prev) => ({
         ...prev,
+        ...getCategorySpecDefaults(targetCat),
+        category: targetCat,
         sku: `${prefix}-${randomCode}`,
       }));
     }
-  }, [initialItem, isOpen]);
+  }, [initialItem, isOpen, defaultCategory]);
 
   if (!isOpen) return null;
 
@@ -125,6 +180,7 @@ export const ItemFormModal = ({
                 : 'ITM';
       return {
         ...prev,
+        ...getCategorySpecDefaults(newCat),
         category: newCat,
         sku: !isEditing ? `${prefix}-${randomCode}` : prev.sku,
       };
@@ -152,13 +208,63 @@ export const ItemFormModal = ({
     setErrorMsg(null);
 
     try {
-      const payload = {
-        ...formData,
+      const basePayload = {
+        sku: formData.sku,
+        name: formData.name,
         category,
+        description: formData.description,
+        image_url: formData.image_url,
+        image_url_2: formData.image_url_2,
+        image_url_3: formData.image_url_3,
+        images: formData.images,
         cost_price: parseFloat(formData.cost_price) || 0,
         selling_price: parseFloat(formData.selling_price) || 0,
         current_stock: parseFloat(formData.current_stock) || 0,
         minimum_stock: parseFloat(formData.minimum_stock) || 1,
+        unit: formData.unit || 'pcs',
+      };
+
+      const categorySpecs =
+        category === 'Jewellery'
+          ? {
+              metal_type: formData.metal_type,
+              purity: formData.purity,
+              gross_weight: formData.gross_weight,
+              net_weight: formData.net_weight,
+              stone_weight: formData.stone_weight,
+              making_charges: formData.making_charges,
+              huid_hallmark: formData.huid_hallmark,
+            }
+          : category === 'Stones'
+          ? {
+              stone_type: formData.stone_type,
+              shape_cut: formData.shape_cut,
+              color: formData.color,
+              clarity: formData.clarity,
+              carat_weight: formData.carat_weight,
+              treatment_origin: formData.treatment_origin,
+              lab_certificate_no: formData.lab_certificate_no,
+            }
+          : category === 'Metals & Components'
+          ? {
+              metal_type: formData.metal_type,
+              purity: formData.purity,
+              shape_cut: formData.shape_cut,
+              gross_weight: formData.gross_weight,
+              net_weight: formData.net_weight,
+            }
+          : category === 'Tools & Equipment'
+          ? {
+              tool_type: formData.tool_type,
+              brand_model: formData.brand_model,
+              serial_code: formData.serial_code,
+              department_custodian: formData.department_custodian,
+            }
+          : {};
+
+      const payload = {
+        ...basePayload,
+        ...categorySpecs,
       };
 
       if (isEditing && initialItem) {
@@ -218,7 +324,7 @@ export const ItemFormModal = ({
           )}
 
           {/* Category Switcher Tabs */}
-          {!isEditing && enabledTypes.length > 1 && (
+          {!isEditing && !lockCategory && enabledTypes.length > 1 && (
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
                 Select Category (Controls Dynamic Spec Fields) *
@@ -610,6 +716,61 @@ export const ItemFormModal = ({
                     onChange={handleInputChange}
                     placeholder="e.g. 99.900"
                     className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* DYNAMIC CATEGORY FIELDS: TOOLS & EQUIPMENT */}
+          {category === 'Tools & Equipment' && (
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                Dynamic Category Fields — Tools &amp; Equipment Specs
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Tool Type / Category</label>
+                  <input
+                    type="text"
+                    name="tool_type"
+                    value={formData.tool_type}
+                    onChange={handleInputChange}
+                    placeholder="e.g. Scale, Torch, Microscope"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Brand / Model</label>
+                  <input
+                    type="text"
+                    name="brand_model"
+                    value={formData.brand_model}
+                    onChange={handleInputChange}
+                    placeholder="e.g. Mettler Toledo MS204"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Asset / Serial Code</label>
+                  <input
+                    type="text"
+                    name="serial_code"
+                    value={formData.serial_code}
+                    onChange={handleInputChange}
+                    placeholder="e.g. SN-2026-041"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Department / Custodian</label>
+                  <input
+                    type="text"
+                    name="department_custodian"
+                    value={formData.department_custodian}
+                    onChange={handleInputChange}
+                    placeholder="e.g. QC / Testing"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-800"
                   />
                 </div>
               </div>

@@ -7,6 +7,12 @@ import {
   updateInventoryItem,
   deleteInventoryItem,
 } from './inventoryController.js';
+import {
+  getToolEmployees,
+  getToolsRegister,
+  issueToolToDepartment,
+  returnToolFromDepartment,
+} from './toolsController.js';
 import { authGuard } from '../../middleware/authGuard.js';
 import { requireRole } from '../../middleware/roleGuard.js';
 
@@ -16,6 +22,10 @@ router.use(authGuard);
 
 router.get('/', getInventoryItems);
 router.get('/stats', getInventoryStats);
+router.get('/tools/employees', getToolEmployees);
+router.get('/tools/register', getToolsRegister);
+router.post('/tools/issue', issueToolToDepartment);
+router.post('/tools/return', returnToolFromDepartment);
 router.get('/:id', getInventoryItemById);
 
 router.post('/', requireRole(['ADMIN', 'SENIOR_HR', 'STAFF']), createInventoryItem);

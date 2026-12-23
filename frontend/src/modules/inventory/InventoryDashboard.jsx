@@ -17,6 +17,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { getInventoryNavItems } from '../../config/moduleNavConfig.js';
+import { hasProductionModuleAccess } from '../../utils/moduleAccess.js';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { apiRequest } from '../../services/api.js';
 import { ItemFormModal } from './ItemFormModal.jsx';
@@ -24,9 +25,10 @@ import { PurchaseModal } from './PurchaseModal.jsx';
 import { SaleModal } from './SaleModal.jsx';
 import { ShopProfileModal } from './ShopProfileModal.jsx';
 import { StoneJobCardModal } from './StoneJobCardModal.jsx';
+import { ToolDepartmentModal } from './ToolDepartmentModal.jsx';
 
 export const InventoryDashboard = () => {
-  const { user, activeShop, hasRole, hasPermission } = useAuth();
+  const { user, activeShop, enabledModules, hasRole, hasPermission } = useAuth();
 
   const [items, setItems] = useState([]);
   const [stats, setStats] = useState({
@@ -59,25 +61,49 @@ export const InventoryDashboard = () => {
   const [loading, setLoading] = useState(true);
   const [activeCategoryTab, setActiveCategoryTab] = useState(() => {
     const t = searchParams.get('tab');
-    if (!t || t === 'ALL') return 'DASHBOARD';
+    if (!t || t === 'ALL' || t === 'STONE_REGISTER' || t === 'METAL_REGISTER') {
+      return 'DASHBOARD';
+    }
     return t;
   });
   const [statusFilter, setStatusFilter] = useState('ALL');
 
+  const canShowProductionControls = hasProductionModuleAccess({
+    enabledModules,
+    activeShop,
+    user,
+    hasPermission,
+  });
+
   useEffect(() => {
-    if (searchParams.get('tab') === 'ALL') {
+    const urlTab = searchParams.get('tab');
+    if (
+      urlTab === 'ALL' ||
+      (!canShowProductionControls &&
+        (urlTab === 'STONE_REG' ||
+          urlTab === 'METAL_REG' ||
+          urlTab === 'STONE_REGISTER' ||
+          urlTab === 'METAL_REGISTER'))
+    ) {
       const next = new URLSearchParams(searchParams);
       next.set('tab', 'DASHBOARD');
       setSearchParams(next, { replace: true });
       setActiveCategoryTab('DASHBOARD');
     }
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, canShowProductionControls]);
 
   useEffect(() => {
-    if (activeCategoryTab !== 'DASHBOARD' && !enabledTypes.some((t) => t.label === activeCategoryTab)) {
+    if (
+      activeCategoryTab !== 'DASHBOARD' &&
+      activeCategoryTab !== 'SALES' &&
+      activeCategoryTab !== 'PURCHASES' &&
+      activeCategoryTab !== 'TOOLS_REG' &&
+      !(canShowProductionControls && (activeCategoryTab === 'STONE_REG' || activeCategoryTab === 'METAL_REG')) &&
+      !enabledTypes.some((t) => t.label === activeCategoryTab)
+    ) {
       setActiveCategoryTab('DASHBOARD');
     }
-  }, [enabledTypes, activeCategoryTab]);
+  }, [enabledTypes, activeCategoryTab, canShowProductionControls]);
   const [searchQuery, setSearchQuery] = useState('');
 
   const [isItemModalOpen, setIsItemModalOpen] = useState(false);
@@ -85,12 +111,10 @@ export const InventoryDashboard = () => {
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
   const [isSaleModalOpen, setIsSaleModalOpen] = useState(false);
   const [modalSelectedItem, setModalSelectedItem] = useState(null);
-  const [stoneJcModal, setStoneJcModal] = useState({ open: false, mode: 'issue' });
-
-  const hasProductionAccess = Boolean(
-    activeShop?.is_manufacturing_enabled &&
-    (user?.role === 'ADMIN' || user?.hr_level === 'DIRECTOR' || !user?.permissions?.some((p) => String(p).startsWith('production:')) || hasPermission('production:view'))
-  );
+  const [stoneJcModal, setStoneJcModal] = useState({ open: false, mode: 'issue', materialType: 'STONE' });
+  const [toolModal, setToolModal] = useState({ open: false, mode: 'issue' });
+  const [toolsRegister, setToolsRegister] = useState({ movements: [], balances: [] });
+  const [toolsDeptFilter, setToolsDeptFilter] = useState('ALL');
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isHistoryDrawerOpen, setIsHistoryDrawerOpen] = useState(false);
 
@@ -117,8 +141,23 @@ export const InventoryDashboard = () => {
     }
   };
 
+  const fetchToolsRegister = async () => {
+    try {
+      const res = await apiRequest('/inventory/tools/register');
+      if (res.success) {
+        setToolsRegister({
+          movements: res.movements || [],
+          balances: res.balances || [],
+        });
+      }
+    } catch (_err) {
+      // ignore if not loaded yet
+    }
+  };
+
   useEffect(() => {
     fetchData();
+    fetchToolsRegister();
   }, []);
 
   const handleDeleteItem = async (item) => {
@@ -155,18 +194,14 @@ export const InventoryDashboard = () => {
   const inventoryNavItems = getInventoryNavItems({
     enabledTypes,
     items,
-    hasProductionAccess,
+    hasProductionAccess: canShowProductionControls,
   });
 
   const handleInventoryNav = (tabId) => {
-    if (tabId === 'STONE_REG') {
-      setStoneJcModal({ open: true, mode: 'register' });
-      setActiveCategoryTab('Stones');
-      return;
-    }
-    if (tabId === 'METAL_REG') {
-      setStoneJcModal({ open: true, mode: 'register' });
-      setActiveCategoryTab('Metals & Components');
+    setStoneJcModal((p) => (p.open ? { ...p, open: false } : p));
+    setToolModal((p) => (p.open ? { ...p, open: false } : p));
+    if ((tabId === 'STONE_REG' || tabId === 'METAL_REG') && !canShowProductionControls) {
+      setActiveCategoryTab('DASHBOARD');
       return;
     }
     setActiveCategoryTab(tabId);
@@ -182,31 +217,11 @@ export const InventoryDashboard = () => {
     >
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-        {/* Compact Action Bar */}
+        {/* Compact Info Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 text-xs text-neutral-500">
             {activeShop?.gstin && <span>GSTIN: {activeShop.gstin}</span>}
             <span>Currency: {currency} ({activeShop?.currency || 'INR'})</span>
-          </div>
-
-          <div className="flex items-center gap-2 ml-auto">
-            {canManageShop && (
-              <button
-                onClick={() => setIsProfileModalOpen(true)}
-                className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Building2 className="w-3.5 h-3.5 text-neutral-500" />
-                <span>Shop Profile</span>
-              </button>
-            )}
-
-            <button
-              onClick={() => setIsHistoryDrawerOpen(true)}
-              className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <History className="w-3.5 h-3.5 text-neutral-500" />
-              <span>Stock Ledger ({transactions.length})</span>
-            </button>
           </div>
         </div>
 
@@ -408,6 +423,274 @@ export const InventoryDashboard = () => {
               </div>
             </div>
           </>
+        ) : activeCategoryTab === 'SALES' || activeCategoryTab === 'PURCHASES' ? (
+          (() => {
+            const isSales = activeCategoryTab === 'SALES';
+            const txnType = isSales ? 'SALE' : 'PURCHASE';
+            const rows = transactions.filter((t) => String(t.transaction_type || '').toUpperCase() === txnType);
+            return (
+              <div className="space-y-4">
+                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-neutral-200 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-neutral-900">
+                      {isSales ? 'Sales Transactions' : 'Purchase Transactions'}
+                    </h2>
+                    <p className="text-xs text-neutral-500 mt-0.5">
+                      {rows.length} {isSales ? 'sale' : 'purchase'} record(s) from the shop stock ledger
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={fetchData}
+                      className="p-2 rounded-lg text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 cursor-pointer"
+                      title="Refresh"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                    {isSales ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalSelectedItem(null);
+                          setIsSaleModalOpen(true);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        <span>Record Sale</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalSelectedItem(null);
+                          setIsPurchaseModalOpen(true);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ArrowDownLeft className="w-3.5 h-3.5" />
+                        <span>Purchase Stock</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
+                  {loading ? (
+                    <div className="p-12 text-center text-xs text-neutral-400">Loading {isSales ? 'sales' : 'purchases'}...</div>
+                  ) : rows.length === 0 ? (
+                    <div className="p-12 text-center text-xs text-neutral-400">
+                      No {isSales ? 'sales' : 'purchase'} transactions recorded yet.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
+                            <th className="py-3 px-4">Date</th>
+                            <th className="py-3 px-4">Invoice / Ref</th>
+                            <th className="py-3 px-4">Item / SKU</th>
+                            <th className="py-3 px-4">{isSales ? 'Customer' : 'Supplier'}</th>
+                            <th className="py-3 px-4">Qty</th>
+                            <th className="py-3 px-4">Total Amount</th>
+                            <th className="py-3 px-4">Mode</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-100">
+                          {rows.map((txn) => (
+                            <tr key={txn.id} className="hover:bg-neutral-50/70">
+                              <td className="py-3 px-4 text-neutral-500 whitespace-nowrap">
+                                {txn.created_at ? new Date(txn.created_at).toLocaleDateString('en-IN') : '—'}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-neutral-800">
+                                {txn.invoice_number || txn.reference_no || '—'}
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="font-medium text-neutral-900">{txn.item_name || '—'}</div>
+                                {txn.sku && <div className="text-[11px] text-neutral-400 font-mono">{txn.sku}</div>}
+                              </td>
+                              <td className="py-3 px-4 text-neutral-700">{txn.party_name || '—'}</td>
+                              <td className="py-3 px-4 font-mono text-neutral-800">{txn.quantity}</td>
+                              <td className="py-3 px-4 font-mono font-semibold text-neutral-900">
+                                {currency}{Number(txn.total_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                              </td>
+                              <td className="py-3 px-4 text-neutral-500">{txn.payment_mode || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()
+        ) : activeCategoryTab === 'TOOLS_REG' ? (
+          (() => {
+            const depts = Array.from(new Set((toolsRegister.movements || []).map((m) => m.department).filter(Boolean)));
+            const filteredMovs = (toolsRegister.movements || []).filter((m) =>
+              toolsDeptFilter === 'ALL' ? true : m.department === toolsDeptFilter
+            );
+            const openBals = (toolsRegister.balances || []).filter(
+              (b) => Number(b.remaining_balance || 0) > 0 && (toolsDeptFilter === 'ALL' || b.department === toolsDeptFilter)
+            );
+            const exportToolsCsv = () => {
+              const header = ['Date', 'Type', 'Department', 'Employee', 'Role', 'SKU', 'Tool', 'Qty', 'Notes'];
+              const rows = filteredMovs.map((m) => [
+                m.created_at ? new Date(m.created_at).toISOString() : '',
+                m.movement_type,
+                m.department,
+                m.employee_name,
+                m.employee_role || '',
+                m.item_sku || '',
+                m.item_name || '',
+                m.qty,
+                m.notes || '',
+              ]);
+              const csv = [header, ...rows]
+                .map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
+                .join('\n');
+              const blob = new Blob([csv], { type: 'text/csv' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'tools-department-register.csv';
+              a.click();
+              URL.revokeObjectURL(url);
+            };
+
+            return (
+              <div className="space-y-4">
+                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-neutral-200 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-neutral-900">Department Tools Register</h2>
+                    <p className="text-xs text-neutral-500 mt-0.5">
+                      {openBals.length} open department balance(s) • {filteredMovs.length} movement(s)
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={toolsDeptFilter}
+                      onChange={(e) => setToolsDeptFilter(e.target.value)}
+                      className="px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50 text-xs text-neutral-700"
+                    >
+                      <option value="ALL">All Departments</option>
+                      {depts.map((d) => (
+                        <option key={d} value={d}>{d}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setToolModal({ open: true, mode: 'issue' })}
+                      className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                    >
+                      Issue Tool to Department
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setToolModal({ open: true, mode: 'return' })}
+                      className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                    >
+                      Return Tool from Department
+                    </button>
+                    <button
+                      type="button"
+                      onClick={exportToolsCsv}
+                      className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                    >
+                      Export CSV
+                    </button>
+                  </div>
+                </div>
+
+                {openBals.length > 0 && (
+                  <div className="bg-white rounded-2xl border border-neutral-200 p-4">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 mb-3">
+                      Open Tools Issued by Department
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {openBals.map((b) => (
+                        <div key={`${b.department}-${b.item_id}`} className="p-3 rounded-xl border border-neutral-200 bg-neutral-50 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-neutral-900 truncate">{b.item_name}</p>
+                            <p className="text-[11px] text-neutral-500 truncate">{b.department} • {b.last_employee_name || '—'}</p>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-[11px] font-semibold shrink-0">
+                            {b.remaining_balance} open
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
+                  {filteredMovs.length === 0 ? (
+                    <div className="p-12 text-center text-xs text-neutral-400">
+                      No department tool movements recorded yet.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
+                            <th className="py-3 px-4">Date</th>
+                            <th className="py-3 px-4">Movement</th>
+                            <th className="py-3 px-4">Department</th>
+                            <th className="py-3 px-4">Employee</th>
+                            <th className="py-3 px-4">Tool / SKU</th>
+                            <th className="py-3 px-4">Qty</th>
+                            <th className="py-3 px-4">Notes</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-100">
+                          {filteredMovs.map((m) => (
+                            <tr key={m.id} className="hover:bg-neutral-50/70">
+                              <td className="py-3 px-4 text-neutral-500 whitespace-nowrap">
+                                {m.created_at ? new Date(m.created_at).toLocaleDateString('en-IN') : '—'}
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                    m.movement_type === 'DEPARTMENT_ISSUE'
+                                      ? 'bg-amber-50 text-amber-800'
+                                      : 'bg-emerald-50 text-emerald-700'
+                                  }`}
+                                >
+                                  {m.movement_type === 'DEPARTMENT_ISSUE' ? 'ISSUE' : 'RETURN'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 font-medium text-neutral-800">{m.department}</td>
+                              <td className="py-3 px-4">
+                                <div className="text-neutral-900">{m.employee_name}</div>
+                                {m.employee_role && <div className="text-[10px] text-neutral-400">{m.employee_role}</div>}
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="font-medium text-neutral-900">{m.item_name}</div>
+                                {m.item_sku && <div className="text-[11px] text-neutral-400 font-mono">{m.item_sku}</div>}
+                              </td>
+                              <td className="py-3 px-4 font-mono font-semibold text-neutral-900">{m.qty}</td>
+                              <td className="py-3 px-4 text-neutral-500">{m.notes || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()
+        ) : (activeCategoryTab === 'STONE_REG' || activeCategoryTab === 'METAL_REG') && canShowProductionControls ? (
+          <StoneJobCardModal
+            isOpen={true}
+            mode="register"
+            materialType={activeCategoryTab === 'METAL_REG' ? 'METAL_COMPONENT' : 'STONE'}
+            onClose={() =>
+              setActiveCategoryTab(activeCategoryTab === 'METAL_REG' ? 'Metals & Components' : 'Stones')
+            }
+          />
         ) : (
           <>
             {/* Minimalist Category Toolbar */}
@@ -418,13 +701,48 @@ export const InventoryDashboard = () => {
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
-                  {hasProductionAccess && (activeCategoryTab === 'Stones' || activeCategoryTab === 'Metals & Components') && (
+                  {activeCategoryTab === 'Tools & Equipment' && (
                     <>
                       <button
                         type="button"
                         onClick={() => {
                           setModalSelectedItem(null);
-                          setStoneJcModal({ open: true, mode: 'issue' });
+                          setToolModal({ open: true, mode: 'issue' });
+                        }}
+                        className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                      >
+                        Issue Tool to Department
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalSelectedItem(null);
+                          setToolModal({ open: true, mode: 'return' });
+                        }}
+                        className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                      >
+                        Return Tool from Department
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveCategoryTab('TOOLS_REG')}
+                        className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                      >
+                        Tools Register
+                      </button>
+                    </>
+                  )}
+                  {canShowProductionControls && (activeCategoryTab === 'Stones' || activeCategoryTab === 'Metals & Components') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalSelectedItem(null);
+                          setStoneJcModal({
+                            open: true,
+                            mode: 'issue',
+                            materialType: activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE',
+                          });
                         }}
                         className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
                       >
@@ -434,7 +752,11 @@ export const InventoryDashboard = () => {
                         type="button"
                         onClick={() => {
                           setModalSelectedItem(null);
-                          setStoneJcModal({ open: true, mode: 'return' });
+                          setStoneJcModal({
+                            open: true,
+                            mode: 'return',
+                            materialType: activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE',
+                          });
                         }}
                         className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
                       >
@@ -442,7 +764,11 @@ export const InventoryDashboard = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setStoneJcModal({ open: true, mode: 'register' })}
+                        onClick={() =>
+                          setActiveCategoryTab(
+                            activeCategoryTab === 'Metals & Components' ? 'METAL_REG' : 'STONE_REG'
+                          )
+                        }
                         className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
                       >
                         {activeCategoryTab === 'Stones' ? 'Stone Register' : 'Metal/Component Register'}
@@ -730,33 +1056,51 @@ export const InventoryDashboard = () => {
         )}
       </main>
 
-      <StoneJobCardModal
-        isOpen={stoneJcModal.open}
-        onClose={() => setStoneJcModal((p) => ({ ...p, open: false }))}
-        mode={stoneJcModal.mode}
-        materialType={activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE'}
-        stoneItems={items.filter((it) =>
-          activeCategoryTab === 'Metals & Components'
-            ? it.category === 'Metals & Components'
-            : String(it.category || '').toLowerCase() === 'stones'
-        )}
-        preselectedItem={modalSelectedItem}
-        onSuccess={fetchData}
-      />
-
-      {isItemModalOpen && (
-        <ItemFormModal
-          isOpen={isItemModalOpen}
-          onClose={() => {
-            setIsItemModalOpen(false);
-            setEditingItem(null);
-          }}
-          onSaved={fetchData}
-          initialItem={editingItem}
-          enabledTypes={enabledTypes}
-          defaultCategory={activeCategoryTab !== 'ALL' ? activeCategoryTab : enabledTypes[0]?.label || 'Jewellery'}
+      {canShowProductionControls && stoneJcModal.open && stoneJcModal.mode !== 'register' && (
+        <StoneJobCardModal
+          isOpen={stoneJcModal.open}
+          onClose={() => setStoneJcModal((p) => ({ ...p, open: false }))}
+          mode={stoneJcModal.mode}
+          materialType={stoneJcModal.materialType || (activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE')}
+          stoneItems={items.filter((it) =>
+            (stoneJcModal.materialType || (activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE')) === 'METAL_COMPONENT'
+              ? it.category === 'Metals & Components'
+              : String(it.category || '').toLowerCase() === 'stones'
+          )}
+          preselectedItem={modalSelectedItem}
+          onSuccess={fetchData}
         />
       )}
+
+      <ToolDepartmentModal
+        isOpen={toolModal.open}
+        onClose={() => setToolModal((p) => ({ ...p, open: false }))}
+        mode={toolModal.mode}
+        toolItems={items.filter((it) => String(it.category || '').toLowerCase().includes('tool'))}
+        preselectedItem={modalSelectedItem}
+        onSuccess={() => {
+          fetchData();
+          fetchToolsRegister();
+        }}
+      />
+
+      {isItemModalOpen && (() => {
+        const isCategoryView = enabledTypes.some((t) => t.label === activeCategoryTab);
+        return (
+          <ItemFormModal
+            isOpen={isItemModalOpen}
+            onClose={() => {
+              setIsItemModalOpen(false);
+              setEditingItem(null);
+            }}
+            onSaved={fetchData}
+            initialItem={editingItem}
+            enabledTypes={enabledTypes}
+            defaultCategory={isCategoryView ? activeCategoryTab : enabledTypes[0]?.label || 'Jewellery'}
+            lockCategory={isCategoryView}
+          />
+        );
+      })()}
 
       {isPurchaseModalOpen && (
         <PurchaseModal
