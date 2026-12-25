@@ -7,33 +7,41 @@ export const PublicFooter = () => {
   const [installModalOpen, setInstallModalOpen] = useState(false);
 
   return (
-    <footer className="bg-white border-t border-neutral-200 text-neutral-600 pt-14 pb-8">
+    <footer className="bg-white border-t border-neutral-200 text-neutral-600 pt-8 pb-5">
       <div className="max-w-6xl mx-auto px-4 sm:px-6">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-10 pb-10 border-b border-neutral-100">
-          <div className="space-y-3">
-            <Link to="/" className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-neutral-900 text-white flex items-center justify-center">
-                <Gem className="w-4 h-4 text-amber-400" />
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-6 pb-6 border-b border-neutral-100">
+          <div className="md:col-span-3 space-y-2">
+            <Link to="/" className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-neutral-900 text-white flex items-center justify-center">
+                <Gem className="w-3.5 h-3.5 text-amber-400" />
               </div>
-              <span className="font-bold text-base tracking-wide text-neutral-900 font-serif">
+              <span className="font-bold text-sm tracking-wide text-neutral-900 font-serif">
                 NRXTOO
               </span>
             </Link>
-            <p className="text-xs text-neutral-500 leading-relaxed">
-              Modern boutique software engineered for hallmarked jewellery showrooms, bullion merchants, and gemstone ateliers.
+            <p className="text-[11px] text-neutral-500 leading-snug">
+              Software for hallmarked jewellery showrooms, bullion merchants &amp; gemstone ateliers.
             </p>
+            <div className="pt-1 flex flex-col gap-1 text-[11px] text-neutral-600">
+              <a href="tel:+917879197603" className="hover:text-amber-700 transition-colors font-mono w-fit">
+                7879197603
+              </a>
+              <a href="mailto:info@nrxtoo.com" className="hover:text-amber-700 transition-colors w-fit">
+                info@nrxtoo.com
+              </a>
+            </div>
           </div>
 
-          <div>
-            <h4 className="text-xs font-semibold text-neutral-900 mb-3">
+          <div className="md:col-span-5">
+            <h4 className="text-xs font-semibold text-neutral-900 mb-2">
               Products
             </h4>
-            <ul className="space-y-2 text-xs text-neutral-500">
+            <ul className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs text-neutral-500">
               {PRODUCTS_DATA.map((prod) => (
                 <li key={prod.slug}>
                   <Link
                     to={`/products/${prod.slug}`}
-                    className="hover:text-amber-700 transition-colors"
+                    className="hover:text-amber-700 transition-colors truncate block"
                   >
                     {prod.title}
                   </Link>
@@ -42,11 +50,11 @@ export const PublicFooter = () => {
             </ul>
           </div>
 
-          <div>
-            <h4 className="text-xs font-semibold text-neutral-900 mb-3">
+          <div className="md:col-span-2">
+            <h4 className="text-xs font-semibold text-neutral-900 mb-2">
               Access
             </h4>
-            <ul className="space-y-2 text-xs text-neutral-500">
+            <ul className="space-y-1.5 text-xs text-neutral-500">
               <li>
                 <Link to="/login" className="hover:text-amber-700 transition-colors">
                   Staff Sign In (User ID)
@@ -70,19 +78,19 @@ export const PublicFooter = () => {
             </ul>
           </div>
 
-          <div>
-            <h4 className="text-xs font-semibold text-neutral-900 mb-3">
+          <div className="md:col-span-2">
+            <h4 className="text-xs font-semibold text-neutral-900 mb-2">
               Standards
             </h4>
-            <p className="text-xs text-neutral-500 leading-relaxed">
-              Built for BIS HUID hallmarking, GIA/IGI gemstone grading, GST Chapter 71 billing, and isolated boutique privacy.
+            <p className="text-[11px] text-neutral-500 leading-relaxed">
+              Built for BIS HUID hallmarking, GIA/IGI grading, GST Chapter 71 billing &amp; isolated boutique privacy.
             </p>
           </div>
         </div>
 
-        <div className="pt-6 flex flex-col sm:flex-row items-center justify-between text-xs text-neutral-400 gap-4">
+        <div className="pt-4 flex flex-col sm:flex-row items-center justify-between text-[11px] text-neutral-400 gap-3">
           <p>© {new Date().getFullYear()} NRXTOO Jewellery & Stones Suite. All rights reserved.</p>
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-5">
             <button
               type="button"
               onClick={() => setInstallModalOpen(true)}

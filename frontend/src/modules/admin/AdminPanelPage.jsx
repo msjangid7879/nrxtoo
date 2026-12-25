@@ -16,6 +16,14 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
+import {
+  ALL_BUNDLE_DISCOUNT_PCT,
+  DEFAULT_STORAGE_TIERS,
+  DEFAULT_USER_TIERS,
+  FREE_TRIAL_DAYS,
+  calculatePricingBreakdown,
+  getTrialDaysRemaining,
+} from '../../config/pricingConfig.js';
 import { apiRequest } from '../../services/api.js';
 import { ShopProfileModal } from '../inventory/ShopProfileModal.jsx';
 
@@ -609,19 +617,51 @@ export const AdminPanelPage = () => {
                 <p className="text-xs text-neutral-500 mt-0.5">
                   Show or hide modules in the App Launcher and navigation bar for {activeShop?.name}.
                 </p>
-                {modulePricing.length > 0 && (
-                  <p className="text-xs font-medium text-amber-800 mt-1">
-                    Active Modules Monthly Total: ₹
-                    {shopModules
-                      .filter((m) => m.is_enabled)
-                      .reduce((sum, m) => {
-                        const p = modulePricing.find((x) => x.module_key === m.module_key);
-                        return sum + Number(p?.monthly_price || 0);
-                      }, 0)
-                      .toLocaleString()}
-                    /mo
-                  </p>
-                )}
+                {modulePricing.length > 0 && (() => {
+                  const enabledKeys = shopModules.filter((m) => m.is_enabled).map((m) => m.module_key);
+                  const activeUserTier =
+                    DEFAULT_USER_TIERS.find((u) => u.id === activeShop?.selected_user_tier) || DEFAULT_USER_TIERS[0];
+                  const activeStorageTier =
+                    DEFAULT_STORAGE_TIERS.find((s) => s.id === activeShop?.selected_storage_tier) ||
+                    DEFAULT_STORAGE_TIERS[0];
+                  const breakdown = calculatePricingBreakdown({
+                    modules: modulePricing,
+                    selectedKeys: enabledKeys,
+                    billingCycle: activeShop?.billing_cycle || 'monthly',
+                    userTier: activeUserTier,
+                    storageTier: activeStorageTier,
+                  });
+                  const trialDaysLeft = getTrialDaysRemaining(activeShop?.trial_ends_at);
+                  const bundleLabel =
+                    activeShop?.selected_bundle === 'starter'
+                      ? 'Starter Stack'
+                      : breakdown.isAllBundle
+                      ? 'All Modules Bundle'
+                      : 'Custom Stack';
+
+                  return (
+                    <div className="mt-3 p-3.5 rounded-xl bg-amber-50/60 border border-amber-200/80 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                      {trialDaysLeft !== null && (
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-700 text-white text-[11px] font-semibold">
+                          {trialDaysLeft > 0
+                            ? `${trialDaysLeft} of ${FREE_TRIAL_DAYS} trial days left`
+                            : 'Trial ended'}
+                        </span>
+                      )}
+                      <span className="text-neutral-700">
+                        Active Bundle: <strong className="font-semibold text-neutral-900">{bundleLabel}</strong> ({enabledKeys.length}/{shopModules.length} enabled)
+                      </span>
+                      <span className="text-neutral-700 font-mono">
+                        Subtotal: ₹{breakdown.afterDiscount.toLocaleString()}
+                        {breakdown.bundleDiscount > 0 ? ` (-${ALL_BUNDLE_DISCOUNT_PCT}% bundle)` : ''}
+                        {' '}+ 18% GST (₹{breakdown.gstAmount.toLocaleString()}) ={' '}
+                        <strong className="text-amber-900">
+                          ₹{breakdown.grandTotal.toLocaleString()}/{activeShop?.billing_cycle === 'yearly' ? 'yr' : 'mo'}
+                        </strong>
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
               <button

@@ -570,4 +570,73 @@ export const PRODUCTS_DATA = [
       { spec: 'Isolation', detail: 'Strict per-shop room & message isolation' },
     ],
   },
+  {
+    slug: 'production',
+    title: 'Production',
+    name: 'Production',
+    shortTitle: 'Production',
+    category: 'Workshop & Manufacturing',
+    subtitle: 'Job Cards, SKU BOM, Process Master, Floor Execution, QC & Material Ledger.',
+    tagline: 'Manufacturing orders, job cards & floor execution.',
+    description:
+      'Manage custom and stock manufacturing end-to-end: SKU Bill of Materials (Metal, Stone, Component), configurable Process Master, Job Cards, Floor Execution, and QC gates.',
+    iconName: 'GitBranch',
+    icon: 'GitBranch',
+    stats: [
+      { label: 'Workflow', value: 'BOM → Job → QC' },
+      { label: 'Stock Truth', value: 'Inventory Synced' },
+      { label: 'Registers', value: 'Loss & Variance' },
+    ],
+    overview:
+      'Production connects showroom orders directly to workshop benches with metal/stone issue-return reconciliation, allowed loss checks, and process-level QC.',
+    keyFeatures: [
+      { title: 'SKU Master BOM', detail: 'Define metal purity, stone carat/pcs, components, and default process sequence per SKU.' },
+      { title: 'Job Status Matrix', detail: 'Track issue, receipt, loss %, scrap, dust, and labour across every manufacturing stage.' },
+      { title: 'Production Registers', detail: 'Export-ready process history and stone/metal issue-return audit trails.' },
+    ],
+    howItWorks: [
+      { step: '01', title: 'Configure Process Master', description: 'Set workshop stages (CAD, Casting, Setting, Polishing, QC) and allowed loss %.' },
+      { step: '02', title: 'Create Order & Job Card', description: 'Generate job cards from SKU BOMs with target pieces and priority.' },
+      { step: '03', title: 'Issue via Inventory', description: 'Issue stones and metals from Inventory against the Job Card.' },
+      { step: '04', title: 'QC & Finish', description: 'Record returns, variance, and QC approval before stocking finished pieces.' },
+    ],
+    specifications: [
+      { spec: 'Portal Route', detail: '/production' },
+      { spec: 'Inventory Sync', detail: 'Single source of truth in /inventory' },
+    ],
+  },
+  {
+    slug: 'files',
+    title: 'Files & Media',
+    name: 'Files & Media',
+    shortTitle: 'Files',
+    category: 'Media & Asset Vault',
+    subtitle: 'Persistent media storage for shop logos, banners, SKU photos & QC assets.',
+    tagline: 'Persistent media vault for logos, SKUs & QC assets.',
+    description:
+      'Centralized per-shop media library organized by module and SKU reference, powering shop branding, inventory photos, and SKU BOM galleries.',
+    iconName: 'FolderOpen',
+    icon: 'FolderOpen',
+    stats: [
+      { label: 'Organization', value: 'Shop & Module Scoped' },
+      { label: 'Formats', value: 'JPG, PNG, WEBP, PDF' },
+      { label: 'Reuse', value: '1-Click Picker' },
+    ],
+    overview:
+      'Files & Media keeps every showroom logo, storefront banner, multi-view product image, and QC attachment organized and persistently served.',
+    keyFeatures: [
+      { title: '1-Click Asset Picker', detail: 'Attach existing media directly inside Shop Profile, Inventory items, and SKU BOMs.' },
+      { title: 'Type & Module Filters', detail: 'Filter quickly across Branding, SKU & Inventory, and QC & Production folders.' },
+      { title: 'Export Manifest', detail: 'Download a shop-scoped media manifest for backup or local sync.' },
+    ],
+    howItWorks: [
+      { step: '01', title: 'Upload Assets', description: 'Upload logos, banners, product photos, or PDFs into your shop vault.' },
+      { step: '02', title: 'Auto-Organize', description: 'Files are grouped cleanly by module and SKU/entity reference.' },
+      { step: '03', title: 'Attach Anywhere', description: 'Pick or copy URLs directly into storefront, inventory, or BOM forms.' },
+    ],
+    specifications: [
+      { spec: 'Portal Route', detail: '/files' },
+      { spec: 'Isolation', detail: 'Strict per-shop folder & access scoping' },
+    ],
+  },
 ];

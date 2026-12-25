@@ -327,7 +327,42 @@ const DEFAULT_MODULE_PRICING = [
   { module_key: 'fms', module_name: 'Flow Chart Management (FMS)', monthly_price: 699, yearly_price: 6990, is_included_default: true, description: 'QC workflows & branching runs' },
   { module_key: 'family', module_name: 'Family', monthly_price: 299, yearly_price: 2990, is_included_default: true, description: 'Employee mobile login for attendance & leaves' },
   { module_key: 'chats', module_name: 'Chats', monthly_price: 299, yearly_price: 2990, is_included_default: true, description: 'Role-based team messaging & escalations' },
+  { module_key: 'production', module_name: 'Production', monthly_price: 999, yearly_price: 9990, is_included_default: true, description: 'Job cards, SKU BOM, QC & floor execution' },
+  { module_key: 'files', module_name: 'Files & Media', monthly_price: 199, yearly_price: 1990, is_included_default: true, description: 'Persistent media vault for logos, SKUs & QC assets' },
 ];
+
+const USER_TIERS = [
+  { id: '1_user', label: '1 User', seats: 1, monthly_price: 0, yearly_price: 0, description: 'Owner / Single Operator' },
+  { id: '10_users', label: '10 Users', seats: 10, monthly_price: 299, yearly_price: 2870, description: 'Showroom & Sales Team' },
+  { id: '50_users', label: '50 Users', seats: 50, monthly_price: 899, yearly_price: 8630, description: 'Multi-Counter & Workshop' },
+  { id: '100_plus_users', label: '100+ Users', seats: 100, monthly_price: 1699, yearly_price: 16310, description: 'Enterprise & Factory Scale' },
+];
+
+const STORAGE_COST_TIERS = [
+  { id: 'storage_free', label: '5 GB Starter', capacity_gb: 5, basePaidInfraCostAfterFreeTier: 0, description: 'Included baseline media storage' },
+  { id: 'storage_25', label: '25 GB Vault', capacity_gb: 25, basePaidInfraCostAfterFreeTier: 90, description: 'Logos, banners & 500+ SKU photos' },
+  { id: 'storage_100', label: '100 GB Studio', capacity_gb: 100, basePaidInfraCostAfterFreeTier: 220, description: 'High-res multi-view SKUs & QC archives' },
+  { id: 'storage_500', label: '500 GB Enterprise', capacity_gb: 500, basePaidInfraCostAfterFreeTier: 680, description: 'Full factory & multi-branch archive' },
+];
+
+const buildPublicStorageTiers = () =>
+  STORAGE_COST_TIERS.map((tier) => {
+    const monthly_price =
+      tier.basePaidInfraCostAfterFreeTier === 0
+        ? 0
+        : Math.round(tier.basePaidInfraCostAfterFreeTier * 1.1);
+    const yearly_price =
+      monthly_price === 0 ? 0 : Math.round(monthly_price * 12 * 0.8);
+    return {
+      id: tier.id,
+      label: tier.label,
+      capacity_gb: tier.capacity_gb,
+      monthly_price,
+      yearly_price,
+      is_free_baseline: monthly_price === 0,
+      description: tier.description,
+    };
+  });
 
 export const ensureModulePricingTable = async () => {
   if (modulePricingEnsured) return;
@@ -357,7 +392,12 @@ export const getModulePricing = async (_req, res) => {
   try {
     await ensureModulePricingTable();
     const rowsRes = await query(`SELECT * FROM module_pricing ORDER BY module_key ASC`);
-    res.json({ success: true, pricing: rowsRes.rows || [] });
+    res.json({
+      success: true,
+      pricing: rowsRes.rows || [],
+      user_tiers: USER_TIERS,
+      storage_tiers: buildPublicStorageTiers(),
+    });
   } catch (err) {
     console.error('[getModulePricing Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to load module pricing', error: err.message });

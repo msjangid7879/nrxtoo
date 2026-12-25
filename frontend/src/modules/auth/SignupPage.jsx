@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import {
   Gem,
   Lock,
@@ -9,12 +9,25 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
+  Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { DEFAULT_STORAGE_TIERS, DEFAULT_USER_TIERS, FREE_TRIAL_DAYS } from '../../config/pricingConfig.js';
 
 export const SignupPage = () => {
   const { signup } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialBundle = searchParams.get('bundle') || 'all';
+  const initialCycle = searchParams.get('cycle') === 'yearly' ? 'yearly' : 'monthly';
+  const initialModulesParam = searchParams.get('modules') || '';
+  const initialUserTier = searchParams.get('users') || '1_user';
+  const initialStorageTier = searchParams.get('storage') || 'storage_free';
+
+  const [selectedBundle, setSelectedBundle] = useState(initialBundle);
+  const [billingCycle, setBillingCycle] = useState(initialCycle);
+  const [selectedUserTier, setSelectedUserTier] = useState(initialUserTier);
+  const [selectedStorageTier, setSelectedStorageTier] = useState(initialStorageTier);
 
   const [formData, setFormData] = useState({
     shop_name: '',
@@ -68,7 +81,15 @@ export const SignupPage = () => {
     setLoading(true);
 
     try {
-      await signup(formData);
+      await signup({
+        ...formData,
+        trial_days: FREE_TRIAL_DAYS,
+        selected_bundle: selectedBundle,
+        billing_cycle: billingCycle,
+        selected_user_tier: selectedUserTier,
+        selected_storage_tier: selectedStorageTier,
+        selected_modules: initialModulesParam ? initialModulesParam.split(',').filter(Boolean) : undefined,
+      });
       navigate('/launcher', { replace: true });
     } catch (err) {
       setError(err.message || 'Registration failed. Please check your information.');
@@ -95,6 +116,53 @@ export const SignupPage = () => {
 
         {/* Form Card */}
         <div className="bg-white border border-neutral-200 rounded-2xl p-6 sm:p-8 space-y-6">
+          {/* Trial & Bundle Summary Banner */}
+          <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
+                <Sparkles className="w-3.5 h-3.5 text-amber-700" />
+                <span>{FREE_TRIAL_DAYS}-Day Full-Access Free Trial • ₹0 Due Today</span>
+              </div>
+              <p className="text-[11px] text-amber-800/80">
+                Selected stack:{' '}
+                <strong className="font-semibold">
+                  {selectedBundle === 'starter'
+                    ? 'Starter Stack (Inventory + Billing)'
+                    : selectedBundle === 'custom'
+                    ? 'Custom Module Stack'
+                    : 'All Modules Bundle'}
+                </strong>{' '}
+                ({billingCycle}) •{' '}
+                {(DEFAULT_USER_TIERS.find((u) => u.id === selectedUserTier) || DEFAULT_USER_TIERS[0]).label} •{' '}
+                {(DEFAULT_STORAGE_TIERS.find((s) => s.id === selectedStorageTier) || DEFAULT_STORAGE_TIERS[0]).label}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setSelectedBundle('all')}
+                className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
+                  selectedBundle === 'all'
+                    ? 'bg-amber-700 text-white border-amber-700'
+                    : 'bg-white text-neutral-700 border-neutral-200'
+                }`}
+              >
+                All Modules
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedBundle('starter')}
+                className={`px-2.5 py-1 rounded-lg border cursor-pointer ${
+                  selectedBundle === 'starter'
+                    ? 'bg-amber-700 text-white border-amber-700'
+                    : 'bg-white text-neutral-700 border-neutral-200'
+                }`}
+              >
+                Starter
+              </button>
+            </div>
+          </div>
+
           {error && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2 text-rose-700 text-xs">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />

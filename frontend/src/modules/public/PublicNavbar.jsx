@@ -12,6 +12,7 @@ import {
   ArrowRight,
   Menu,
   X,
+  FolderOpen,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { PRODUCTS_DATA } from '../../data/productsData.js';
@@ -76,6 +77,8 @@ export const PublicNavbar = () => {
         return <ShoppingBag className="w-4 h-4" />;
       case 'GitBranch':
         return <GitBranch className="w-4 h-4" />;
+      case 'FolderOpen':
+        return <FolderOpen className="w-4 h-4" />;
       default:
         return <Gem className="w-4 h-4" />;
     }

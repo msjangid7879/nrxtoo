@@ -24,6 +24,11 @@ export const signup = async (req, res) => {
       gstin,
       currency = 'INR',
       currency_symbol = '₹',
+      trial_days,
+      selected_bundle = 'all',
+      billing_cycle = 'monthly',
+      selected_user_tier = '1_user',
+      selected_storage_tier = 'storage_free',
       full_name,
       email,
       user_id,
@@ -65,12 +70,24 @@ export const signup = async (req, res) => {
       });
     }
 
+    // Ensure trial & bundle columns exist safely
+    await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS trial_ends_at TIMESTAMP;`);
+    await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS selected_bundle VARCHAR(60) DEFAULT 'all';`);
+    await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS billing_cycle VARCHAR(30) DEFAULT 'monthly';`);
+    await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS selected_user_tier VARCHAR(40) DEFAULT '1_user';`);
+    await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS selected_storage_tier VARCHAR(40) DEFAULT 'storage_free';`);
+
+    const defaultTrialDays = parseInt(process.env.FREE_TRIAL_DAYS || '14', 10);
+    const parsedTrialDays = Math.min(30, Math.max(7, parseInt(trial_days || defaultTrialDays, 10) || 14));
+    const trialEndsAt = new Date(Date.now() + parsedTrialDays * 24 * 60 * 60 * 1000);
+
     // 1. Create Shop Record
     const shopId = `shop-${Date.now()}`;
     await query(
       `INSERT INTO shops (
-        id, name, slug, tagline, address, phone, email, gstin, currency, currency_symbol, is_active
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE)`,
+        id, name, slug, tagline, address, phone, email, gstin, currency, currency_symbol, is_active,
+        trial_ends_at, selected_bundle, billing_cycle, selected_user_tier, selected_storage_tier
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, $11, $12, $13, $14, $15)`,
       [
         shopId,
         shop_name.trim(),
@@ -82,6 +99,11 @@ export const signup = async (req, res) => {
         gstin ? gstin.toUpperCase().trim() : '',
         currency,
         currency_symbol,
+        trialEndsAt,
+        String(selected_bundle || 'all').slice(0, 60),
+        billing_cycle === 'yearly' ? 'yearly' : 'monthly',
+        String(selected_user_tier || '1_user').slice(0, 40),
+        String(selected_storage_tier || 'storage_free').slice(0, 40),
       ]
     );
 
