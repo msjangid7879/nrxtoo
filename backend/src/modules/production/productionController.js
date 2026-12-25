@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { query } from '../../database/db.js';
+import { getClient, query } from '../../database/db.js';
 
 let productionTablesEnsured = false;
 
@@ -131,9 +131,55 @@ export const ensureProductionTables = async () => {
       remarks TEXT,
       status VARCHAR(40) DEFAULT 'IN_PROGRESS',
       qc_status VARCHAR(30) DEFAULT 'PENDING',
+      job_id VARCHAR(36),
+      job_no VARCHAR(40),
       created_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS production_wip_routes (
+      id VARCHAR(36) PRIMARY KEY,
+      shop_id VARCHAR(36) NOT NULL,
+      job_id VARCHAR(36) NOT NULL,
+      job_no VARCHAR(40) NOT NULL,
+      stage_code VARCHAR(40) NOT NULL,
+      karigar_name VARCHAR(150) NOT NULL,
+      department VARCHAR(120) DEFAULT '',
+      issued_wt NUMERIC(12,3) DEFAULT 0,
+      returned_wt NUMERIC(12,3) DEFAULT 0,
+      pending_wt NUMERIC(12,3) DEFAULT 0,
+      pending_pcs NUMERIC(12,2) DEFAULT 0,
+      status VARCHAR(30) DEFAULT 'IN_PROGRESS',
+      started_at TIMESTAMP DEFAULT NOW(),
+      completed_at TIMESTAMP,
+      notes TEXT,
+      updated_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS production_loss_refinery_batches (
+      id VARCHAR(36) PRIMARY KEY,
+      shop_id VARCHAR(36) NOT NULL,
+      batch_no VARCHAR(60) NOT NULL,
+      job_id VARCHAR(36),
+      job_no VARCHAR(40),
+      batch_type VARCHAR(40) NOT NULL,
+      karigar_name VARCHAR(150),
+      melting_loss_wt NUMERIC(12,3) DEFAULT 0,
+      ghat_wastage_wt NUMERIC(12,3) DEFAULT 0,
+      breakage_wt NUMERIC(12,3) DEFAULT 0,
+      scrap_sent_wt NUMERIC(12,3) DEFAULT 0,
+      tested_touch_pct NUMERIC(6,2) DEFAULT 99.5,
+      recovered_fine_wt NUMERIC(12,3) DEFAULT 0,
+      target_bucket VARCHAR(40) DEFAULT 'Metals & Components',
+      inventory_item_id VARCHAR(36),
+      notes TEXT,
+      created_by VARCHAR(100),
+      created_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS current_karigar VARCHAR(150)`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS stage_updated_at TIMESTAMP`);
   productionTablesEnsured = true;
 };
 
@@ -157,12 +203,14 @@ export const getProductionOverview = async (req, res) => {
     await ensureShopDefaultProcesses(req.shopId);
     const shopId = req.shopId;
 
-    const [procRes, bomRes, ordRes, ordItemsRes, jobsRes] = await Promise.all([
+    const [procRes, bomRes, ordRes, ordItemsRes, jobsRes, wipRes, refRes] = await Promise.all([
       query(`SELECT * FROM production_processes WHERE shop_id = $1 ORDER BY sequence_order ASC, code ASC`, [shopId]),
       query(`SELECT * FROM production_sku_boms WHERE shop_id = $1 ORDER BY updated_at DESC`, [shopId]),
       query(`SELECT * FROM production_orders WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
       query(`SELECT * FROM production_order_items WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
       query(`SELECT * FROM production_jobs WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
+      query(`SELECT * FROM production_wip_routes WHERE shop_id = $1 ORDER BY updated_at DESC LIMIT 200`, [shopId]),
+      query(`SELECT * FROM production_loss_refinery_batches WHERE shop_id = $1 ORDER BY created_at DESC LIMIT 200`, [shopId]),
     ]);
 
     res.json({
@@ -172,6 +220,8 @@ export const getProductionOverview = async (req, res) => {
       orders: ordRes.rows || [],
       order_items: ordItemsRes.rows || [],
       jobs: jobsRes.rows || [],
+      wip_routes: wipRes.rows || [],
+      loss_refinery: refRes.rows || [],
     });
   } catch (err) {
     console.error('[getProductionOverview Error]:', err);
@@ -211,29 +261,49 @@ export const upsertSkuBom = async (req, res) => {
       sku, item_name = '', design_no = '', collection = '', category = '', metal = 'Gold', fineness = '22K (916)',
       color = 'Yellow', size = '', gross_wt = 0, net_wt = 0, comp_wt = 0, fine_wt = 0, wastage_pct = 0, labour_rate = 0,
       default_process_ids = [], stone_bom = [], component_bom = [], images = [],
+      metal_rate_per_g = 0, cost_breakdown_snapshot = null,
     } = req.body || {};
     if (!sku) return res.status(400).json({ success: false, message: 'SKU is required.' });
+
+    await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS metal_rate_per_g NUMERIC(12,2) DEFAULT 0`);
+    await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS cost_breakdown_snapshot JSONB`);
 
     const saved = await query(
       `INSERT INTO production_sku_boms (
          id, shop_id, sku, item_name, design_no, collection, category, metal, fineness, color, size,
-         gross_wt, net_wt, comp_wt, fine_wt, wastage_pct, labour_rate, default_process_ids, stone_bom, component_bom, images, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::jsonb, $20::jsonb, $21::jsonb, NOW())
+         gross_wt, net_wt, comp_wt, fine_wt, wastage_pct, labour_rate, default_process_ids, stone_bom, component_bom, images,
+         metal_rate_per_g, cost_breakdown_snapshot, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::jsonb, $20::jsonb, $21::jsonb, $22, $23::jsonb, NOW())
        ON CONFLICT (shop_id, sku)
        DO UPDATE SET item_name = EXCLUDED.item_name, design_no = EXCLUDED.design_no, collection = EXCLUDED.collection,
                      category = EXCLUDED.category, metal = EXCLUDED.metal, fineness = EXCLUDED.fineness, color = EXCLUDED.color, size = EXCLUDED.size,
                      gross_wt = EXCLUDED.gross_wt, net_wt = EXCLUDED.net_wt, comp_wt = EXCLUDED.comp_wt,
                      fine_wt = EXCLUDED.fine_wt, wastage_pct = EXCLUDED.wastage_pct, labour_rate = EXCLUDED.labour_rate,
                      default_process_ids = EXCLUDED.default_process_ids, stone_bom = EXCLUDED.stone_bom,
-                     component_bom = EXCLUDED.component_bom, images = EXCLUDED.images, updated_at = NOW()
+                     component_bom = EXCLUDED.component_bom, images = EXCLUDED.images,
+                     metal_rate_per_g = EXCLUDED.metal_rate_per_g, cost_breakdown_snapshot = EXCLUDED.cost_breakdown_snapshot, updated_at = NOW()
        RETURNING *`,
       [
         crypto.randomUUID(), req.shopId, String(sku).trim(), item_name, design_no, collection, category,
         metal, fineness, color, size, Number(gross_wt || 0), Number(net_wt || 0), Number(comp_wt || 0),
         Number(fine_wt || 0), Number(wastage_pct || 0), Number(labour_rate || 0),
         JSON.stringify(default_process_ids), JSON.stringify(stone_bom), JSON.stringify(component_bom), JSON.stringify(images),
+        Number(metal_rate_per_g || 0), cost_breakdown_snapshot ? JSON.stringify(cost_breakdown_snapshot) : null,
       ]
     );
+
+    if (cost_breakdown_snapshot) {
+      try {
+        await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS cost_breakdown_snapshot JSONB`);
+        await query(
+          `UPDATE inventory_items SET cost_breakdown_snapshot = $1::jsonb, updated_at = NOW() WHERE shop_id = $2 AND UPPER(sku) = UPPER($3)`,
+          [JSON.stringify(cost_breakdown_snapshot), req.shopId, String(sku).trim()]
+        );
+      } catch (_syncErr) {
+        // Ignore if inventory item does not exist yet
+      }
+    }
+
     res.json({ success: true, bom: saved.rows[0] });
   } catch (err) {
     console.error('[upsertSkuBom Error]:', err);
@@ -425,5 +495,244 @@ export const getProductionRegister = async (req, res) => {
   } catch (err) {
     console.error('[getProductionRegister Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to load production register', error: err.message });
+  }
+};
+
+export const routeProductionJobWip = async (req, res) => {
+  try {
+    await ensureProductionTables();
+    const { id } = req.params;
+    const shopId = req.shopId;
+    const {
+      stage_code = 'CAD/WAX',
+      karigar_name,
+      department = '',
+      issued_wt = 0,
+      returned_wt = 0,
+      pending_pcs = 0,
+      status = 'IN_PROGRESS',
+      notes = '',
+    } = req.body || {};
+
+    if (!karigar_name || !String(karigar_name).trim()) {
+      return res.status(400).json({ success: false, message: 'Assigned Karigar / Department Lead is required.' });
+    }
+
+    const jobRes = await query(`SELECT * FROM production_jobs WHERE id = $1 AND shop_id = $2`, [id, shopId]);
+    if (jobRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Job card not found for this shop.' });
+    }
+    const job = jobRes.rows[0];
+    const iss = Number(issued_wt || 0);
+    const ret = Number(returned_wt || 0);
+    const pendingWt = Math.max(0, Number((iss - ret).toFixed(3)));
+    const completedAt = status === 'COMPLETED' ? new Date() : null;
+
+    const routeRes = await query(
+      `INSERT INTO production_wip_routes (
+        id, shop_id, job_id, job_no, stage_code, karigar_name, department,
+        issued_wt, returned_wt, pending_wt, pending_pcs, status, started_at, completed_at, notes, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW(),$13,$14,NOW())
+      RETURNING *`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        job.id,
+        job.job_no,
+        String(stage_code).toUpperCase().trim(),
+        String(karigar_name).trim(),
+        String(department).trim(),
+        iss,
+        ret,
+        pendingWt,
+        Number(pending_pcs || 0),
+        status,
+        completedAt,
+        notes,
+      ]
+    );
+
+    const jobStatus = status === 'QC_HOLD' ? 'QC_HOLD' : status === 'COMPLETED' && stage_code === 'HALLMARKING' ? 'COMPLETED' : 'IN_PROGRESS';
+    await query(
+      `UPDATE production_jobs SET current_karigar = $1, stage_updated_at = NOW(), status = $2 WHERE id = $3 AND shop_id = $4`,
+      [String(karigar_name).trim(), jobStatus, job.id, shopId]
+    );
+
+    res.status(201).json({ success: true, route: routeRes.rows[0] });
+  } catch (err) {
+    console.error('[routeProductionJobWip Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to route WIP stage', error: err.message });
+  }
+};
+
+export const recordLossOrRefineryRecovery = async (req, res) => {
+  const client = await getClient();
+  try {
+    await ensureProductionTables();
+    const shopId = req.shopId;
+    const {
+      job_id = null,
+      job_no = '',
+      batch_type = 'LOSS_ENTRY',
+      karigar_name = '',
+      melting_loss_wt = 0,
+      ghat_wastage_wt = 0,
+      breakage_wt = 0,
+      scrap_sent_wt = 0,
+      tested_touch_pct = 99.5,
+      recovered_fine_wt,
+      target_bucket = 'Metals & Components',
+      inventory_item_id = null,
+      notes = '',
+    } = req.body || {};
+
+    const scrap = Number(scrap_sent_wt || 0);
+    const touch = Number(tested_touch_pct || 0);
+    const fineRecovered =
+      recovered_fine_wt !== undefined && recovered_fine_wt !== ''
+        ? Number(recovered_fine_wt)
+        : Number(((scrap * touch) / 100).toFixed(3));
+    const batchNo = `REF-${Date.now().toString().slice(-6)}`;
+    const createdBy = req.user?.userId || req.user?.fullName || req.user?.id || 'staff';
+
+    await client.query('BEGIN');
+
+    if (job_id) {
+      const jCheck = await client.query(`SELECT id, job_no FROM production_jobs WHERE id = $1 AND shop_id = $2`, [job_id, shopId]);
+      if (jCheck.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ success: false, message: 'Job card not found for this shop.' });
+      }
+    }
+
+    const batchRes = await client.query(
+      `INSERT INTO production_loss_refinery_batches (
+        id, shop_id, batch_no, job_id, job_no, batch_type, karigar_name,
+        melting_loss_wt, ghat_wastage_wt, breakage_wt, scrap_sent_wt, tested_touch_pct,
+        recovered_fine_wt, target_bucket, inventory_item_id, notes, created_by
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+      RETURNING *`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        batchNo,
+        job_id,
+        job_no,
+        batch_type,
+        karigar_name,
+        Number(melting_loss_wt || 0),
+        Number(ghat_wastage_wt || 0),
+        Number(breakage_wt || 0),
+        scrap,
+        touch,
+        fineRecovered,
+        target_bucket,
+        inventory_item_id || null,
+        notes,
+        createdBy,
+      ]
+    );
+
+    let inventorySync = null;
+
+    if (batch_type === 'FINE_GOLD_RECOVERY' && fineRecovered > 0) {
+      if (target_bucket === 'OLD_GOLD') {
+        await client.query(`
+          CREATE TABLE IF NOT EXISTS old_gold_intake (
+            id VARCHAR(36) PRIMARY KEY,
+            shop_id VARCHAR(36) NOT NULL,
+            customer_name VARCHAR(255) NOT NULL,
+            customer_phone VARCHAR(40),
+            customer_ref VARCHAR(120),
+            item_description VARCHAR(255) NOT NULL,
+            gross_wt NUMERIC(12, 3) NOT NULL,
+            tested_purity NUMERIC(6, 2) NOT NULL,
+            estimated_fine_wt NUMERIC(12, 3) NOT NULL,
+            rate_per_g NUMERIC(12, 2) DEFAULT 0,
+            exchange_value NUMERIC(14, 2) DEFAULT 0,
+            status VARCHAR(30) DEFAULT 'IN_VAULT',
+            notes TEXT,
+            created_by VARCHAR(100),
+            created_at TIMESTAMP DEFAULT NOW(),
+            updated_at TIMESTAMP DEFAULT NOW()
+          )
+        `);
+        const ogId = crypto.randomUUID();
+        await client.query(
+          `INSERT INTO old_gold_intake (
+            id, shop_id, customer_name, customer_ref, item_description,
+            gross_wt, tested_purity, estimated_fine_wt, status, notes, created_by
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'IN_VAULT',$9,$10)`,
+          [
+            ogId,
+            shopId,
+            karigar_name ? `Refinery (${karigar_name})` : 'Refinery Recovery',
+            batchNo,
+            `Recovered Fine Gold Batch ${batchNo}`,
+            scrap || fineRecovered,
+            touch,
+            fineRecovered,
+            notes || `Posted atomically from Production ${job_no || batchNo}`,
+            createdBy,
+          ]
+        );
+        inventorySync = { bucket: 'OLD_GOLD', id: ogId, added_wt: fineRecovered };
+      } else if (inventory_item_id) {
+        const invRes = await client.query(
+          `SELECT id, current_stock, minimum_stock, net_weight FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+          [inventory_item_id, shopId]
+        );
+        if (invRes.rowCount === 0) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ success: false, message: 'Target Metals & Components item not found for this shop.' });
+        }
+        const cur = Number(invRes.rows[0].current_stock || 0);
+        const min = Number(invRes.rows[0].minimum_stock || 1);
+        const nextStock = Number((cur + fineRecovered).toFixed(3));
+        const nextNet = Number((Number(invRes.rows[0].net_weight || 0) + fineRecovered).toFixed(3));
+        const nextStatus = nextStock <= 0 ? 'OUT_OF_STOCK' : nextStock <= min ? 'LOW_STOCK' : 'IN_STOCK';
+        await client.query(
+          `UPDATE inventory_items SET current_stock = $1, net_weight = $2, status = $3, updated_at = NOW() WHERE id = $4 AND shop_id = $5`,
+          [nextStock, nextNet, nextStatus, inventory_item_id, shopId]
+        );
+        inventorySync = { bucket: 'Metals & Components', item_id: inventory_item_id, new_stock: nextStock };
+      } else {
+        await client.query(`ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_category_check`);
+        const newItemId = `item-${Date.now()}`;
+        const sku = `MTL-REF-${Date.now().toString().slice(-4)}`;
+        await client.query(
+          `INSERT INTO inventory_items (
+            id, shop_id, sku, name, category, description,
+            cost_price, selling_price, current_stock, minimum_stock, unit, status,
+            metal_type, purity, gross_weight, net_weight
+          ) VALUES ($1,$2,$3,$4,'Metals & Components',$5,0,0,$6,1,'g','IN_STOCK','Gold',$7,$8,$9)`,
+          [
+            newItemId,
+            shopId,
+            sku,
+            `Refinery Fine Gold (${batchNo})`,
+            notes || `Recovered from ${job_no || 'workshop batch'}`,
+            fineRecovered,
+            `${touch}%`,
+            scrap || fineRecovered,
+            fineRecovered,
+          ]
+        );
+        inventorySync = { bucket: 'Metals & Components', item_id: newItemId, sku, new_stock: fineRecovered };
+      }
+    }
+
+    await client.query('COMMIT');
+    res.status(201).json({
+      success: true,
+      batch: batchRes.rows[0],
+      inventory_sync: inventorySync,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[recordLossOrRefineryRecovery Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to record loss/refinery recovery', error: err.message });
+  } finally {
+    client.release();
   }
 };

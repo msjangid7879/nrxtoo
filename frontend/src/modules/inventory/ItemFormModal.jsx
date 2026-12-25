@@ -4,6 +4,7 @@ import { apiRequest } from '../../services/api.js';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
+import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
 
 export const ItemFormModal = ({
   isOpen,
@@ -35,6 +36,10 @@ export const ItemFormModal = ({
     current_stock: '1',
     minimum_stock: '1',
     unit: 'pcs',
+    tag_type: 'NONE',
+    barcode_value: '',
+    rfid_tag_id: '',
+    vault_location: 'MAIN_VAULT',
     // Jewellery dynamic fields
     metal_type: 'Gold',
     purity: '22K (916)',
@@ -51,6 +56,11 @@ export const ItemFormModal = ({
     carat_weight: '',
     treatment_origin: 'Natural Untreated',
     lab_certificate_no: '',
+    lot_code: '',
+    is_parcel: false,
+    pcs_balance: '',
+    carat_balance: '',
+    avg_rate_per_ct: '',
     // Tools & Equipment dynamic fields
     tool_type: '',
     brand_model: '',
@@ -74,6 +84,11 @@ export const ItemFormModal = ({
       carat_weight: '',
       treatment_origin: '',
       lab_certificate_no: '',
+      lot_code: '',
+      is_parcel: false,
+      pcs_balance: '',
+      carat_balance: '',
+      avg_rate_per_ct: '',
       tool_type: '',
       brand_model: '',
       serial_code: '',
@@ -117,6 +132,10 @@ export const ItemFormModal = ({
         current_stock: initialItem.current_stock || '1',
         minimum_stock: initialItem.minimum_stock || '1',
         unit: initialItem.unit || 'pcs',
+        tag_type: initialItem.tag_type || 'NONE',
+        barcode_value: initialItem.barcode_value || '',
+        rfid_tag_id: initialItem.rfid_tag_id || '',
+        vault_location: initialItem.vault_location || 'MAIN_VAULT',
         // Jewellery
         metal_type: initialItem.metal_type || 'Gold',
         purity: initialItem.purity || '22K (916)',
@@ -133,6 +152,11 @@ export const ItemFormModal = ({
         carat_weight: initialItem.carat_weight || '',
         treatment_origin: initialItem.treatment_origin || 'Natural Untreated',
         lab_certificate_no: initialItem.lab_certificate_no || '',
+        lot_code: initialItem.lot_code || '',
+        is_parcel: Boolean(initialItem.is_parcel),
+        pcs_balance: initialItem.pcs_balance || '',
+        carat_balance: initialItem.carat_balance || '',
+        avg_rate_per_ct: initialItem.avg_rate_per_ct || '',
         // Tools & Equipment
         tool_type: initialItem.tool_type || '',
         brand_model: initialItem.brand_model || '',
@@ -222,6 +246,10 @@ export const ItemFormModal = ({
         current_stock: parseFloat(formData.current_stock) || 0,
         minimum_stock: parseFloat(formData.minimum_stock) || 1,
         unit: formData.unit || 'pcs',
+        tag_type: formData.tag_type || 'NONE',
+        barcode_value: formData.barcode_value || '',
+        rfid_tag_id: formData.rfid_tag_id || '',
+        vault_location: formData.vault_location || 'MAIN_VAULT',
       };
 
       const categorySpecs =
@@ -244,6 +272,11 @@ export const ItemFormModal = ({
               carat_weight: formData.carat_weight,
               treatment_origin: formData.treatment_origin,
               lab_certificate_no: formData.lab_certificate_no,
+              lot_code: formData.lot_code,
+              is_parcel: Boolean(formData.is_parcel),
+              pcs_balance: formData.pcs_balance,
+              carat_balance: formData.carat_balance,
+              avg_rate_per_ct: formData.avg_rate_per_ct,
             }
           : category === 'Metals & Components'
           ? {
@@ -348,7 +381,68 @@ export const ItemFormModal = ({
             </div>
           )}
 
-          {/* Common General Fields */}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-1">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Tag Type
+                </label>
+                <select
+                  name="tag_type"
+                  value={formData.tag_type}
+                  onChange={handleInputChange}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
+                >
+                  <option value="NONE">None</option>
+                  <option value="BARCODE">Barcode</option>
+                  <option value="RFID">RFID</option>
+                  <option value="HUID">HUID</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Barcode Value
+                </label>
+                <input
+                  type="text"
+                  name="barcode_value"
+                  value={formData.barcode_value}
+                  onChange={handleInputChange}
+                  placeholder="Scan / enter barcode"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  RFID Tag ID
+                </label>
+                <input
+                  type="text"
+                  name="rfid_tag_id"
+                  value={formData.rfid_tag_id}
+                  onChange={handleInputChange}
+                  placeholder="EPC / RFID ID"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Vault Location
+                </label>
+                <select
+                  name="vault_location"
+                  value={formData.vault_location}
+                  onChange={handleInputChange}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
+                >
+                  <option value="MAIN_VAULT">Main Vault</option>
+                  <option value="SHOWROOM">Showroom</option>
+                  <option value="SAFE">Safe</option>
+                  <option value="EXHIBITION">Exhibition</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Common General Fields */}
           <div className="space-y-4">
             <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
               General Item Information
@@ -550,9 +644,15 @@ export const ItemFormModal = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-amber-900 mb-1">
-                    Gross Weight (g) *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-semibold text-amber-900">
+                      Gross Weight (g) *
+                    </label>
+                    <ScaleReadButton
+                      currentValue={formData.gross_weight}
+                      onWeight={(w) => setFormData((p) => ({ ...p, gross_weight: w }))}
+                    />
+                  </div>
                   <input
                     type="number"
                     step="0.001"
@@ -565,9 +665,15 @@ export const ItemFormModal = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-amber-900 mb-1">
-                    Net Weight (g) *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-semibold text-amber-900">
+                      Net Weight (g) *
+                    </label>
+                    <ScaleReadButton
+                      currentValue={formData.net_weight}
+                      onWeight={(w) => setFormData((p) => ({ ...p, net_weight: w }))}
+                    />
+                  </div>
                   <input
                     type="number"
                     step="0.001"
@@ -868,9 +974,15 @@ export const ItemFormModal = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                 <div>
-                  <label className="block text-[11px] font-semibold text-indigo-900 mb-1">
-                    Carat Weight (cts) *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-semibold text-indigo-900">
+                      Carat Weight (cts) *
+                    </label>
+                    <ScaleReadButton
+                      currentValue={formData.carat_weight}
+                      onWeight={(w) => setFormData((p) => ({ ...p, carat_weight: w }))}
+                    />
+                  </div>
                   <input
                     type="number"
                     step="0.001"
@@ -909,6 +1021,87 @@ export const ItemFormModal = ({
                     className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-mono uppercase text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
+              </div>
+
+              {/* Loose Stone Parcel / Melee Lot */}
+              <div className="pt-3 border-t border-indigo-200/70 space-y-3">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-indigo-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(formData.is_parcel)}
+                    onChange={(e) => setFormData((p) => ({ ...p, is_parcel: e.target.checked }))}
+                    className="rounded border-indigo-300"
+                  />
+                  <span>Loose Stone Parcel / Melee Lot (Uncertified Bulk Tracking)</span>
+                </label>
+
+                {formData.is_parcel && (
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-indigo-900 mb-1">Lot Code</label>
+                      <input
+                        type="text"
+                        name="lot_code"
+                        value={formData.lot_code}
+                        onChange={handleInputChange}
+                        placeholder="e.g. LOT-MELEE-01"
+                        className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-mono uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-indigo-900 mb-1">Pcs Balance</label>
+                      <input
+                        type="number"
+                        step="1"
+                        name="pcs_balance"
+                        value={formData.pcs_balance}
+                        onChange={handleInputChange}
+                        placeholder="e.g. 250"
+                        className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-indigo-900 mb-1">Carat Balance (ct)</label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        name="carat_balance"
+                        value={formData.carat_balance}
+                        onChange={handleInputChange}
+                        placeholder="e.g. 4.850"
+                        className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-indigo-900 mb-1">Avg Rate / ct ({activeShop?.currency_symbol || '₹'})</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        name="avg_rate_per_ct"
+                        value={formData.avg_rate_per_ct}
+                        onChange={handleInputChange}
+                        placeholder="e.g. 18500"
+                        className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Read-only BOM Costing Snapshot (from Production) */}
+          {initialItem?.cost_breakdown_snapshot && (
+            <div className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-2 text-xs">
+              <div className="font-semibold text-neutral-800 uppercase tracking-wider text-[11px]">
+                Read-Only BOM Costing Snapshot (Synced from Production)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-[11px]">
+                <div>Metal: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.metal_cost || 0).toLocaleString()}</div>
+                <div>Stones: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.stone_cost || 0).toLocaleString()}</div>
+                <div>Comp: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.component_cost || 0).toLocaleString()}</div>
+                <div>Labour: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.labour_cost || 0).toLocaleString()}</div>
+                <div className="font-semibold text-amber-800">Total: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.total_cost || 0).toLocaleString()}</div>
               </div>
             </div>
           )}

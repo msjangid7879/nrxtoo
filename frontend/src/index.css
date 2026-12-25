@@ -33,3 +33,23 @@
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
+
+@keyframes nrxtoo-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-nrxtoo-marquee {
+  display: flex;
+  width: max-content;
+  animation: nrxtoo-marquee 42s linear infinite;
+  will-change: transform;
+}
+
+.animate-nrxtoo-marquee.is-paused {
+  animation-play-state: paused;
+}

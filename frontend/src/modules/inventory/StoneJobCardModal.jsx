@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, AlertTriangle, Download } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
+import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
 
 export const StoneJobCardModal = ({ isOpen, onClose, mode = 'issue', materialType = 'STONE', stoneItems = [], preselectedItem, onSuccess }) => {
   const [jobs, setJobs] = useState([]);
@@ -335,7 +336,10 @@ export const StoneJobCardModal = ({ isOpen, onClose, mode = 'issue', materialTyp
                 <input type="number" min="0" required value={pcs} onChange={(e) => setPcs(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
               </div>
               <div>
-                <label className="block font-medium text-neutral-700 mb-1">Carat Wt (ct)</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-medium text-neutral-700">Carat Wt (ct)</label>
+                  <ScaleReadButton currentValue={caratWt} onWeight={setCaratWt} />
+                </div>
                 <input type="number" step="0.001" value={caratWt} onChange={(e) => setCaratWt(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
               </div>
             </div>

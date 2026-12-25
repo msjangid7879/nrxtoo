@@ -21,6 +21,9 @@ import {
   HardDrive,
   ArrowUpRight,
   ArrowDownLeft,
+  QrCode,
+  ArrowLeftRight,
+  Coins,
 } from 'lucide-react';
 
 export const getInventoryNavItems = ({ enabledTypes = [], items = [], hasProductionAccess = false } = {}) => {
@@ -35,6 +38,9 @@ export const getInventoryNavItems = ({ enabledTypes = [], items = [], hasProduct
     })),
     { id: 'SALES', label: 'Sales', icon: ArrowUpRight },
     { id: 'PURCHASES', label: 'Purchase', icon: ArrowDownLeft },
+    { id: 'STOCK_AUDIT', label: 'Stock Audit', icon: QrCode },
+    { id: 'VAULT_TRANSFERS', label: 'Vault Transfers', icon: ArrowLeftRight },
+    { id: 'OLD_GOLD', label: 'Old Gold', icon: Coins },
     ...(hasToolsEnabled ? [{ id: 'TOOLS_REG', label: 'Tools Register', icon: ClipboardList }] : []),
     ...(hasProductionAccess
       ? [

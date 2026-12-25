@@ -1,4 +1,5 @@
 import { query } from '../../database/db.js';
+import { ensureInventoryOpsTables } from './inventoryOpsController.js';
 
 const toTypeKey = (category) => String(category || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
 
@@ -13,8 +14,9 @@ const hasCategoryPermission = (user, category, action = 'view') => {
 
 export const getInventoryItems = async (req, res) => {
   try {
+    await ensureInventoryOpsTables();
     const shopId = req.shopId;
-    const { category, search, status, sort_by = 'created_at', sort_dir = 'DESC' } = req.query;
+    const { category, search, status, location, sort_by = 'created_at', sort_dir = 'DESC' } = req.query;
 
     let sql = `SELECT * FROM inventory_items WHERE shop_id = $1`;
     const params = [shopId];
@@ -32,12 +34,21 @@ export const getInventoryItems = async (req, res) => {
       paramIndex++;
     }
 
+    if (location && ['MAIN_VAULT', 'SHOWROOM', 'SAFE', 'EXHIBITION'].includes(location)) {
+      sql += ` AND COALESCE(vault_location, 'MAIN_VAULT') = $${paramIndex}`;
+      params.push(location);
+      paramIndex++;
+    }
+
     if (search && String(search).trim()) {
       const term = `%${String(search).trim()}%`;
       sql += ` AND (
         sku ILIKE $${paramIndex} OR 
         name ILIKE $${paramIndex} OR 
         huid_hallmark ILIKE $${paramIndex} OR 
+        barcode_value ILIKE $${paramIndex} OR
+        rfid_tag_id ILIKE $${paramIndex} OR
+        lot_code ILIKE $${paramIndex} OR
         lab_certificate_no ILIKE $${paramIndex} OR
         stone_type ILIKE $${paramIndex} OR
         metal_type ILIKE $${paramIndex}
@@ -167,7 +178,20 @@ export const createInventoryItem = async (req, res) => {
       });
     }
 
+    await ensureInventoryOpsTables();
     await query(`ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_category_check`);
+
+    const {
+      barcode_value = null,
+      rfid_tag_id = null,
+      tag_type = 'NONE',
+      vault_location = 'MAIN_VAULT',
+      lot_code = null,
+      is_parcel = false,
+      pcs_balance = 0,
+      carat_balance = 0,
+      avg_rate_per_ct = 0,
+    } = req.body || {};
 
     const stockNum = parseFloat(current_stock) || 0;
     const minStockNum = parseFloat(minimum_stock) || 1;
@@ -185,12 +209,16 @@ export const createInventoryItem = async (req, res) => {
         id, shop_id, sku, name, category, description, image_url,
         cost_price, selling_price, current_stock, minimum_stock, unit, status,
         metal_type, purity, gross_weight, net_weight, stone_weight, making_charges, huid_hallmark,
-        stone_type, shape_cut, color, clarity, carat_weight, treatment_origin, lab_certificate_no
+        stone_type, shape_cut, color, clarity, carat_weight, treatment_origin, lab_certificate_no,
+        barcode_value, rfid_tag_id, tag_type, vault_location,
+        lot_code, is_parcel, pcs_balance, carat_balance, avg_rate_per_ct
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7,
         $8, $9, $10, $11, $12, $13,
         $14, $15, $16, $17, $18, $19, $20,
-        $21, $22, $23, $24, $25, $26, $27
+        $21, $22, $23, $24, $25, $26, $27,
+        $28, $29, $30, $31,
+        $32, $33, $34, $35, $36
       ) RETURNING *
     `;
 
@@ -222,6 +250,15 @@ export const createInventoryItem = async (req, res) => {
       category === 'Stones' ? (carat_weight ? parseFloat(carat_weight) : null) : null,
       category === 'Stones' ? treatment_origin || null : null,
       category === 'Stones' ? (lab_certificate_no ? lab_certificate_no.toUpperCase().trim() : null) : null,
+      barcode_value ? String(barcode_value).trim() : null,
+      rfid_tag_id ? String(rfid_tag_id).trim() : null,
+      tag_type || 'NONE',
+      vault_location || 'MAIN_VAULT',
+      lot_code ? String(lot_code).toUpperCase().trim() : null,
+      Boolean(is_parcel),
+      parseFloat(pcs_balance) || 0,
+      parseFloat(carat_balance) || 0,
+      parseFloat(avg_rate_per_ct) || 0,
     ];
 
     const result = await query(insertSql, values);
@@ -308,6 +345,15 @@ export const updateInventoryItem = async (req, res) => {
         carat_weight = COALESCE($21, carat_weight),
         treatment_origin = COALESCE($22, treatment_origin),
         lab_certificate_no = COALESCE($23, lab_certificate_no),
+        barcode_value = COALESCE($26, barcode_value),
+        rfid_tag_id = COALESCE($27, rfid_tag_id),
+        tag_type = COALESCE($28, tag_type),
+        vault_location = COALESCE($29, vault_location),
+        lot_code = COALESCE($30, lot_code),
+        is_parcel = COALESCE($31, is_parcel),
+        pcs_balance = COALESCE($32, pcs_balance),
+        carat_balance = COALESCE($33, carat_balance),
+        avg_rate_per_ct = COALESCE($34, avg_rate_per_ct),
         updated_at = NOW()
       WHERE id = $24 AND shop_id = $25
       RETURNING *
@@ -339,6 +385,15 @@ export const updateInventoryItem = async (req, res) => {
       lab_certificate_no ? lab_certificate_no.toUpperCase().trim() : null,
       id,
       shopId,
+      req.body?.barcode_value !== undefined ? (req.body.barcode_value ? String(req.body.barcode_value).trim() : null) : null,
+      req.body?.rfid_tag_id !== undefined ? (req.body.rfid_tag_id ? String(req.body.rfid_tag_id).trim() : null) : null,
+      req.body?.tag_type || null,
+      req.body?.vault_location || null,
+      req.body?.lot_code !== undefined ? (req.body.lot_code ? String(req.body.lot_code).toUpperCase().trim() : null) : null,
+      req.body?.is_parcel !== undefined ? Boolean(req.body.is_parcel) : null,
+      req.body?.pcs_balance !== undefined ? parseFloat(req.body.pcs_balance) : null,
+      req.body?.carat_balance !== undefined ? parseFloat(req.body.carat_balance) : null,
+      req.body?.avg_rate_per_ct !== undefined ? parseFloat(req.body.avg_rate_per_ct) : null,
     ];
 
     const result = await query(updateSql, values);

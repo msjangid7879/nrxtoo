@@ -174,6 +174,41 @@ export const uploadShopFiles = async (req, res, next) => {
   }
 };
 
+const STORAGE_QUOTA_GB_MAP = {
+  storage_free: 5,
+  storage_25: 25,
+  storage_100: 100,
+  storage_500: 500,
+};
+
+const getShopStorageQuota = async (shopId) => {
+  await ensureFilesTables();
+  let tierId = 'storage_free';
+  try {
+    const shopRes = await query(`SELECT selected_storage_tier FROM shops WHERE id = $1`, [shopId]);
+    if (shopRes.rows[0]?.selected_storage_tier) {
+      tierId = shopRes.rows[0].selected_storage_tier;
+    }
+  } catch (_colMissing) {
+    // fallback if column not yet migrated
+  }
+  const quotaGb = STORAGE_QUOTA_GB_MAP[tierId] || 5;
+  const quotaBytes = quotaGb * 1024 * 1024 * 1024;
+  const usageRes = await query(
+    `SELECT COALESCE(SUM(size_bytes), 0)::bigint AS used_bytes FROM shop_files WHERE shop_id = $1`,
+    [shopId]
+  );
+  const usedBytes = Number(usageRes.rows[0]?.used_bytes || 0);
+  const percentUsed = Math.min(100, Number(((usedBytes / quotaBytes) * 100).toFixed(2)));
+  return {
+    used_bytes: usedBytes,
+    quota_gb: quotaGb,
+    quota_bytes: quotaBytes,
+    percent_used: percentUsed,
+    plan_label: `${quotaGb} GB Plan`,
+  };
+};
+
 export const listShopFiles = async (req, res, next) => {
   try {
     await ensureFilesTables();
@@ -214,6 +249,8 @@ export const listShopFiles = async (req, res, next) => {
       [shopId]
     );
 
+    const quota = await getShopStorageQuota(shopId);
+
     res.json({
       success: true,
       files: filesRes.rows,
@@ -224,6 +261,7 @@ export const listShopFiles = async (req, res, next) => {
         inventory_sku_count: 0,
         production_count: 0,
       },
+      quota,
     });
   } catch (err) {
     next(err);
@@ -261,6 +299,7 @@ export const getFilesConfig = async (req, res, next) => {
   try {
     const driverConfig = await getShopDriverConfig(req.shopId);
     const writability = await checkStorageWritability(driverConfig);
+    const quota = await getShopStorageQuota(req.shopId);
     res.json({
       success: true,
       config: {
@@ -275,6 +314,7 @@ export const getFilesConfig = async (req, res, next) => {
         s3_credentials_configured: Boolean(process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY),
         allowed_modules: ALLOWED_MODULES,
         writability,
+        quota,
       },
     });
   } catch (err) {

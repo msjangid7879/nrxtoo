@@ -26,6 +26,12 @@ import { SaleModal } from './SaleModal.jsx';
 import { ShopProfileModal } from './ShopProfileModal.jsx';
 import { StoneJobCardModal } from './StoneJobCardModal.jsx';
 import { ToolDepartmentModal } from './ToolDepartmentModal.jsx';
+import {
+  OldGoldExchangePanel,
+  StockAuditPanel,
+  VAULT_LOCATIONS,
+  VaultTransferPanel,
+} from './InventoryOpsPanels.jsx';
 
 export const InventoryDashboard = () => {
   const { user, activeShop, enabledModules, hasRole, hasPermission } = useAuth();
@@ -67,6 +73,7 @@ export const InventoryDashboard = () => {
     return t;
   });
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [locationFilter, setLocationFilter] = useState('ALL');
 
   const canShowProductionControls = hasProductionModuleAccess({
     enabledModules,
@@ -98,6 +105,9 @@ export const InventoryDashboard = () => {
       activeCategoryTab !== 'SALES' &&
       activeCategoryTab !== 'PURCHASES' &&
       activeCategoryTab !== 'TOOLS_REG' &&
+      activeCategoryTab !== 'STOCK_AUDIT' &&
+      activeCategoryTab !== 'VAULT_TRANSFERS' &&
+      activeCategoryTab !== 'OLD_GOLD' &&
       !(canShowProductionControls && (activeCategoryTab === 'STONE_REG' || activeCategoryTab === 'METAL_REG')) &&
       !enabledTypes.some((t) => t.label === activeCategoryTab)
     ) {
@@ -175,11 +185,15 @@ export const InventoryDashboard = () => {
   const filteredItems = items.filter((item) => {
     if (activeCategoryTab !== 'ALL' && activeCategoryTab !== 'DASHBOARD' && item.category !== activeCategoryTab) return false;
     if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
+    if (locationFilter !== 'ALL' && (item.vault_location || 'MAIN_VAULT') !== locationFilter) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       return (
         item.sku.toLowerCase().includes(q) ||
         item.name.toLowerCase().includes(q) ||
+        (item.barcode_value && item.barcode_value.toLowerCase().includes(q)) ||
+        (item.rfid_tag_id && item.rfid_tag_id.toLowerCase().includes(q)) ||
+        (item.lot_code && item.lot_code.toLowerCase().includes(q)) ||
         (item.huid_hallmark && item.huid_hallmark.toLowerCase().includes(q)) ||
         (item.lab_certificate_no && item.lab_certificate_no.toLowerCase().includes(q)) ||
         (item.stone_type && item.stone_type.toLowerCase().includes(q)) ||
@@ -682,6 +696,12 @@ export const InventoryDashboard = () => {
               </div>
             );
           })()
+        ) : activeCategoryTab === 'STOCK_AUDIT' ? (
+          <StockAuditPanel items={items} onRefresh={fetchData} />
+        ) : activeCategoryTab === 'VAULT_TRANSFERS' ? (
+          <VaultTransferPanel items={items} onSuccess={fetchData} />
+        ) : activeCategoryTab === 'OLD_GOLD' ? (
+          <OldGoldExchangePanel currency={currency} />
         ) : (activeCategoryTab === 'STONE_REG' || activeCategoryTab === 'METAL_REG') && canShowProductionControls ? (
           <StoneJobCardModal
             isOpen={true}
@@ -818,13 +838,27 @@ export const InventoryDashboard = () => {
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search SKU, name, HUID, cert #, metal..."
+                    placeholder="Search SKU, name, barcode, RFID, HUID..."
                     className="w-full pl-9 pr-4 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-800 focus:outline-none focus:border-amber-700"
                   />
                   <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-2.5" />
                 </div>
 
                 <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="text-neutral-400 text-[11px]">Vault:</span>
+                    <select
+                      value={locationFilter}
+                      onChange={(e) => setLocationFilter(e.target.value)}
+                      className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-700 focus:outline-none focus:border-amber-700"
+                    >
+                      <option value="ALL">All Locations</option>
+                      {VAULT_LOCATIONS.map((l) => (
+                        <option key={l.id} value={l.id}>{l.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
                   <div className="flex items-center gap-1.5 text-xs">
                     <span className="text-neutral-400 text-[11px]">Status:</span>
                     <select

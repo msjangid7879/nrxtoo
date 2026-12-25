@@ -48,6 +48,13 @@ export const FilesModulePage = () => {
     inventory_sku_count: 0,
     production_count: 0,
   });
+  const [quota, setQuota] = useState({
+    used_bytes: 0,
+    quota_gb: 5,
+    quota_bytes: 5 * 1024 * 1024 * 1024,
+    percent_used: 0,
+    plan_label: '5 GB Plan',
+  });
   const [config, setConfig] = useState(null);
   const [configForm, setConfigForm] = useState({
     driver_mode: 'LOCAL_DEV',
@@ -79,9 +86,11 @@ export const FilesModulePage = () => {
       if (filesRes.success) {
         setFiles(filesRes.files || []);
         setStats(filesRes.stats || {});
+        if (filesRes.quota) setQuota(filesRes.quota);
       }
       if (cfgRes.success && cfgRes.config) {
         setConfig(cfgRes.config);
+        if (cfgRes.config.quota) setQuota(cfgRes.config.quota);
         setConfigForm({
           driver_mode: cfgRes.config.driver_mode || 'LOCAL_DEV',
           public_base_url: cfgRes.config.public_base_url || '',
@@ -247,9 +256,17 @@ export const FilesModulePage = () => {
               </div>
 
               <div className="bg-white p-4 rounded-2xl border border-neutral-200">
-                <span className="text-[11px] font-medium text-neutral-500 block">Total Shop Files</span>
-                <span className="text-2xl font-semibold text-neutral-900 mt-1 block">{stats.total_count || 0}</span>
-                <p className="text-[11px] text-neutral-400 mt-1">{formatBytes(stats.total_bytes)} used</p>
+                <span className="text-[11px] font-medium text-neutral-500 block">Storage Quota ({quota.plan_label})</span>
+                <div className="flex items-baseline justify-between mt-1">
+                  <span className="text-lg font-semibold text-neutral-900">{formatBytes(quota.used_bytes)}</span>
+                  <span className="text-[11px] text-neutral-500">/ {quota.quota_gb} GB ({quota.percent_used}%)</span>
+                </div>
+                <div className="w-full h-1.5 bg-neutral-100 rounded-full overflow-hidden mt-2">
+                  <div
+                    className={`h-full rounded-full ${quota.percent_used >= 90 ? 'bg-rose-600' : 'bg-amber-700'}`}
+                    style={{ width: `${Math.min(100, Math.max(quota.used_bytes > 0 ? 2 : 0, quota.percent_used))}%` }}
+                  />
+                </div>
               </div>
 
               <div className="bg-white p-4 rounded-2xl border border-neutral-200">
@@ -553,6 +570,21 @@ export const FilesModulePage = () => {
                   </div>
                 </div>
               )}
+
+              <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-neutral-800">Plan Storage Usage ({quota.plan_label})</span>
+                  <span className="font-mono text-neutral-600">
+                    {formatBytes(quota.used_bytes)} / {quota.quota_gb} GB ({quota.percent_used}%)
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-neutral-200 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${quota.percent_used >= 90 ? 'bg-rose-600' : 'bg-amber-700'}`}
+                    style={{ width: `${Math.min(100, Math.max(quota.used_bytes > 0 ? 2 : 0, quota.percent_used))}%` }}
+                  />
+                </div>
+              </div>
 
               <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200 text-xs space-y-1">
                 <div className="flex items-center gap-1.5 font-medium text-neutral-800">

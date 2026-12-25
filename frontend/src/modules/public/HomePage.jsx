@@ -17,6 +17,9 @@ import {
   X,
   FolderOpen,
   HardDrive,
+  Pause,
+  Scale,
+  QrCode,
 } from 'lucide-react';
 import { PublicNavbar } from './PublicNavbar.jsx';
 import { PublicFooter } from './PublicFooter.jsx';
@@ -98,6 +101,8 @@ export const HomePage = ({ scrollTo }) => {
   const [billingCycle, setBillingCycle] = useState('monthly'); // 'monthly' | 'yearly'
   const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
   const [demoTab, setDemoTab] = useState('inventory');
+  const [isMarqueePinnedPaused, setIsMarqueePinnedPaused] = useState(false);
+  const [isMarqueeHovered, setIsMarqueeHovered] = useState(false);
   const stripRef = useRef(null);
 
   useEffect(() => {
@@ -158,26 +163,27 @@ export const HomePage = ({ scrollTo }) => {
     <div className="min-h-screen bg-neutral-50 text-neutral-900 flex flex-col font-sans">
       <PublicNavbar />
 
-      {/* Minimalist Hero */}
-      <section className="bg-white border-b border-neutral-200 pt-14 pb-16 lg:pt-20 lg:pb-24">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 text-center space-y-5">
+      {/* Minimalist High-Converting Hero */}
+      <section className="relative overflow-hidden bg-white border-b border-neutral-200 pt-14 pb-16 lg:pt-20 lg:pb-20">
+        <div className="pointer-events-none absolute inset-x-0 -top-24 h-72 bg-gradient-to-b from-amber-50/70 via-amber-50/20 to-transparent" />
+        <div className="relative max-w-5xl mx-auto px-4 sm:px-6 text-center space-y-5">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
             <Sparkles className="w-3.5 h-3.5" />
             <span>{FREE_TRIAL_DAYS}-Day Full-Access Free Trial • No Card Required</span>
           </div>
 
           <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold text-neutral-900 font-serif tracking-tight leading-tight">
-            Focused software for fine jewellery showrooms and gemstone ateliers.
+            Operating software built for fine jewellery showrooms &amp; gemstone ateliers.
           </h1>
 
           <p className="text-base sm:text-lg text-neutral-500 max-w-2xl mx-auto leading-relaxed">
-            Unite hallmark HUID inventory, user and role administration, Senior/Junior HR management, VIP client catalogues, custom process flows (FMS), GST invoicing, and your online storefront in one clean workspace.
+            Unite Barcode/RFID vault audits, multi-vault stock transfers, Old Gold exchange, karigar WIP job cards, BOM costing, digital scale input, GST billing, and your boutique storefront in one workspace.
           </p>
 
-          <div className="pt-4 flex flex-col sm:flex-row items-center justify-center gap-3">
+          <div className="pt-3 flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
               to="/signup?plan=trial&bundle=all"
-              className="w-full sm:w-auto px-7 py-3 bg-amber-700 hover:bg-amber-800 text-white font-medium text-xs rounded-xl transition-colors flex items-center justify-center gap-2"
+              className="w-full sm:w-auto px-7 py-3 bg-amber-700 hover:bg-amber-800 text-white font-medium text-xs rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2"
             >
               <span>Start {FREE_TRIAL_DAYS}-Day Free Trial</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -200,66 +206,121 @@ export const HomePage = ({ scrollTo }) => {
             </Link>
           </div>
           <p className="text-[11px] text-neutral-400">
-            Full access to all modules for {FREE_TRIAL_DAYS} days. No upfront card charge — pick your bundle anytime.
+            Full access to all 11 modules for {FREE_TRIAL_DAYS} days. No upfront card charge — pick your bundle anytime.
           </p>
+
+          {/* Compact Hardware & Precision Capabilities Strip */}
+          <div className="pt-6 grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-4xl mx-auto text-left">
+            <div className="p-3.5 rounded-2xl bg-neutral-50/90 border border-neutral-200/90 flex items-start gap-3">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                <QrCode className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-neutral-900">Barcode/RFID &amp; Multi-Vault</div>
+                <div className="text-[11px] text-neutral-500 mt-0.5">Stock audits, loose stone parcels, transfers &amp; Old Gold bucket.</div>
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-neutral-50/90 border border-neutral-200/90 flex items-start gap-3">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                <Scale className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-neutral-900">Weighing Scale Bridge</div>
+                <div className="text-[11px] text-neutral-500 mt-0.5">Read Gross, Stone &amp; Net weights directly across Inventory &amp; Production.</div>
+              </div>
+            </div>
+            <div className="p-3.5 rounded-2xl bg-neutral-50/90 border border-neutral-200/90 flex items-start gap-3">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                <GitBranch className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-neutral-900">WIP, BOM &amp; Refinery Recovery</div>
+                <div className="text-[11px] text-neutral-500 mt-0.5">CAD/WAX to Hallmarking routing, SKU cost snapshots &amp; loss tracking.</div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* NRXTOO Includes: Interactive Module Strip */}
-      <section className="py-10 bg-neutral-50/70 border-b border-neutral-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-6">
-          <div className="flex items-center justify-between">
+      {/* NRXTOO Includes: Single-Line Smooth-Scrolling Marquee */}
+      <section className="py-10 bg-neutral-50/80 border-b border-neutral-200">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 space-y-5">
+          <div className="flex items-center justify-between gap-3">
             <span className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
               NRXTOO includes:
             </span>
-            <div className="flex items-center gap-1.5 sm:hidden">
-              <button
-                type="button"
-                onClick={() => stripRef.current?.scrollBy({ left: -200, behavior: 'smooth' })}
-                className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-600 cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => stripRef.current?.scrollBy({ left: 200, behavior: 'smooth' })}
-                className="p-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-600 cursor-pointer"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setIsMarqueePinnedPaused((p) => !p)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                isMarqueePinnedPaused
+                  ? 'bg-amber-50 border-amber-300 text-amber-800'
+                  : 'bg-white border-neutral-200 text-neutral-600 hover:text-neutral-900'
+              }`}
+            >
+              {isMarqueePinnedPaused ? (
+                <>
+                  <Play className="w-3 h-3" />
+                  <span>Paused • Resume Marquee</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="w-3 h-3" />
+                  <span>Pause Marquee</span>
+                </>
+              )}
+            </button>
           </div>
 
-          {/* Responsive Wrapped Module Grid */}
+          {/* Single Horizontal Marquee with Gradient Edge Fades */}
           <div
             ref={stripRef}
-            className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5"
+            onMouseEnter={() => setIsMarqueeHovered(true)}
+            onMouseLeave={() => setIsMarqueeHovered(false)}
+            className="relative overflow-hidden py-1"
           >
-            {PRODUCTS_DATA.map((prod) => {
-              const isActive = activeSlug === prod.slug;
-              return (
-                <button
-                  key={prod.slug}
-                  type="button"
-                  onMouseEnter={() => setActiveSlug(prod.slug)}
-                  onClick={() => setActiveSlug(prod.slug)}
-                  className={`flex flex-col items-center justify-center gap-2 px-2.5 py-3 rounded-xl min-w-0 transition-all cursor-pointer ${
-                    isActive
-                      ? 'bg-white border border-amber-700/40 shadow-xs text-amber-700'
-                      : 'text-neutral-500 hover:text-neutral-900 hover:bg-white/60 border border-transparent'
-                  }`}
-                >
-                  <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                    isActive ? 'bg-amber-50 text-amber-700' : 'bg-white border border-neutral-200 text-neutral-700'
-                  }`}>
-                    {getProductIcon(prod.iconName || prod.icon)}
-                  </div>
-                  <span className="text-[11px] font-medium whitespace-normal leading-tight text-center break-words">
-                    {prod.shortTitle || prod.title || prod.name}
-                  </span>
-                </button>
-              );
-            })}
+            <div className="pointer-events-none absolute inset-y-0 left-0 w-12 bg-gradient-to-r from-neutral-50 to-transparent z-10" />
+            <div className="pointer-events-none absolute inset-y-0 right-0 w-12 bg-gradient-to-l from-neutral-50 to-transparent z-10" />
+
+            <div
+              className={`animate-nrxtoo-marquee gap-3 ${
+                isMarqueePinnedPaused || isMarqueeHovered ? 'is-paused' : ''
+              }`}
+            >
+              {[...PRODUCTS_DATA, ...PRODUCTS_DATA].map((prod, idx) => {
+                const isActive = activeSlug === prod.slug;
+                return (
+                  <button
+                    key={`${prod.slug}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      if (isActive && isMarqueePinnedPaused) {
+                        setIsMarqueePinnedPaused(false);
+                      } else {
+                        setActiveSlug(prod.slug);
+                        setIsMarqueePinnedPaused(true);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-2.5 px-4 py-2.5 rounded-full whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-white border-amber-700/60 shadow-xs text-amber-800'
+                        : 'bg-white/90 border-neutral-200 text-neutral-700 hover:border-amber-700/40 hover:text-neutral-900'
+                    }`}
+                  >
+                    <span
+                      className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                        isActive ? 'bg-amber-50 text-amber-700' : 'bg-neutral-100 text-neutral-700'
+                      }`}
+                    >
+                      {getProductIcon(prod.iconName || prod.icon)}
+                    </span>
+                    <span className="text-xs font-medium">
+                      {prod.shortTitle || prod.title || prod.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Active Module Highlight Card */}

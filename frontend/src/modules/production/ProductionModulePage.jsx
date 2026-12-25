@@ -20,17 +20,61 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
 import { uploadShopFiles } from '../../utils/filesService.js';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
+import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
+import { hasProductionModuleAccess } from '../../utils/moduleAccess.js';
+
+const WIP_STAGES = [
+  'CAD/WAX',
+  'CASTING',
+  'FILING',
+  'SETTING',
+  'POLISHING',
+  'QC',
+  'HALLMARKING',
+];
 import { JobCardPanel } from '../fms/JobCardPanel.jsx';
 import { JobStatusPanel } from './JobStatusPanel.jsx';
 
 export const ProductionModulePage = () => {
-  const { activeShop } = useAuth();
+  const { user, activeShop, enabledModules, hasPermission } = useAuth();
+  const canAccessProduction = hasProductionModuleAccess({
+    enabledModules,
+    activeShop,
+    user,
+    hasPermission,
+  });
   const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'floor' | 'job_status' | 'registers' | 'jobs' | 'orders' | 'bom' | 'processes'
   const [processes, setProcesses] = useState([]);
   const [boms, setBoms] = useState([]);
   const [orders, setOrders] = useState([]);
   const [orderItems, setOrderItems] = useState([]);
   const [jobs, setJobs] = useState([]);
+  const [wipRoutes, setWipRoutes] = useState([]);
+  const [lossRefineryBatches, setLossRefineryBatches] = useState([]);
+  const [wipForm, setWipForm] = useState({
+    stage_code: 'CAD/WAX',
+    karigar_name: '',
+    department: 'Workshop',
+    issued_wt: '',
+    returned_wt: '',
+    pending_pcs: '1',
+    status: 'IN_PROGRESS',
+    notes: '',
+  });
+  const [refineryForm, setRefineryForm] = useState({
+    batch_type: 'LOSS_ENTRY',
+    karigar_name: '',
+    melting_loss_wt: '',
+    ghat_wastage_wt: '',
+    breakage_wt: '',
+    scrap_sent_wt: '',
+    tested_touch_pct: '99.5',
+    recovered_fine_wt: '',
+    target_bucket: 'Metals & Components',
+    inventory_item_id: '',
+    notes: '',
+  });
+  const [refineryMsg, setRefineryMsg] = useState('');
   const [inventoryItems, setInventoryItems] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
   const [search, setSearch] = useState('');
@@ -67,6 +111,7 @@ export const ProductionModulePage = () => {
     fine_wt: '',
     wastage_pct: '',
     labour_rate: '',
+    metal_rate_per_g: '',
     default_process_ids: [],
     stone_bom: [],
     component_bom: [],
@@ -152,6 +197,8 @@ export const ProductionModulePage = () => {
           setOrders(res.orders || []);
           setOrderItems(res.order_items || []);
           setJobs(res.jobs || []);
+          setWipRoutes(res.wip_routes || []);
+          setLossRefineryBatches(res.loss_refinery || []);
           if (!selectedJob && res.jobs?.length > 0) {
             setSelectedJob(res.jobs[0]);
           }
@@ -173,27 +220,10 @@ export const ProductionModulePage = () => {
   };
 
   useEffect(() => {
-    if (activeShop?.is_manufacturing_enabled) {
+    if (canAccessProduction) {
       loadAll();
     }
-  }, [activeShop?.is_manufacturing_enabled]);
-
-  if (!activeShop?.is_manufacturing_enabled) {
-    return (
-      <div className="min-h-screen bg-neutral-50 flex flex-col">
-        <TopNavBar currentModuleName="Production" />
-        <div className="flex-1 flex items-center justify-center p-6">
-          <div className="bg-white border border-neutral-200 rounded-2xl p-8 max-w-md text-center space-y-3">
-            <Lock className="w-8 h-8 text-neutral-400 mx-auto" />
-            <h2 className="text-sm font-semibold text-neutral-900">Manufacturing Module Disabled</h2>
-            <p className="text-xs text-neutral-500">
-              Enable <strong>Manufacturing Job Cards (FMS)</strong> inside Shop Profile &amp; Branding to unlock /production.
-            </p>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  }, [canAccessProduction]);
 
   const pendingOrderItems = useMemo(
     () => orderItems.filter((oi) => Number(oi.pcs || 1) > Number(oi.assigned_pcs || 0)),
@@ -212,6 +242,23 @@ export const ProductionModulePage = () => {
     );
   }, [jobs, search]);
 
+  if (!canAccessProduction) {
+    return (
+      <div className="min-h-screen bg-neutral-50 flex flex-col">
+        <TopNavBar currentModuleName="Production" />
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="bg-white border border-neutral-200 rounded-2xl p-8 max-w-md text-center space-y-3">
+            <Lock className="w-8 h-8 text-neutral-400 mx-auto" />
+            <h2 className="text-sm font-semibold text-neutral-900">Production Module Disabled</h2>
+            <p className="text-xs text-neutral-500">
+              Enable <strong>Production</strong> in Module Visibility and <strong>Manufacturing Job Cards (FMS)</strong> in Shop Profile to access /production.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const handleSaveProcess = async (e) => {
     e.preventDefault();
     const res = await apiRequest('/production/processes', {
@@ -224,11 +271,34 @@ export const ProductionModulePage = () => {
     }
   };
 
+  const computeBomCostSnapshot = (form) => {
+    const metal_cost = Math.round(Number(form.net_wt || 0) * Number(form.metal_rate_per_g || 0));
+    const stone_cost = Math.round(
+      (form.stone_bom || []).reduce((s, st) => s + Number(st.total_ct || 0) * Number(st.setting_rate || 0), 0)
+    );
+    const component_cost = Math.round(
+      (form.component_bom || []).reduce((s, cp) => s + Number(cp.qty || 0) * Number(cp.rate || 0), 0)
+    );
+    const labour_cost = Math.round(Number(form.labour_rate || 0));
+    return {
+      metal_cost,
+      stone_cost,
+      component_cost,
+      labour_cost,
+      total_cost: metal_cost + stone_cost + component_cost + labour_cost,
+      updated_at: new Date().toISOString(),
+    };
+  };
+
   const handleSaveBom = async (e) => {
     e.preventDefault();
+    const cost_breakdown_snapshot = computeBomCostSnapshot(bomForm);
     const res = await apiRequest('/production/boms', {
       method: 'POST',
-      body: JSON.stringify(bomForm),
+      body: JSON.stringify({
+        ...bomForm,
+        cost_breakdown_snapshot,
+      }),
     });
     if (res.success) {
       setBomForm(emptyBomForm);
@@ -508,6 +578,260 @@ export const ProductionModulePage = () => {
                     currentStageName={(selectedJob.process_sequence || [])[selectedJob.current_process_idx] || 'Stage'}
                     stages={selectedJob.process_sequence || []}
                   />
+
+                  {/* WIP Stage & Karigar Routing */}
+                  <div className="bg-white border border-neutral-200 rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-neutral-900">
+                          WIP Stage &amp; Karigar Routing ({selectedJob.job_no})
+                        </h3>
+                        <p className="text-xs text-neutral-500">
+                          Route job across CAD/WAX → CASTING → FILING → SETTING → POLISHING → QC → HALLMARKING
+                        </p>
+                      </div>
+                      {selectedJob.current_karigar && (
+                        <span className="text-[11px] px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900 font-medium">
+                          Active Karigar: {selectedJob.current_karigar}
+                        </span>
+                      )}
+                    </div>
+
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const res = await apiRequest(`/production/jobs/${selectedJob.id}/wip-route`, {
+                          method: 'POST',
+                          body: JSON.stringify(wipForm),
+                        });
+                        if (res.success) {
+                          setWipForm((p) => ({ ...p, issued_wt: '', returned_wt: '', notes: '' }));
+                          loadAll();
+                        }
+                      }}
+                      className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs"
+                    >
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 mb-1">WIP Stage *</label>
+                        <select value={wipForm.stage_code} onChange={(e) => setWipForm((p) => ({ ...p, stage_code: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50">
+                          {WIP_STAGES.map((st) => <option key={st} value={st}>{st}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 mb-1">Karigar / Artisan *</label>
+                        <input required placeholder="e.g. Ramesh Karigar" value={wipForm.karigar_name} onChange={(e) => setWipForm((p) => ({ ...p, karigar_name: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50" />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 mb-1">Department</label>
+                        <input placeholder="e.g. Setting Bench" value={wipForm.department} onChange={(e) => setWipForm((p) => ({ ...p, department: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50" />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 mb-1">Stage Status</label>
+                        <select value={wipForm.status} onChange={(e) => setWipForm((p) => ({ ...p, status: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50">
+                          <option value="IN_PROGRESS">IN_PROGRESS</option>
+                          <option value="COMPLETED">COMPLETED</option>
+                          <option value="QC_HOLD">QC_HOLD</option>
+                        </select>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-medium text-neutral-600">Issued Wt (g)</label>
+                          <ScaleReadButton currentValue={wipForm.issued_wt} onWeight={(w) => setWipForm((p) => ({ ...p, issued_wt: w }))} />
+                        </div>
+                        <input type="number" step="0.001" value={wipForm.issued_wt} onChange={(e) => setWipForm((p) => ({ ...p, issued_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-medium text-neutral-600">Returned Wt (g)</label>
+                          <ScaleReadButton currentValue={wipForm.returned_wt} onWeight={(w) => setWipForm((p) => ({ ...p, returned_wt: w }))} />
+                        </div>
+                        <input type="number" step="0.001" value={wipForm.returned_wt} onChange={(e) => setWipForm((p) => ({ ...p, returned_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 mb-1">Pending Pcs</label>
+                        <input type="number" step="1" value={wipForm.pending_pcs} onChange={(e) => setWipForm((p) => ({ ...p, pending_pcs: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                      </div>
+                      <div className="flex items-end">
+                        <button type="submit" className="w-full py-2 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer">
+                          Route WIP Stage
+                        </button>
+                      </div>
+                    </form>
+
+                    {wipRoutes.filter((r) => r.job_id === selectedJob.id).length > 0 && (
+                      <div className="overflow-x-auto pt-2 border-t border-neutral-100">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-neutral-50 text-[10px] uppercase text-neutral-500 border-b border-neutral-200">
+                              <th className="py-2 px-3">Stage</th>
+                              <th className="py-2 px-3">Karigar / Dept</th>
+                              <th className="py-2 px-3 text-right">Iss / Ret / Pending Wt</th>
+                              <th className="py-2 px-3">Started</th>
+                              <th className="py-2 px-3">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-neutral-100">
+                            {wipRoutes
+                              .filter((r) => r.job_id === selectedJob.id)
+                              .map((r) => (
+                                <tr key={r.id}>
+                                  <td className="py-2 px-3 font-mono font-semibold text-amber-800">{r.stage_code}</td>
+                                  <td className="py-2 px-3">{r.karigar_name} {r.department ? `(${r.department})` : ''}</td>
+                                  <td className="py-2 px-3 text-right font-mono">
+                                    {Number(r.issued_wt).toFixed(2)}g / {Number(r.returned_wt).toFixed(2)}g / <strong>{Number(r.pending_wt).toFixed(2)}g</strong>
+                                  </td>
+                                  <td className="py-2 px-3 text-neutral-500">{r.started_at ? new Date(r.started_at).toLocaleString('en-IN') : '—'}</td>
+                                  <td className="py-2 px-3">
+                                    <span className="px-2 py-0.5 rounded-full bg-neutral-100 text-[10px] font-semibold">{r.status}</span>
+                                  </td>
+                                </tr>
+                              ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Metal Loss, Touch & Refinery Recovery */}
+                  <div className="bg-white border border-neutral-200 rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-neutral-900">
+                          Metal Loss, Touch &amp; Refinery Recovery
+                        </h3>
+                        <p className="text-xs text-neutral-500">
+                          Record melting loss, karigar ghat/breakage, or post fine gold recovery atomically back into Inventory.
+                        </p>
+                      </div>
+                      {refineryMsg && <span className="text-xs text-emerald-700 font-medium">{refineryMsg}</span>}
+                    </div>
+
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setRefineryMsg('');
+                        const res = await apiRequest('/production/loss-refinery', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            job_id: selectedJob.id,
+                            job_no: selectedJob.job_no,
+                            ...refineryForm,
+                          }),
+                        });
+                        if (res.success) {
+                          setRefineryMsg(
+                            res.inventory_sync
+                              ? `Saved batch ${res.batch?.batch_no} & posted ${res.inventory_sync.added_wt || res.inventory_sync.new_stock}g to ${res.inventory_sync.bucket}.`
+                              : `Recorded loss batch ${res.batch?.batch_no}.`
+                          );
+                          setRefineryForm((p) => ({ ...p, melting_loss_wt: '', ghat_wastage_wt: '', breakage_wt: '', scrap_sent_wt: '', recovered_fine_wt: '', notes: '' }));
+                          loadAll();
+                        }
+                      }}
+                      className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs"
+                    >
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 mb-1">Entry Type</label>
+                        <select value={refineryForm.batch_type} onChange={(e) => setRefineryForm((p) => ({ ...p, batch_type: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50">
+                          <option value="LOSS_ENTRY">Melting / Ghat / Breakage Loss</option>
+                          <option value="FINE_GOLD_RECOVERY">FINE_GOLD_RECOVERY (Refinery)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 mb-1">Karigar</label>
+                        <input placeholder="Karigar name" value={refineryForm.karigar_name} onChange={(e) => setRefineryForm((p) => ({ ...p, karigar_name: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50" />
+                      </div>
+                      {refineryForm.batch_type === 'LOSS_ENTRY' ? (
+                        <>
+                          <div>
+                            <label className="block text-[11px] font-medium text-neutral-600 mb-1">Melting Loss (g)</label>
+                            <input type="number" step="0.001" value={refineryForm.melting_loss_wt} onChange={(e) => setRefineryForm((p) => ({ ...p, melting_loss_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-neutral-600 mb-1">Ghat / Wastage (g)</label>
+                            <input type="number" step="0.001" value={refineryForm.ghat_wastage_wt} onChange={(e) => setRefineryForm((p) => ({ ...p, ghat_wastage_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-neutral-600 mb-1">Breakage Wt (g)</label>
+                            <input type="number" step="0.001" value={refineryForm.breakage_wt} onChange={(e) => setRefineryForm((p) => ({ ...p, breakage_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div>
+                            <label className="block text-[11px] font-medium text-neutral-600 mb-1">Scrap Sent (g)</label>
+                            <input type="number" step="0.001" value={refineryForm.scrap_sent_wt} onChange={(e) => setRefineryForm((p) => ({ ...p, scrap_sent_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-neutral-600 mb-1">Tested Touch %</label>
+                            <input type="number" step="0.01" value={refineryForm.tested_touch_pct} onChange={(e) => setRefineryForm((p) => ({ ...p, tested_touch_pct: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-neutral-600 mb-1">Recovered Fine Wt (g)</label>
+                            <input type="number" step="0.001" placeholder="Auto from scrap × touch" value={refineryForm.recovered_fine_wt} onChange={(e) => setRefineryForm((p) => ({ ...p, recovered_fine_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-neutral-600 mb-1">Post Into Inventory Bucket</label>
+                            <select value={refineryForm.target_bucket} onChange={(e) => setRefineryForm((p) => ({ ...p, target_bucket: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50">
+                              <option value="Metals & Components">Metals &amp; Components</option>
+                              <option value="OLD_GOLD">OLD_GOLD Exchange Bucket</option>
+                            </select>
+                          </div>
+                          {refineryForm.target_bucket === 'Metals & Components' && (
+                            <div className="sm:col-span-2">
+                              <label className="block text-[11px] font-medium text-neutral-600 mb-1">Credit Existing Metal Item (or leave auto-create)</label>
+                              <select value={refineryForm.inventory_item_id} onChange={(e) => setRefineryForm((p) => ({ ...p, inventory_item_id: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50">
+                                <option value="">Auto-create new Refinery Fine Gold lot</option>
+                                {inventoryItems
+                                  .filter((it) => it.category === 'Metals & Components')
+                                  .map((it) => (
+                                    <option key={it.id} value={it.id}>{it.name} ({it.sku}) — Stock: {it.current_stock}</option>
+                                  ))}
+                              </select>
+                            </div>
+                          )}
+                        </>
+                      )}
+                      <div className="flex items-end">
+                        <button type="submit" className="w-full py-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white font-medium cursor-pointer">
+                          {refineryForm.batch_type === 'FINE_GOLD_RECOVERY' ? 'Post Recovery to Inventory' : 'Record Loss'}
+                        </button>
+                      </div>
+                    </form>
+
+                    {lossRefineryBatches.length > 0 && (
+                      <div className="overflow-x-auto pt-2 border-t border-neutral-100">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-neutral-50 text-[10px] uppercase text-neutral-500 border-b border-neutral-200">
+                              <th className="py-2 px-3">Batch</th>
+                              <th className="py-2 px-3">Type</th>
+                              <th className="py-2 px-3">Job / Karigar</th>
+                              <th className="py-2 px-3 text-right">Loss / Ghat</th>
+                              <th className="py-2 px-3 text-right">Touch / Recovered Fine</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-neutral-100">
+                            {lossRefineryBatches.slice(0, 8).map((b) => (
+                              <tr key={b.id}>
+                                <td className="py-2 px-3 font-mono font-semibold text-neutral-900">{b.batch_no}</td>
+                                <td className="py-2 px-3 text-[11px]">{b.batch_type}</td>
+                                <td className="py-2 px-3">{b.job_no || '—'} • {b.karigar_name || '—'}</td>
+                                <td className="py-2 px-3 text-right font-mono">
+                                  {Number(b.melting_loss_wt || 0).toFixed(3)}g / {Number(b.ghat_wastage_wt || 0).toFixed(3)}g
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-semibold text-amber-800">
+                                  {b.batch_type === 'FINE_GOLD_RECOVERY'
+                                    ? `${b.tested_touch_pct}% → ${Number(b.recovered_fine_wt || 0).toFixed(3)}g`
+                                    : '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
                 </>
               ) : (
                 <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center text-xs text-neutral-400">
@@ -883,7 +1207,10 @@ export const ProductionModulePage = () => {
                   <input type="text" placeholder="e.g. 16" value={bomForm.size} onChange={(e) => setBomForm((p) => ({ ...p, size: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Net Wt (g)</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-medium text-neutral-600">Net Wt (g)</label>
+                    <ScaleReadButton currentValue={bomForm.net_wt} onWeight={(w) => setBomForm((p) => ({ ...p, net_wt: w }))} />
+                  </div>
                   <input type="number" step="0.001" placeholder="0.000" value={bomForm.net_wt} onChange={(e) => setBomForm((p) => ({ ...p, net_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
                 </div>
                 <div>
@@ -891,7 +1218,10 @@ export const ProductionModulePage = () => {
                   <input type="number" step="0.001" placeholder="0.000" value={bomForm.comp_wt} onChange={(e) => setBomForm((p) => ({ ...p, comp_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Gross Wt (g)</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-medium text-neutral-600">Gross Wt (g)</label>
+                    <ScaleReadButton currentValue={bomForm.gross_wt} onWeight={(w) => setBomForm((p) => ({ ...p, gross_wt: w }))} />
+                  </div>
                   <input type="number" step="0.001" placeholder="0.000" value={bomForm.gross_wt} onChange={(e) => setBomForm((p) => ({ ...p, gross_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
                 </div>
                 <div>
@@ -906,7 +1236,27 @@ export const ProductionModulePage = () => {
                   <label className="block text-[11px] font-medium text-neutral-600 mb-1">Labour Rate</label>
                   <input type="number" placeholder="0" value={bomForm.labour_rate} onChange={(e) => setBomForm((p) => ({ ...p, labour_rate: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
                 </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Metal Rate / g</label>
+                  <input type="number" placeholder="e.g. 7200" value={bomForm.metal_rate_per_g} onChange={(e) => setBomForm((p) => ({ ...p, metal_rate_per_g: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                </div>
               </div>
+
+              {(() => {
+                const snap = computeBomCostSnapshot(bomForm);
+                return (
+                  <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-[11px]">
+                    <span className="font-semibold text-amber-900">BOM Costing Breakdown (Syncs Read-Only to Inventory SKU):</span>
+                    <div className="flex flex-wrap items-center gap-4 font-mono text-neutral-800">
+                      <span>Metal: ₹{snap.metal_cost.toLocaleString()}</span>
+                      <span>Stones: ₹{snap.stone_cost.toLocaleString()}</span>
+                      <span>Comp: ₹{snap.component_cost.toLocaleString()}</span>
+                      <span>Labour: ₹{snap.labour_cost.toLocaleString()}</span>
+                      <span className="font-semibold text-amber-900">Total: ₹{snap.total_cost.toLocaleString()}</span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* SKU Images Upload */}
               <div className="space-y-2 pt-2 border-t border-neutral-100">

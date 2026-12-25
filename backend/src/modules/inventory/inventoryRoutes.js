@@ -13,6 +13,15 @@ import {
   issueToolToDepartment,
   returnToolFromDepartment,
 } from './toolsController.js';
+import {
+  createAuditSession,
+  createOldGoldIntake,
+  createVaultTransfer,
+  listAuditSessions,
+  listOldGoldIntake,
+  listVaultTransfers,
+  updateOldGoldStatus,
+} from './inventoryOpsController.js';
 import { authGuard } from '../../middleware/authGuard.js';
 import { requireRole } from '../../middleware/roleGuard.js';
 
@@ -26,6 +35,13 @@ router.get('/tools/employees', getToolEmployees);
 router.get('/tools/register', getToolsRegister);
 router.post('/tools/issue', issueToolToDepartment);
 router.post('/tools/return', returnToolFromDepartment);
+router.get('/audits', listAuditSessions);
+router.post('/audits', createAuditSession);
+router.get('/transfers', listVaultTransfers);
+router.post('/transfers', createVaultTransfer);
+router.get('/old-gold', listOldGoldIntake);
+router.post('/old-gold', createOldGoldIntake);
+router.patch('/old-gold/:id/status', updateOldGoldStatus);
 router.get('/:id', getInventoryItemById);
 
 router.post('/', requireRole(['ADMIN', 'SENIOR_HR', 'STAFF']), createInventoryItem);
