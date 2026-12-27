@@ -8,6 +8,11 @@ import {
   MODULE_ORDER_SQL,
   ensureShopModules,
 } from '../../config/modulesCatalog.js';
+import { ensureUserTabPermissionsColumn } from '../../middleware/authGuard.js';
+import { buildFullAccessMatrix } from '../../config/modulePermissionsConfig.js';
+import { ensureShopThemeColumn, sanitizeThemeConfig } from '../../utils/shopTheme.js';
+import { ensurePaymentAndSubscriptionTables, syncExpiredShopStatuses } from '../payments/paymentsController.js';
+import { computeShopValidityState } from '../../utils/razorpayHelpers.js';
 
 /**
  * 1. SIGNUP FLOW (Only Shop Owner / Admin)
@@ -71,11 +76,15 @@ export const signup = async (req, res) => {
     }
 
     // Ensure trial & bundle columns exist safely
+    await ensurePaymentAndSubscriptionTables();
     await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS trial_ends_at TIMESTAMP;`);
     await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS selected_bundle VARCHAR(60) DEFAULT 'all';`);
     await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS billing_cycle VARCHAR(30) DEFAULT 'monthly';`);
     await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS selected_user_tier VARCHAR(40) DEFAULT '1_user';`);
     await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS selected_storage_tier VARCHAR(40) DEFAULT 'storage_free';`);
+    await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS plan_status VARCHAR(30) DEFAULT 'TRIAL';`);
+    await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS subscription_plan VARCHAR(80) DEFAULT 'free_trial';`);
+    await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS current_period_start TIMESTAMP;`);
 
     const defaultTrialDays = parseInt(process.env.FREE_TRIAL_DAYS || '14', 10);
     const parsedTrialDays = Math.min(30, Math.max(7, parseInt(trial_days || defaultTrialDays, 10) || 14));
@@ -86,8 +95,9 @@ export const signup = async (req, res) => {
     await query(
       `INSERT INTO shops (
         id, name, slug, tagline, address, phone, email, gstin, currency, currency_symbol, is_active,
-        trial_ends_at, selected_bundle, billing_cycle, selected_user_tier, selected_storage_tier
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, $11, $12, $13, $14, $15)`,
+        trial_ends_at, selected_bundle, billing_cycle, selected_user_tier, selected_storage_tier,
+        plan_status, subscription_plan, current_period_start
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, $11, $12, $13, $14, $15, 'TRIAL', 'free_trial', NOW())`,
       [
         shopId,
         shop_name.trim(),
@@ -117,15 +127,17 @@ export const signup = async (req, res) => {
     }
 
     // 3. Create Owner / Admin User
+    await ensureUserTabPermissionsColumn();
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
     const userId = `usr-admin-${Date.now()}`;
     const allPermissions = [...ALL_USER_PERMISSIONS];
+    const ownerTabPermissions = buildFullAccessMatrix({ revealClientNames: true });
 
     await query(
       `INSERT INTO users (
-        id, shop_id, user_id, full_name, email, password_hash, role, hr_level, permissions, is_active, designation
-      ) VALUES ($1, $2, $3, $4, $5, $6, 'ADMIN', 'DIRECTOR', $7, TRUE, 'Shop Owner & Managing Director')`,
+        id, shop_id, user_id, full_name, email, password_hash, role, hr_level, permissions, tab_permissions, is_active, designation
+      ) VALUES ($1, $2, $3, $4, $5, $6, 'ADMIN', 'DIRECTOR', $7, $8::jsonb, TRUE, 'Shop Owner & Managing Director')`,
       [
         userId,
         shopId,
@@ -134,6 +146,7 @@ export const signup = async (req, res) => {
         email.trim().toLowerCase(),
         passwordHash,
         allPermissions,
+        JSON.stringify(ownerTabPermissions),
       ]
     );
 
@@ -151,7 +164,15 @@ export const signup = async (req, res) => {
       expiresIn: config.jwtExpiresIn,
     });
 
+    await ensureShopThemeColumn(query);
     const shopResult = await query(`SELECT * FROM shops WHERE id = $1`, [shopId]);
+    const activeShopRow = shopResult.rows[0]
+      ? {
+          ...shopResult.rows[0],
+          theme_config: sanitizeThemeConfig(shopResult.rows[0].theme_config),
+          validity: computeShopValidityState(shopResult.rows[0]),
+        }
+      : null;
 
     res.status(201).json({
       success: true,
@@ -166,11 +187,12 @@ export const signup = async (req, res) => {
         role: 'ADMIN',
         hr_level: 'DIRECTOR',
         permissions: allPermissions,
+        tab_permissions: ownerTabPermissions,
         designation: 'Shop Owner & Managing Director',
       },
       user_id: cleanUserId,
       active_shop_id: shopId,
-      active_shop: shopResult.rows[0],
+      active_shop: activeShopRow,
       role: 'ADMIN',
       enabled_modules: DEFAULT_SHOP_MODULES.filter((m) => m.defaultEnabled).map((m) => m.key),
     });
@@ -186,6 +208,7 @@ export const signup = async (req, res) => {
  */
 export const login = async (req, res) => {
   try {
+    await ensureUserTabPermissionsColumn();
     const { user_id, password } = req.body;
 
     if (!user_id || !password) {
@@ -222,6 +245,9 @@ export const login = async (req, res) => {
     }
 
     // Fetch active shop
+    await ensurePaymentAndSubscriptionTables();
+    await syncExpiredShopStatuses(userRecord.shop_id);
+    await ensureShopThemeColumn(query);
     const shopResult = await query(
       `SELECT * FROM shops WHERE id = $1 AND is_active = TRUE`,
       [userRecord.shop_id]
@@ -233,7 +259,11 @@ export const login = async (req, res) => {
         message: 'The associated shop is currently suspended or inactive.',
       });
     }
-    const shop = shopResult.rows[0];
+    const shop = {
+      ...shopResult.rows[0],
+      theme_config: sanitizeThemeConfig(shopResult.rows[0].theme_config),
+      validity: computeShopValidityState(shopResult.rows[0]),
+    };
 
     // Ensure all 6 core modules are present for this shop
     await ensureShopModules(shop.id);
@@ -280,6 +310,7 @@ export const login = async (req, res) => {
         role: userRecord.role,
         hr_level: userRecord.hr_level,
         permissions: userRecord.permissions || [],
+        tab_permissions: userRecord.tab_permissions || null,
         designation: userRecord.designation,
         phone: userRecord.phone,
       },
@@ -301,6 +332,7 @@ export const getMe = async (req, res) => {
     if (!req.user) {
       return res.status(401).json({ success: false, message: 'Not authenticated' });
     }
+    await ensureUserTabPermissionsColumn();
 
     const userResult = await query(
       `SELECT * FROM users WHERE id = $1 AND is_active = TRUE`,
@@ -311,8 +343,17 @@ export const getMe = async (req, res) => {
     }
     const userRecord = userResult.rows[0];
 
+    await ensurePaymentAndSubscriptionTables();
+    await syncExpiredShopStatuses(userRecord.shop_id);
+    await ensureShopThemeColumn(query);
     const shopResult = await query(`SELECT * FROM shops WHERE id = $1`, [userRecord.shop_id]);
-    const shop = shopResult.rows[0] || null;
+    const shop = shopResult.rows[0]
+      ? {
+          ...shopResult.rows[0],
+          theme_config: sanitizeThemeConfig(shopResult.rows[0].theme_config),
+          validity: computeShopValidityState(shopResult.rows[0]),
+        }
+      : null;
 
     await ensureShopModules(shop.id);
 
@@ -335,6 +376,7 @@ export const getMe = async (req, res) => {
         role: userRecord.role,
         hr_level: userRecord.hr_level,
         permissions: userRecord.permissions || [],
+        tab_permissions: userRecord.tab_permissions || null,
         designation: userRecord.designation,
         phone: userRecord.phone,
       },

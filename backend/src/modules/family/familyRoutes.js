@@ -14,6 +14,7 @@ import {
   getRoomMessages,
   sendChatMessage,
 } from '../chats/chatsController.js';
+import { listFamilyMasters } from '../masters/mastersController.js';
 import { query } from '../../database/db.js';
 
 const attachFamilyChatContext = async (req, _res, next) => {
@@ -38,6 +39,7 @@ router.post('/attendance/check-in', familyAuthGuard, checkInFamilyAttendance);
 router.post('/attendance/check-out', familyAuthGuard, checkOutFamilyAttendance);
 router.post('/leaves', familyAuthGuard, createFamilyLeave);
 router.post('/gatepasses', familyAuthGuard, createFamilyGatepass);
+router.get('/masters', familyAuthGuard, listFamilyMasters);
 
 router.get('/chats/overview', familyAuthGuard, attachFamilyChatContext, getChatOverview);
 router.post('/chats/rooms', familyAuthGuard, attachFamilyChatContext, createChatRoom);

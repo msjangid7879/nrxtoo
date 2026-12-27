@@ -12,8 +12,14 @@ import {
   History,
   RefreshCw,
   AlertTriangle,
+  Eye,
+  EyeOff,
+  Printer,
+  X,
 } from 'lucide-react';
+import { printInventoryItemDetails } from '../../utils/printDocument.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useModulePermissions } from '../../hooks/usePermission.js';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { getInventoryNavItems } from '../../config/moduleNavConfig.js';
@@ -26,6 +32,8 @@ import { SaleModal } from './SaleModal.jsx';
 import { ShopProfileModal } from './ShopProfileModal.jsx';
 import { StoneJobCardModal } from './StoneJobCardModal.jsx';
 import { ToolDepartmentModal } from './ToolDepartmentModal.jsx';
+import { DesignMasterPanel } from './DesignMasterPanel.jsx';
+import { SkuBomModal } from '../../components/SkuBomModal.jsx';
 import {
   OldGoldExchangePanel,
   StockAuditPanel,
@@ -74,6 +82,8 @@ export const InventoryDashboard = () => {
   });
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [locationFilter, setLocationFilter] = useState('ALL');
+  const [originFilter, setOriginFilter] = useState('ALL');
+  const [detailModal, setDetailModal] = useState({ open: false, item: null, movements: [], loading: false });
 
   const canShowProductionControls = hasProductionModuleAccess({
     enabledModules,
@@ -99,9 +109,14 @@ export const InventoryDashboard = () => {
     }
   }, [searchParams, setSearchParams, canShowProductionControls]);
 
+  const canAccessDesignMaster = enabledTypes.some((t) =>
+    String(t.label || '').toLowerCase().includes('jewel')
+  );
+
   useEffect(() => {
     if (
       activeCategoryTab !== 'DASHBOARD' &&
+      !(activeCategoryTab === 'DESIGN_MASTER' && canAccessDesignMaster) &&
       activeCategoryTab !== 'SALES' &&
       activeCategoryTab !== 'PURCHASES' &&
       activeCategoryTab !== 'TOOLS_REG' &&
@@ -115,8 +130,23 @@ export const InventoryDashboard = () => {
     }
   }, [enabledTypes, activeCategoryTab, canShowProductionControls]);
   const [searchQuery, setSearchQuery] = useState('');
+  const {
+    isAdmin: isPermAdmin,
+    canTab,
+    canAnyTab,
+    canRevealClientNames,
+  } = useModulePermissions('inventory');
+  const { canTab: canAdminTab } = useModulePermissions('admin');
+  const isAdmin =
+    isPermAdmin ||
+    user?.role === 'ADMIN' ||
+    user?.role === 'PLATFORM_SUPER_ADMIN' ||
+    user?.hr_level === 'DIRECTOR';
+  const [showClientNames, setShowClientNames] = useState(false);
+  const canShowNames = Boolean(canRevealClientNames && showClientNames);
 
   const [isItemModalOpen, setIsItemModalOpen] = useState(false);
+  const [isSkuBomModalOpen, setIsSkuBomModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
   const [isSaleModalOpen, setIsSaleModalOpen] = useState(false);
@@ -128,9 +158,29 @@ export const InventoryDashboard = () => {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isHistoryDrawerOpen, setIsHistoryDrawerOpen] = useState(false);
 
-  const canCreate = hasRole(['ADMIN', 'SENIOR_HR']) || hasPermission('inventory:create');
-  const canDelete = hasRole(['ADMIN']) || hasPermission('inventory:delete');
-  const canManageShop = hasRole(['ADMIN']) || hasPermission('shop:manage');
+  const enabledCatKeys = (enabledTypes || []).map((t) => t.key);
+  const canCreate = activeCategoryTab
+    ? canTab(activeCategoryTab, 'create')
+    : activeTab === 'DESIGN_MASTER'
+      ? canTab('DESIGN_MASTER', 'create')
+      : canAnyTab(['DASHBOARD', ...enabledCatKeys], 'create');
+  const canCreateBom = canTab('DESIGN_MASTER', 'create');
+  const canPurchaseStock = canTab('PURCHASES', 'create');
+  const canRecordSale = canTab('SALES', 'create');
+  const canManageToolsIssue = canTab('TOOLS_REG', 'create') || canTab('Tools & Equipment', 'update');
+  const canManageToolsReturn = canTab('TOOLS_REG', 'update') || canTab('Tools & Equipment', 'update');
+  const canManageJcIssue =
+    activeCategoryTab === 'Metals & Components'
+      ? canTab('METAL_REG', 'create') || canTab('Metals & Components', 'update')
+      : canTab('STONE_REG', 'create') || canTab('Stones', 'update');
+  const canManageJcReturn =
+    activeCategoryTab === 'Metals & Components'
+      ? canTab('METAL_REG', 'update') || canTab('Metals & Components', 'update')
+      : canTab('STONE_REG', 'update') || canTab('Stones', 'update');
+  const canDelete = activeCategoryTab
+    ? canTab(activeCategoryTab, 'delete')
+    : canAnyTab(enabledCatKeys, 'delete');
+  const canManageShop = isAdmin || hasPermission('shop:manage') || canAdminTab('modules', 'update');
 
   const fetchData = async () => {
     setLoading(true);
@@ -186,6 +236,7 @@ export const InventoryDashboard = () => {
     if (activeCategoryTab !== 'ALL' && activeCategoryTab !== 'DASHBOARD' && item.category !== activeCategoryTab) return false;
     if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
     if (locationFilter !== 'ALL' && (item.vault_location || 'MAIN_VAULT') !== locationFilter) return false;
+    if (originFilter !== 'ALL' && String(item.origin_type || 'OPENING').toUpperCase() !== originFilter) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       return (
@@ -197,11 +248,51 @@ export const InventoryDashboard = () => {
         (item.huid_hallmark && item.huid_hallmark.toLowerCase().includes(q)) ||
         (item.lab_certificate_no && item.lab_certificate_no.toLowerCase().includes(q)) ||
         (item.stone_type && item.stone_type.toLowerCase().includes(q)) ||
-        (item.metal_type && item.metal_type.toLowerCase().includes(q))
+        (item.metal_type && item.metal_type.toLowerCase().includes(q)) ||
+        (item.origin_ref && item.origin_ref.toLowerCase().includes(q)) ||
+        (item.origin_job_no && String(item.origin_job_no).toLowerCase().includes(q))
       );
     }
     return true;
   });
+
+  const openItemDetailModal = async (item) => {
+    setDetailModal({ open: true, item, movements: [], loading: true });
+    try {
+      const res = await apiRequest(`/inventory/${item.id}`);
+      if (res.success && res.item) {
+        setDetailModal({
+          open: true,
+          item: res.item,
+          movements: res.movements || [],
+          loading: false,
+        });
+      } else {
+        setDetailModal((p) => ({ ...p, loading: false }));
+      }
+    } catch {
+      setDetailModal((p) => ({ ...p, loading: false }));
+    }
+  };
+
+  const renderOriginBadge = (item) => {
+    const ot = String(item?.origin_type || 'OPENING').toUpperCase();
+    const styles =
+      ot === 'PRODUCTION'
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : ot === 'PURCHASE'
+        ? 'bg-blue-50 text-blue-700 border-blue-200'
+        : ot === 'EXCHANGE'
+        ? 'bg-purple-50 text-purple-700 border-purple-200'
+        : 'bg-neutral-100 text-neutral-600 border-neutral-200';
+    return (
+      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${styles}`}>
+        <span>{ot}</span>
+        {item?.origin_ref && <span className="font-mono font-normal">• {item.origin_ref}</span>}
+        {item?.origin_job_no && <span className="font-mono font-normal">• Job #{item.origin_job_no}</span>}
+      </span>
+    );
+  };
 
   const currency = activeShop?.currency_symbol || '₹';
 
@@ -237,6 +328,20 @@ export const InventoryDashboard = () => {
             {activeShop?.gstin && <span>GSTIN: {activeShop.gstin}</span>}
             <span>Currency: {currency} ({activeShop?.currency || 'INR'})</span>
           </div>
+          {canRevealClientNames && (
+            <button
+              type="button"
+              onClick={() => setShowClientNames((v) => !v)}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                showClientNames
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+              }`}
+            >
+              {showClientNames ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+              <span>{showClientNames ? 'Names Visible' : 'Show Client Names'}</span>
+            </button>
+          )}
         </div>
 
         {activeCategoryTab === 'DASHBOARD' ? (
@@ -282,29 +387,44 @@ export const InventoryDashboard = () => {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">Quick Actions</h2>
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModalSelectedItem(null);
-                      setIsPurchaseModalOpen(true);
-                    }}
-                    className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <ArrowDownLeft className="w-3.5 h-3.5 text-neutral-500" />
-                    <span>Purchase Stock</span>
-                  </button>
+                  {canPurchaseStock && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalSelectedItem(null);
+                        setIsPurchaseModalOpen(true);
+                      }}
+                      className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowDownLeft className="w-3.5 h-3.5 text-neutral-500" />
+                      <span>Purchase Stock</span>
+                    </button>
+                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModalSelectedItem(null);
-                      setIsSaleModalOpen(true);
-                    }}
-                    className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <ArrowUpRight className="w-3.5 h-3.5 text-neutral-500" />
-                    <span>Record Sale</span>
-                  </button>
+                  {canRecordSale && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModalSelectedItem(null);
+                        setIsSaleModalOpen(true);
+                      }}
+                      className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowUpRight className="w-3.5 h-3.5 text-neutral-500" />
+                      <span>Record Sale</span>
+                    </button>
+                  )}
+
+                  {canCreateBom && (
+                    <button
+                      type="button"
+                      onClick={() => setIsSkuBomModalOpen(true)}
+                      className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Create SKU &amp; BOM</span>
+                    </button>
+                  )}
 
                   {canCreate && (
                     <button
@@ -463,29 +583,33 @@ export const InventoryDashboard = () => {
                       <RefreshCw className="w-3.5 h-3.5" />
                     </button>
                     {isSales ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalSelectedItem(null);
-                          setIsSaleModalOpen(true);
-                        }}
-                        className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                        <span>Record Sale</span>
-                      </button>
+                      canRecordSale && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalSelectedItem(null);
+                            setIsSaleModalOpen(true);
+                          }}
+                          className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                          <span>Record Sale</span>
+                        </button>
+                      )
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalSelectedItem(null);
-                          setIsPurchaseModalOpen(true);
-                        }}
-                        className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <ArrowDownLeft className="w-3.5 h-3.5" />
-                        <span>Purchase Stock</span>
-                      </button>
+                      canPurchaseStock && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalSelectedItem(null);
+                            setIsPurchaseModalOpen(true);
+                          }}
+                          className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ArrowDownLeft className="w-3.5 h-3.5" />
+                          <span>Purchase Stock</span>
+                        </button>
+                      )
                     )}
                   </div>
                 </div>
@@ -594,20 +718,24 @@ export const InventoryDashboard = () => {
                         <option key={d} value={d}>{d}</option>
                       ))}
                     </select>
-                    <button
-                      type="button"
-                      onClick={() => setToolModal({ open: true, mode: 'issue' })}
-                      className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
-                    >
-                      Issue Tool to Department
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setToolModal({ open: true, mode: 'return' })}
-                      className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
-                    >
-                      Return Tool from Department
-                    </button>
+                    {canManageToolsIssue && (
+                      <button
+                        type="button"
+                        onClick={() => setToolModal({ open: true, mode: 'issue' })}
+                        className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                      >
+                        Issue Tool to Department
+                      </button>
+                    )}
+                    {canManageToolsReturn && (
+                      <button
+                        type="button"
+                        onClick={() => setToolModal({ open: true, mode: 'return' })}
+                        className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                      >
+                        Return Tool from Department
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={exportToolsCsv}
@@ -696,6 +824,12 @@ export const InventoryDashboard = () => {
               </div>
             );
           })()
+        ) : activeCategoryTab === 'DESIGN_MASTER' ? (
+          <DesignMasterPanel
+            currency={currency}
+            canCreate={canCreate}
+            onRefreshInventory={fetchData}
+          />
         ) : activeCategoryTab === 'STOCK_AUDIT' ? (
           <StockAuditPanel items={items} onRefresh={fetchData} />
         ) : activeCategoryTab === 'VAULT_TRANSFERS' ? (
@@ -723,99 +857,126 @@ export const InventoryDashboard = () => {
                 <div className="flex items-center gap-2 flex-wrap">
                   {activeCategoryTab === 'Tools & Equipment' && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalSelectedItem(null);
-                          setToolModal({ open: true, mode: 'issue' });
-                        }}
-                        className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
-                      >
-                        Issue Tool to Department
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalSelectedItem(null);
-                          setToolModal({ open: true, mode: 'return' });
-                        }}
-                        className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
-                      >
-                        Return Tool from Department
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveCategoryTab('TOOLS_REG')}
-                        className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
-                      >
-                        Tools Register
-                      </button>
+                      {canManageToolsIssue && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalSelectedItem(null);
+                            setToolModal({ open: true, mode: 'issue' });
+                          }}
+                          className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                        >
+                          Issue Tool to Department
+                        </button>
+                      )}
+                      {canManageToolsReturn && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalSelectedItem(null);
+                            setToolModal({ open: true, mode: 'return' });
+                          }}
+                          className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                        >
+                          Return Tool from Department
+                        </button>
+                      )}
+                      {canTab('TOOLS_REG', 'read') && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveCategoryTab('TOOLS_REG')}
+                          className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                        >
+                          Tools Register
+                        </button>
+                      )}
                     </>
                   )}
                   {canShowProductionControls && (activeCategoryTab === 'Stones' || activeCategoryTab === 'Metals & Components') && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalSelectedItem(null);
-                          setStoneJcModal({
-                            open: true,
-                            mode: 'issue',
-                            materialType: activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE',
-                          });
-                        }}
-                        className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
-                      >
-                        {activeCategoryTab === 'Stones' ? 'Issue Stone to Job Card' : 'Issue Metal/Comp to Job Card'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setModalSelectedItem(null);
-                          setStoneJcModal({
-                            open: true,
-                            mode: 'return',
-                            materialType: activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE',
-                          });
-                        }}
-                        className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
-                      >
-                        {activeCategoryTab === 'Stones' ? 'Return Stone from Job Card' : 'Return Metal/Comp from Job Card'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setActiveCategoryTab(
-                            activeCategoryTab === 'Metals & Components' ? 'METAL_REG' : 'STONE_REG'
-                          )
-                        }
-                        className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
-                      >
-                        {activeCategoryTab === 'Stones' ? 'Stone Register' : 'Metal/Component Register'}
-                      </button>
+                      {canManageJcIssue && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalSelectedItem(null);
+                            setStoneJcModal({
+                              open: true,
+                              mode: 'issue',
+                              materialType: activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE',
+                            });
+                          }}
+                          className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                        >
+                          {activeCategoryTab === 'Stones' ? 'Issue Stone to Job Card' : 'Issue Metal/Comp to Job Card'}
+                        </button>
+                      )}
+                      {canManageJcReturn && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalSelectedItem(null);
+                            setStoneJcModal({
+                              open: true,
+                              mode: 'return',
+                              materialType: activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE',
+                            });
+                          }}
+                          className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                        >
+                          {activeCategoryTab === 'Stones' ? 'Return Stone from Job Card' : 'Return Metal/Comp from Job Card'}
+                        </button>
+                      )}
+                      {canTab(activeCategoryTab === 'Metals & Components' ? 'METAL_REG' : 'STONE_REG', 'read') && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveCategoryTab(
+                              activeCategoryTab === 'Metals & Components' ? 'METAL_REG' : 'STONE_REG'
+                            )
+                          }
+                          className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
+                        >
+                          {activeCategoryTab === 'Stones' ? 'Stone Register' : 'Metal/Component Register'}
+                        </button>
+                      )}
                     </>
                   )}
-                  <button
-                    onClick={() => {
-                      setModalSelectedItem(null);
-                      setIsPurchaseModalOpen(true);
-                    }}
-                    className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <ArrowDownLeft className="w-3.5 h-3.5 text-neutral-500" />
-                    <span>Purchase Stock</span>
-                  </button>
+                  {canPurchaseStock && (
+                    <button
+                      onClick={() => {
+                        setModalSelectedItem(null);
+                        setIsPurchaseModalOpen(true);
+                      }}
+                      className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowDownLeft className="w-3.5 h-3.5 text-neutral-500" />
+                      <span>Purchase Stock</span>
+                    </button>
+                  )}
 
-                  <button
-                    onClick={() => {
-                      setModalSelectedItem(null);
-                      setIsSaleModalOpen(true);
-                    }}
-                    className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <ArrowUpRight className="w-3.5 h-3.5 text-neutral-500" />
-                    <span>Record Sale</span>
-                  </button>
+                  {canRecordSale && (
+                    <button
+                      onClick={() => {
+                        setModalSelectedItem(null);
+                        setIsSaleModalOpen(true);
+                      }}
+                      className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowUpRight className="w-3.5 h-3.5 text-neutral-500" />
+                      <span>Record Sale</span>
+                    </button>
+                  )}
+
+                  {canCreateBom && activeCategoryTab === 'Jewellery' && (
+                    <button
+                      type="button"
+                      onClick={() => setIsSkuBomModalOpen(true)}
+                      className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Create SKU &amp; BOM</span>
+                    </button>
+                  )}
 
                   {canCreate && (
                     <button
@@ -856,6 +1017,21 @@ export const InventoryDashboard = () => {
                       {VAULT_LOCATIONS.map((l) => (
                         <option key={l.id} value={l.id}>{l.label}</option>
                       ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="text-neutral-400 text-[11px]">Origin:</span>
+                    <select
+                      value={originFilter}
+                      onChange={(e) => setOriginFilter(e.target.value)}
+                      className="px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-700 focus:outline-none focus:border-amber-700"
+                    >
+                      <option value="ALL">All Origins</option>
+                      <option value="PRODUCTION">Production</option>
+                      <option value="PURCHASE">Purchase</option>
+                      <option value="EXCHANGE">Exchange</option>
+                      <option value="OPENING">Opening</option>
                     </select>
                   </div>
 
@@ -936,6 +1112,15 @@ export const InventoryDashboard = () => {
                             <h4 className="font-semibold text-neutral-900 text-xs sm:text-sm mt-0.5 max-w-xs">
                               {item.name}
                             </h4>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              {renderOriginBadge(item)}
+                              {(item.is_public === false || item.assigned_client_code) && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-mono font-semibold">
+                                  Private{item.assigned_client_code ? ` • ${item.assigned_client_code}` : ''}
+                                  {canShowNames && item.assigned_client_name ? ` (${item.assigned_client_name})` : ''}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -1033,29 +1218,58 @@ export const InventoryDashboard = () => {
                       <td className="py-4 px-5 align-top text-right">
                         <div className="inline-flex items-center gap-1">
                           <button
-                            onClick={() => {
-                              setModalSelectedItem(item);
-                              setIsPurchaseModalOpen(true);
-                            }}
-                            className="p-1.5 rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 transition-colors cursor-pointer"
-                            title="Purchase Stock"
+                            type="button"
+                            onClick={() => openItemDetailModal(item)}
+                            className="p-1.5 rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 transition-colors cursor-pointer"
+                            title="View Details & Origin Provenance"
                           >
-                            <ArrowDownLeft className="w-4 h-4" />
+                            <Eye className="w-4 h-4" />
                           </button>
 
                           <button
-                            onClick={() => {
-                              setModalSelectedItem(item);
-                              setIsSaleModalOpen(true);
-                            }}
-                            disabled={item.current_stock <= 0}
-                            className="p-1.5 rounded-lg text-neutral-600 hover:text-amber-700 hover:bg-amber-50 transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                            title="Record Sale"
+                            type="button"
+                            onClick={() =>
+                              printInventoryItemDetails({
+                                shop: activeShop || {},
+                                item,
+                                canRevealClientNames: canShowNames,
+                                currencySymbol: currency,
+                              })
+                            }
+                            className="p-1.5 rounded-lg text-neutral-500 hover:text-amber-800 hover:bg-amber-50 transition-colors cursor-pointer"
+                            title="Print Item Sheet"
                           >
-                            <ArrowUpRight className="w-4 h-4" />
+                            <Printer className="w-4 h-4" />
                           </button>
 
-                          {canCreate && (
+                          {canPurchaseStock && (
+                            <button
+                              onClick={() => {
+                                setModalSelectedItem(item);
+                                setIsPurchaseModalOpen(true);
+                              }}
+                              className="p-1.5 rounded-lg text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 transition-colors cursor-pointer"
+                              title="Purchase Stock"
+                            >
+                              <ArrowDownLeft className="w-4 h-4" />
+                            </button>
+                          )}
+
+                          {canRecordSale && (
+                            <button
+                              onClick={() => {
+                                setModalSelectedItem(item);
+                                setIsSaleModalOpen(true);
+                              }}
+                              disabled={item.current_stock <= 0}
+                              className="p-1.5 rounded-lg text-neutral-600 hover:text-amber-700 hover:bg-amber-50 transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                              title="Record Sale"
+                            >
+                              <ArrowUpRight className="w-4 h-4" />
+                            </button>
+                          )}
+
+                          {canTab(item.category || activeCategoryTab || 'Jewellery', 'update') && (
                             <button
                               onClick={() => {
                                 setEditingItem(item);
@@ -1068,7 +1282,7 @@ export const InventoryDashboard = () => {
                             </button>
                           )}
 
-                          {canDelete && (
+                          {canTab(item.category || activeCategoryTab || 'Jewellery', 'delete') && (
                             <button
                               onClick={() => handleDeleteItem(item)}
                               className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
@@ -1199,15 +1413,23 @@ export const InventoryDashboard = () => {
                     className="p-4 rounded-xl border border-neutral-200 bg-white flex items-start justify-between gap-3 text-xs"
                   >
                     <div>
-                      <div className="flex items-center gap-2 text-[11px]">
+                      <div className="flex items-center gap-2 text-[11px] flex-wrap">
                         <span
                           className={`font-semibold ${
-                            txn.transaction_type === 'PURCHASE' ? 'text-neutral-800' : 'text-amber-700'
+                            txn.transaction_type === 'PURCHASE' || txn.transaction_type === 'PRODUCTION_IN'
+                              ? 'text-emerald-700'
+                              : 'text-amber-700'
                           }`}
                         >
                           {txn.transaction_type}
                         </span>
                         <span className="font-mono text-neutral-500">{txn.item_sku}</span>
+                        {(txn.origin_type || txn.origin_ref) && (
+                          <span className="px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-600 font-mono text-[10px]">
+                            {txn.origin_type || ''}{txn.origin_ref ? ` • ${txn.origin_ref}` : ''}
+                            {txn.origin_job_no ? ` • Job #${txn.origin_job_no}` : ''}
+                          </span>
+                        )}
                       </div>
                       <p className="font-medium text-neutral-900 mt-1">{txn.item_name}</p>
                       <p className="text-[11px] text-neutral-500 mt-0.5">
@@ -1220,7 +1442,7 @@ export const InventoryDashboard = () => {
 
                     <div className="text-right">
                       <span className="font-mono font-semibold text-neutral-900">
-                        {txn.transaction_type === 'PURCHASE' ? '+' : '-'}{txn.quantity}
+                        {txn.transaction_type === 'PURCHASE' || txn.transaction_type === 'PRODUCTION_IN' ? '+' : '-'}{txn.quantity}
                       </span>
                       <p className="font-mono text-neutral-700 mt-0.5">
                         {currency}{Number(txn.total_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
@@ -1232,6 +1454,133 @@ export const InventoryDashboard = () => {
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      <SkuBomModal
+        isOpen={isSkuBomModalOpen}
+        onClose={() => setIsSkuBomModalOpen(false)}
+        showCreateInventoryOption={true}
+        onSaved={fetchData}
+      />
+
+      {detailModal.open && detailModal.item && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl border border-neutral-200 max-w-2xl w-full max-h-[88vh] overflow-y-auto shadow-xl">
+            <div className="px-6 py-4 border-b border-neutral-200 flex items-center justify-between sticky top-0 bg-white z-10">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-xs font-semibold text-neutral-900">{detailModal.item.sku}</span>
+                  {renderOriginBadge(detailModal.item)}
+                </div>
+                <h3 className="text-sm font-semibold text-neutral-900 mt-1">{detailModal.item.name}</h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    printInventoryItemDetails({
+                      shop: activeShop || {},
+                      item: detailModal.item,
+                      canRevealClientNames: canShowNames,
+                      currencySymbol: currency,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Item</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailModal({ open: false, item: null, movements: [], loading: false })}
+                  className="p-1.5 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-neutral-50 border border-neutral-200 rounded-xl p-3.5">
+                <div>
+                  <span className="text-[11px] text-neutral-500 block">Origin Source</span>
+                  <span className="font-semibold text-neutral-900">{String(detailModal.item.origin_type || 'OPENING').toUpperCase()}</span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-neutral-500 block">Source Voucher / Ref</span>
+                  <span className="font-mono font-medium text-neutral-900">{detailModal.item.origin_ref || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-neutral-500 block">Source Job #</span>
+                  <span className="font-mono font-medium text-amber-800">
+                    {detailModal.item.origin_job_no ? `#${detailModal.item.origin_job_no}` : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-neutral-500 block">Vault Location</span>
+                  <span className="font-medium text-neutral-900">{detailModal.item.vault_location || 'MAIN_VAULT'}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div className="p-3 rounded-xl border border-neutral-200">
+                  <span className="text-[11px] text-neutral-500 block">Weights (Gr / Net / St)</span>
+                  <span className="font-mono font-semibold text-neutral-900">
+                    {detailModal.item.gross_weight || 0}g / {detailModal.item.net_weight || 0}g / {detailModal.item.stone_weight || 0}g
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl border border-neutral-200">
+                  <span className="text-[11px] text-neutral-500 block">Cost / Selling Price</span>
+                  <span className="font-mono font-semibold text-neutral-900">
+                    {currency}{Number(detailModal.item.cost_price || 0).toLocaleString('en-IN')} / {currency}{Number(detailModal.item.selling_price || 0).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="p-3 rounded-xl border border-neutral-200">
+                  <span className="text-[11px] text-neutral-500 block">Current Stock</span>
+                  <span className="font-mono font-semibold text-neutral-900">
+                    {detailModal.item.current_stock} {detailModal.item.unit}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-semibold text-neutral-900">Origin &amp; Stock Movement Trail</h4>
+                {detailModal.loading ? (
+                  <div className="py-6 text-center text-neutral-400">Loading movement history...</div>
+                ) : (detailModal.movements || []).length === 0 ? (
+                  <div className="p-4 rounded-xl border border-neutral-200 text-center text-neutral-400">No record</div>
+                ) : (
+                  <div className="border border-neutral-200 rounded-xl divide-y divide-neutral-100">
+                    {detailModal.movements.map((mv) => (
+                      <div key={mv.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-neutral-900">{mv.transaction_type}</span>
+                            {mv.origin_type && (
+                              <span className="px-1.5 py-0.5 rounded bg-neutral-100 font-mono text-[10px]">
+                                {mv.origin_type}
+                              </span>
+                            )}
+                            {mv.origin_ref && <span className="font-mono text-neutral-600">{mv.origin_ref}</span>}
+                            {mv.origin_job_no && <span className="font-mono text-amber-800">Job #{mv.origin_job_no}</span>}
+                          </div>
+                          {mv.notes && <div className="text-[11px] text-neutral-500 mt-0.5">{mv.notes}</div>}
+                        </div>
+                        <div className="text-right font-mono">
+                          <div className="font-semibold">
+                            {mv.transaction_type === 'SALE' ? '-' : '+'}{mv.quantity}
+                          </div>
+                          <div className="text-[10px] text-neutral-400">
+                            {new Date(mv.transaction_date).toLocaleDateString('en-IN')}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

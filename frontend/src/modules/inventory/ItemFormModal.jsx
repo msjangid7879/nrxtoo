@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { X, Gem, AlertCircle, Check, FolderOpen } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { X, Gem, AlertCircle, Check, FolderOpen, Search, Plus, Layers, ChevronDown } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
+import { SkuBomModal } from '../../components/SkuBomModal.jsx';
 import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
+import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 export const ItemFormModal = ({
   isOpen,
@@ -40,6 +42,10 @@ export const ItemFormModal = ({
     barcode_value: '',
     rfid_tag_id: '',
     vault_location: 'MAIN_VAULT',
+    origin_type: 'OPENING',
+    origin_ref: '',
+    origin_job_no: '',
+    sku_bom_id: '',
     // Jewellery dynamic fields
     metal_type: 'Gold',
     purity: '22K (916)',
@@ -115,10 +121,75 @@ export const ItemFormModal = ({
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
+  const [skuBoms, setSkuBoms] = useState([]);
+  const [skuSearchTerm, setSkuSearchTerm] = useState('');
+  const [skuDropdownOpen, setSkuDropdownOpen] = useState(false);
+  const [isInlineSkuModalOpen, setIsInlineSkuModalOpen] = useState(false);
+  const [selectedBomSnapshot, setSelectedBomSnapshot] = useState(null);
+  const skuComboRef = useRef(null);
+
+  const loadShopSkuBoms = async () => {
+    try {
+      const res = await apiRequest('/inventory/sku-boms');
+      if (res.success && Array.isArray(res.boms)) {
+        setSkuBoms(res.boms);
+        return res.boms;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  };
+
+  useEffect(() => {
+    if (!isOpen || category !== 'Jewellery') return;
+    loadShopSkuBoms();
+  }, [isOpen, category]);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (skuComboRef.current && !skuComboRef.current.contains(e.target)) {
+        setSkuDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const applyBomToForm = (matched) => {
+    if (!matched) return;
+    const imgs = Array.isArray(matched.images) ? matched.images.filter(Boolean) : [];
+    const totalBomCost =
+      matched.cost_breakdown_snapshot?.total_cost !== undefined
+        ? String(matched.cost_breakdown_snapshot.total_cost)
+        : '';
+    setSkuSearchTerm(matched.sku || '');
+    setSelectedBomSnapshot(matched.cost_breakdown_snapshot || null);
+    setFormData((prev) => ({
+      ...prev,
+      sku_bom_id: matched.id || prev.sku_bom_id,
+      sku: matched.sku || prev.sku,
+      name: matched.item_name || prev.name,
+      metal_type: matched.metal || prev.metal_type || 'Gold',
+      purity: matched.fineness || prev.purity || '22K (916)',
+      gross_weight: matched.gross_wt !== undefined && matched.gross_wt !== null && Number(matched.gross_wt) > 0 ? String(matched.gross_wt) : prev.gross_weight,
+      net_weight: matched.net_wt !== undefined && matched.net_wt !== null && Number(matched.net_wt) > 0 ? String(matched.net_wt) : prev.net_weight,
+      making_charges: matched.labour_rate && Number(matched.labour_rate) > 0 ? String(matched.labour_rate) : prev.making_charges,
+      cost_price: totalBomCost || prev.cost_price,
+      selling_price: matched.selling_price && Number(matched.selling_price) > 0 && !prev.selling_price ? String(matched.selling_price) : prev.selling_price,
+      image_url: imgs[0] || prev.image_url || '',
+      image_url_2: imgs[1] || prev.image_url_2 || '',
+      image_url_3: imgs[2] || prev.image_url_3 || '',
+      images: imgs.length > 0 ? imgs : prev.images,
+    }));
+    setSkuDropdownOpen(false);
+  };
 
   useEffect(() => {
     if (initialItem) {
       setCategory(initialItem.category);
+      setSkuSearchTerm(initialItem.sku || '');
+      setSelectedBomSnapshot(initialItem.cost_breakdown_snapshot || null);
       setFormData({
         sku: initialItem.sku || '',
         name: initialItem.name || '',
@@ -136,6 +207,10 @@ export const ItemFormModal = ({
         barcode_value: initialItem.barcode_value || '',
         rfid_tag_id: initialItem.rfid_tag_id || '',
         vault_location: initialItem.vault_location || 'MAIN_VAULT',
+        origin_type: initialItem.origin_type || 'OPENING',
+        origin_ref: initialItem.origin_ref || '',
+        origin_job_no: initialItem.origin_job_no || '',
+        sku_bom_id: initialItem.sku_bom_id || '',
         // Jewellery
         metal_type: initialItem.metal_type || 'Gold',
         purity: initialItem.purity || '22K (916)',
@@ -166,6 +241,8 @@ export const ItemFormModal = ({
     } else {
       const targetCat = defaultCategory || 'Jewellery';
       setCategory(targetCat);
+      setSkuDropdownOpen(false);
+      setSelectedBomSnapshot(null);
       const randomCode = Math.floor(100 + Math.random() * 900);
       const prefix =
         targetCat === 'Jewellery'
@@ -177,11 +254,14 @@ export const ItemFormModal = ({
               : targetCat.toLowerCase().includes('tool')
                 ? 'TLS'
                 : 'ITM';
+      const initialSku = targetCat === 'Jewellery' ? '' : `${prefix}-${randomCode}`;
+      setSkuSearchTerm(initialSku);
       setFormData((prev) => ({
         ...prev,
         ...getCategorySpecDefaults(targetCat),
         category: targetCat,
-        sku: `${prefix}-${randomCode}`,
+        sku: initialSku,
+        sku_bom_id: '',
       }));
     }
   }, [initialItem, isOpen, defaultCategory]);
@@ -190,6 +270,8 @@ export const ItemFormModal = ({
 
   const handleCategorySwitch = (newCat) => {
     setCategory(newCat);
+    setSkuDropdownOpen(false);
+    setSelectedBomSnapshot(null);
     setFormData((prev) => {
       const randomCode = Math.floor(100 + Math.random() * 900);
       const prefix =
@@ -202,11 +284,14 @@ export const ItemFormModal = ({
               : newCat.toLowerCase().includes('tool')
                 ? 'TLS'
                 : 'ITM';
+      const nextSku = !isEditing ? (newCat === 'Jewellery' ? '' : `${prefix}-${randomCode}`) : prev.sku;
+      if (!isEditing) setSkuSearchTerm(nextSku);
       return {
         ...prev,
         ...getCategorySpecDefaults(newCat),
         category: newCat,
-        sku: !isEditing ? `${prefix}-${randomCode}` : prev.sku,
+        sku: nextSku,
+        sku_bom_id: newCat === 'Jewellery' ? (prev.sku_bom_id || '') : null,
       };
     });
   };
@@ -250,6 +335,10 @@ export const ItemFormModal = ({
         barcode_value: formData.barcode_value || '',
         rfid_tag_id: formData.rfid_tag_id || '',
         vault_location: formData.vault_location || 'MAIN_VAULT',
+        origin_type: formData.origin_type || 'OPENING',
+        origin_ref: formData.origin_ref || '',
+        origin_job_no: formData.origin_job_no || '',
+        sku_bom_id: category === 'Jewellery' ? (formData.sku_bom_id || null) : null,
       };
 
       const categorySpecs =
@@ -298,6 +387,7 @@ export const ItemFormModal = ({
       const payload = {
         ...basePayload,
         ...categorySpecs,
+        sku_bom_id: category === 'Jewellery' ? (formData.sku_bom_id || null) : null,
       };
 
       if (isEditing && initialItem) {
@@ -428,17 +518,42 @@ export const ItemFormModal = ({
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Vault Location
                 </label>
-                <select
-                  name="vault_location"
+                <MasterSelect
+                  moduleKey="inventory"
+                  masterType="vault_location"
                   value={formData.vault_location}
+                  onChange={(val) => setFormData((p) => ({ ...p, vault_location: val }))}
+                  placeholder="Select vault location..."
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Origin Source
+                </label>
+                <select
+                  name="origin_type"
+                  value={formData.origin_type}
                   onChange={handleInputChange}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
                 >
-                  <option value="MAIN_VAULT">Main Vault</option>
-                  <option value="SHOWROOM">Showroom</option>
-                  <option value="SAFE">Safe</option>
-                  <option value="EXHIBITION">Exhibition</option>
+                  <option value="OPENING">Opening Stock</option>
+                  <option value="PURCHASE">Purchase</option>
+                  <option value="PRODUCTION">Production</option>
+                  <option value="EXCHANGE">Exchange</option>
                 </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Source Voucher / Ref
+                </label>
+                <input
+                  type="text"
+                  name="origin_ref"
+                  value={formData.origin_ref}
+                  onChange={handleInputChange}
+                  placeholder="e.g. PUR-101 or COSTING-1"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800"
+                />
               </div>
             </div>
 
@@ -449,20 +564,157 @@ export const ItemFormModal = ({
             </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  SKU / Item Code *
-                </label>
-                <input
-                  type="text"
-                  name="sku"
-                  value={formData.sku}
-                  onChange={handleInputChange}
-                  required
-                  placeholder="e.g. JWL-GLD-001"
-                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
+              {category === 'Jewellery' ? (
+                <div className="relative" ref={skuComboRef}>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      SKU / Design Code *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSkuDropdownOpen(false);
+                        setIsInlineSkuModalOpen(true);
+                      }}
+                      className="text-[11px] font-semibold text-amber-700 hover:text-amber-800 hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Create SKU &amp; BOM</span>
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                    <input
+                      type="text"
+                      required
+                      value={skuSearchTerm}
+                      onFocus={() => setSkuDropdownOpen(true)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const upper = raw.toUpperCase();
+                        setSkuSearchTerm(raw);
+                        setSkuDropdownOpen(true);
+                        const exact = skuBoms.find(
+                          (b) => String(b.sku || '').toUpperCase() === upper.trim()
+                        );
+                        setFormData((prev) => ({
+                          ...prev,
+                          sku: upper,
+                          sku_bom_id: exact ? exact.id : '',
+                        }));
+                        if (!exact) setSelectedBomSnapshot(null);
+                      }}
+                      placeholder="Search SKU, title, or design..."
+                      className="w-full pl-8 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSkuDropdownOpen((o) => !o)}
+                      className="absolute right-2 top-2 p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      tabIndex={-1}
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {skuDropdownOpen && (
+                    <div className="absolute left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-64 overflow-y-auto z-30">
+                      {(() => {
+                        const q = skuSearchTerm.trim().toLowerCase();
+                        const filteredBoms = skuBoms.filter((b) => {
+                          if (b.is_active === false) return false;
+                          if (!q) return true;
+                          return (
+                            String(b.sku || '').toLowerCase().includes(q) ||
+                            String(b.item_name || '').toLowerCase().includes(q) ||
+                            String(b.design_no || '').toLowerCase().includes(q)
+                          );
+                        });
+                        if (filteredBoms.length === 0) {
+                          return (
+                            <div className="p-3 text-center text-[11px] text-slate-500">
+                              No saved SKU BOM matched "{skuSearchTerm}".
+                            </div>
+                          );
+                        }
+                        return filteredBoms.slice(0, 30).map((b) => {
+                          const thumb = Array.isArray(b.images) ? b.images[0] : '';
+                          const selected = formData.sku_bom_id === b.id;
+                          return (
+                            <button
+                              key={b.id}
+                              type="button"
+                              onClick={() => applyBomToForm(b)}
+                              className={`w-full px-3 py-2 text-left flex items-center gap-2.5 hover:bg-amber-50/70 border-b border-slate-100 last:border-b-0 cursor-pointer ${
+                                selected ? 'bg-amber-50' : ''
+                              }`}
+                            >
+                              {thumb ? (
+                                <img
+                                  src={resolveImageUrl(thumb)}
+                                  alt={b.sku}
+                                  className="w-8 h-8 rounded-lg object-contain bg-white border border-slate-200 p-0.5 shrink-0"
+                                />
+                              ) : (
+                                <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+                                  <Layers className="w-3.5 h-3.5 text-slate-400" />
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono font-semibold text-slate-900 truncate">
+                                    {b.sku}
+                                  </span>
+                                  {b.design_no && (
+                                    <span className="text-[10px] font-mono text-slate-400">
+                                      {b.design_no}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-600 truncate">
+                                  {b.item_name || b.sku} • {b.metal} {b.fineness}
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        });
+                      })()}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSkuDropdownOpen(false);
+                          setIsInlineSkuModalOpen(true);
+                        }}
+                        className="w-full px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold flex items-center gap-1.5 border-t border-amber-200 cursor-pointer sticky bottom-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>+ Create SKU &amp; BOM{skuSearchTerm ? ` (${skuSearchTerm.toUpperCase()})` : ''}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {formData.sku_bom_id && (
+                    <p className="text-[10px] text-emerald-700 font-medium mt-1 flex items-center gap-1">
+                      <Check className="w-3 h-3" /> Linked to SKU Master BOM ({formData.sku})
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    SKU / Item Code *
+                  </label>
+                  <input
+                    type="text"
+                    name="sku"
+                    value={formData.sku}
+                    onChange={handleInputChange}
+                    required
+                    placeholder="e.g. STN-GEM-001"
+                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              )}
 
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -591,17 +843,39 @@ export const ItemFormModal = ({
                   </button>
                 </div>
               ))}
+              {(formData.image_url || formData.image_url_2 || formData.image_url_3) && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {[formData.image_url, formData.image_url_2, formData.image_url_3]
+                    .filter(Boolean)
+                    .map((src, idx) => (
+                      <div key={idx} className="w-14 h-14 rounded-xl border border-slate-200 bg-white p-1 flex items-center justify-center overflow-hidden">
+                        <img
+                          src={resolveImageUrl(src)}
+                          alt={`View ${idx + 1}`}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                    ))}
+                </div>
+              )}
             </div>
           </div>
 
           {/* DYNAMIC CATEGORY FIELDS: JEWELLERY */}
           {category === 'Jewellery' && (
             <div className="p-5 bg-amber-50/60 rounded-2xl border border-amber-200 space-y-4 animate-in fade-in duration-200">
-              <div className="flex items-center gap-2">
-                <div className="w-2.5 h-2.5 rounded-full bg-amber-600"></div>
-                <h3 className="text-xs font-bold text-amber-900 uppercase tracking-wider">
-                  Dynamic Category Fields — Jewellery Specs
-                </h3>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <div className="w-2.5 h-2.5 rounded-full bg-amber-600"></div>
+                  <h3 className="text-xs font-bold text-amber-900 uppercase tracking-wider">
+                    Dynamic Category Fields — Jewellery Specs
+                  </h3>
+                </div>
+                {formData.sku_bom_id && (
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-[11px] font-medium text-amber-900">
+                    SKU BOM Linked: {formData.sku}
+                  </span>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
@@ -609,38 +883,26 @@ export const ItemFormModal = ({
                   <label className="block text-[11px] font-semibold text-amber-900 mb-1">
                     Metal Type *
                   </label>
-                  <select
-                    name="metal_type"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="metal_type"
                     value={formData.metal_type}
-                    onChange={handleInputChange}
-                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  >
-                    <option value="Gold">Yellow Gold</option>
-                    <option value="Rose Gold">Rose Gold</option>
-                    <option value="White Gold">White Gold</option>
-                    <option value="Silver">Silver</option>
-                    <option value="Platinum">Platinum</option>
-                    <option value="Kundan Polki">Kundan Polki</option>
-                  </select>
+                    onChange={(val) => setFormData((p) => ({ ...p, metal_type: val }))}
+                    placeholder="Select metal..."
+                  />
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold text-amber-900 mb-1">
                     Purity *
                   </label>
-                  <select
-                    name="purity"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="purity"
                     value={formData.purity}
-                    onChange={handleInputChange}
-                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  >
-                    <option value="24K (999)">24K (999) Pure</option>
-                    <option value="22K (916)">22K (916) Hallmark</option>
-                    <option value="18K (750)">18K (750) Hallmark</option>
-                    <option value="14K (585)">14K (585)</option>
-                    <option value="925 Sterling">925 Sterling Silver</option>
-                    <option value="950 Platinum">950 Pure Platinum</option>
-                  </select>
+                    onChange={(val) => setFormData((p) => ({ ...p, purity: val }))}
+                    placeholder="Select purity..."
+                  />
                 </div>
 
                 <div>
@@ -744,61 +1006,43 @@ export const ItemFormModal = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
                   <label className="block text-[11px] font-semibold text-amber-900 mb-1">Metal Type</label>
-                  <select
-                    name="metal_type"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="metal_type"
                     value={formData.metal_type}
-                    onChange={handleInputChange}
-                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
-                  >
-                    <option value="Gold">Gold</option>
-                    <option value="Silver">Silver</option>
-                    <option value="Platinum">Platinum</option>
-                    <option value="Brass">Brass</option>
-                    <option value="Alloy">Alloy</option>
-                    <option value="Other">Other</option>
-                  </select>
+                    onChange={(val) => setFormData((p) => ({ ...p, metal_type: val }))}
+                    placeholder="Select metal..."
+                  />
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-amber-900 mb-1">Purity / Touch</label>
-                  <input
-                    type="text"
-                    name="purity"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="purity"
                     value={formData.purity}
-                    onChange={handleInputChange}
-                    placeholder="e.g. 24K (999), 22K (916), 925"
-                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
+                    onChange={(val) => setFormData((p) => ({ ...p, purity: val }))}
+                    placeholder="Select purity..."
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-amber-900 mb-1">Component Form</label>
-                  <select
-                    name="shape_cut"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="stone_shape"
                     value={formData.shape_cut}
-                    onChange={handleInputChange}
-                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
-                  >
-                    <option value="Bar/Bullion">Bar / Bullion</option>
-                    <option value="Grain/Casting">Grain / Casting</option>
-                    <option value="Wire">Wire</option>
-                    <option value="Sheet">Sheet</option>
-                    <option value="Finding/Clasp">Finding / Clasp</option>
-                    <option value="Chain">Chain</option>
-                    <option value="Solder">Solder</option>
-                    <option value="Other">Other</option>
-                  </select>
+                    onChange={(val) => setFormData((p) => ({ ...p, shape_cut: val }))}
+                    placeholder="Select form..."
+                  />
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-amber-900 mb-1">Weight Unit</label>
-                  <select
-                    name="unit"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="measurement_unit"
                     value={formData.unit}
-                    onChange={handleInputChange}
-                    className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-slate-800"
-                  >
-                    <option value="g">Grams (g)</option>
-                    <option value="kg">Kilograms (kg)</option>
-                    <option value="pcs">Pieces (pcs)</option>
-                  </select>
+                    onChange={(val) => setFormData((p) => ({ ...p, unit: val }))}
+                    placeholder="Select unit..."
+                  />
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-amber-900 mb-1">Gross Weight</label>
@@ -837,13 +1081,12 @@ export const ItemFormModal = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">Tool Type / Category</label>
-                  <input
-                    type="text"
-                    name="tool_type"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="tool_type"
                     value={formData.tool_type}
-                    onChange={handleInputChange}
-                    placeholder="e.g. Scale, Torch, Microscope"
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-800"
+                    onChange={(val) => setFormData((p) => ({ ...p, tool_type: val }))}
+                    placeholder="Select tool type..."
                   />
                 </div>
                 <div>
@@ -870,13 +1113,13 @@ export const ItemFormModal = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">Department / Custodian</label>
-                  <input
-                    type="text"
-                    name="department_custodian"
+                  <MasterSelect
+                    moduleKey="hr"
+                    masterType="department"
+                    allowEmpty
                     value={formData.department_custodian}
-                    onChange={handleInputChange}
-                    placeholder="e.g. QC / Testing"
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-800"
+                    onChange={(val) => setFormData((p) => ({ ...p, department_custodian: val }))}
+                    placeholder="Select department..."
                   />
                 </div>
               </div>
@@ -898,43 +1141,26 @@ export const ItemFormModal = ({
                   <label className="block text-[11px] font-semibold text-indigo-900 mb-1">
                     Stone Type *
                   </label>
-                  <select
-                    name="stone_type"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="stone_type"
                     value={formData.stone_type}
-                    onChange={handleInputChange}
-                    className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    <option value="Diamond">Natural Diamond</option>
-                    <option value="Blue Sapphire">Blue Sapphire (Neelam)</option>
-                    <option value="Yellow Sapphire">Yellow Sapphire (Pukhraj)</option>
-                    <option value="Emerald">Emerald (Panna)</option>
-                    <option value="Ruby">Ruby (Manik)</option>
-                    <option value="Opal">Natural Opal</option>
-                    <option value="Pearl">South Sea Pearl (Moti)</option>
-                    <option value="Tanzanite">Tanzanite</option>
-                    <option value="Lab-Grown Diamond">Lab-Grown Diamond</option>
-                  </select>
+                    onChange={(val) => setFormData((p) => ({ ...p, stone_type: val }))}
+                    placeholder="Select stone type..."
+                  />
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-semibold text-indigo-900 mb-1">
-                    Shape & Cut *
+                    Shape &amp; Cut *
                   </label>
-                  <select
-                    name="shape_cut"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="stone_shape"
                     value={formData.shape_cut}
-                    onChange={handleInputChange}
-                    className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    <option value="Round Brilliant">Round Brilliant</option>
-                    <option value="Princess Cut">Princess Cut</option>
-                    <option value="Cushion Mixed Cut">Cushion Mixed Cut</option>
-                    <option value="Oval Brilliant">Oval Brilliant</option>
-                    <option value="Emerald Cut">Octagonal Emerald Cut</option>
-                    <option value="Pear Shape">Pear Shape</option>
-                    <option value="Radiant Cut">Radiant Cut</option>
-                    <option value="Marquise">Marquise</option>
-                  </select>
+                    onChange={(val) => setFormData((p) => ({ ...p, shape_cut: val }))}
+                    placeholder="Select shape/cut..."
+                  />
                 </div>
 
                 <div>
@@ -955,20 +1181,13 @@ export const ItemFormModal = ({
                   <label className="block text-[11px] font-semibold text-indigo-900 mb-1">
                     Clarity Grade *
                   </label>
-                  <select
-                    name="clarity"
+                  <MasterSelect
+                    moduleKey="inventory"
+                    masterType="stone_clarity"
                     value={formData.clarity}
-                    onChange={handleInputChange}
-                    className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    <option value="FL">FL (Flawless)</option>
-                    <option value="IF">IF (Internally Flawless)</option>
-                    <option value="VVS1">VVS1 (Very Very Slightly Included 1)</option>
-                    <option value="VVS2">VVS2 (Very Very Slightly Included 2)</option>
-                    <option value="VS1">VS1 (Very Slightly Included 1)</option>
-                    <option value="VS2">VS2 (Very Slightly Included 2)</option>
-                    <option value="SI1">SI1 (Slightly Included)</option>
-                  </select>
+                    onChange={(val) => setFormData((p) => ({ ...p, clarity: val }))}
+                    placeholder="Select clarity..."
+                  />
                 </div>
               </div>
 
@@ -1090,21 +1309,24 @@ export const ItemFormModal = ({
             </div>
           )}
 
-          {/* Read-only BOM Costing Snapshot (from Production) */}
-          {initialItem?.cost_breakdown_snapshot && (
-            <div className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-2 text-xs">
-              <div className="font-semibold text-neutral-800 uppercase tracking-wider text-[11px]">
-                Read-Only BOM Costing Snapshot (Synced from Production)
+          {/* Read-only BOM Costing Snapshot (from Production / Selected SKU) */}
+          {(selectedBomSnapshot || initialItem?.cost_breakdown_snapshot) && (() => {
+            const snap = selectedBomSnapshot || initialItem.cost_breakdown_snapshot;
+            return (
+              <div className="p-4 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-2 text-xs">
+                <div className="font-semibold text-neutral-800 uppercase tracking-wider text-[11px]">
+                  Read-Only BOM Costing Snapshot (Synced from SKU &amp; BOM)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-[11px]">
+                  <div>Metal: {activeShop?.currency_symbol || '₹'}{Number(snap.metal_cost || 0).toLocaleString()}</div>
+                  <div>Stones: {activeShop?.currency_symbol || '₹'}{Number(snap.stone_cost || 0).toLocaleString()}</div>
+                  <div>Comp: {activeShop?.currency_symbol || '₹'}{Number(snap.component_cost || 0).toLocaleString()}</div>
+                  <div>Labour: {activeShop?.currency_symbol || '₹'}{Number(snap.labour_cost || 0).toLocaleString()}</div>
+                  <div className="font-semibold text-amber-800">Total: {activeShop?.currency_symbol || '₹'}{Number(snap.total_cost || 0).toLocaleString()}</div>
+                </div>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-[11px]">
-                <div>Metal: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.metal_cost || 0).toLocaleString()}</div>
-                <div>Stones: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.stone_cost || 0).toLocaleString()}</div>
-                <div>Comp: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.component_cost || 0).toLocaleString()}</div>
-                <div>Labour: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.labour_cost || 0).toLocaleString()}</div>
-                <div className="font-semibold text-amber-800">Total: {activeShop?.currency_symbol || '₹'}{Number(initialItem.cost_breakdown_snapshot.total_cost || 0).toLocaleString()}</div>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Footer CTA */}
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
@@ -1143,12 +1365,37 @@ export const ItemFormModal = ({
       <FilePickerModal
         isOpen={Boolean(filePickerField)}
         onClose={() => setFilePickerField(null)}
-        module="inventory"
-        entityRef={formData.sku || 'item'}
+        module={category === 'Jewellery' ? 'sku' : 'inventory'}
+        entityRef={category === 'Jewellery' ? formData.sku || 'unassigned' : category}
         title="Upload or Pick Product Image"
         onSelect={(url) => {
           if (!filePickerField) return;
           handleInputChange({ target: { name: filePickerField, value: url } });
+        }}
+      />
+
+      <SkuBomModal
+        isOpen={isInlineSkuModalOpen}
+        onClose={() => setIsInlineSkuModalOpen(false)}
+        showCreateInventoryOption={false}
+        initialBom={{
+          sku: skuSearchTerm && !formData.sku_bom_id ? skuSearchTerm.toUpperCase().trim() : '',
+          item_name: formData.name || '',
+          category: 'Jewellery',
+          metal: formData.metal_type || 'Gold',
+          fineness: formData.purity || '22K (916)',
+          selling_price: formData.selling_price || '',
+        }}
+        onSaved={async (savedBom) => {
+          const freshList = await loadShopSkuBoms();
+          const matched =
+            freshList.find((b) => b.id === savedBom?.id) ||
+            freshList.find((b) => b.sku === savedBom?.sku) ||
+            savedBom;
+          if (matched) {
+            applyBomToForm(matched);
+          }
+          setIsInlineSkuModalOpen(false);
         }}
       />
     </div>

@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { authGuard } from '../../middleware/authGuard.js';
+import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
+import { checkModuleAnyRead } from '../../config/modulePermissionsConfig.js';
 import { query } from '../../database/db.js';
 import {
   getProductionOverview,
@@ -11,7 +13,14 @@ import {
   getProductionRegister,
   routeProductionJobWip,
   recordLossOrRefineryRecovery,
+  updateJobNumberSequence,
 } from './productionController.js';
+import {
+  deleteCosting,
+  getCostingsBootstrap,
+  listCostings,
+  saveOrPostCosting,
+} from './costingController.js';
 
 const router = Router();
 
@@ -29,9 +38,15 @@ const requireProductionModule = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Production module is disabled for this shop.' });
     }
     const user = req.user || {};
-    if (user.role !== 'ADMIN' && user.hr_level !== 'DIRECTOR') {
-      const perms = Array.isArray(user.permissions) ? user.permissions : [];
-      if (perms.some((p) => String(p).startsWith('production:')) && !perms.includes('production:view')) {
+    if (user.role !== 'ADMIN' && user.role !== 'PLATFORM_SUPER_ADMIN') {
+      const hasTabMatrix = user.tab_permissions && Object.keys(user.tab_permissions).length > 0;
+      const canAnyProd = hasTabMatrix
+        ? checkModuleAnyRead({ user, moduleKey: 'production' })
+        : (() => {
+            const perms = Array.isArray(user.permissions) ? user.permissions : [];
+            return !(perms.some((p) => String(p).startsWith('production:')) && !perms.includes('production:view'));
+          })();
+      if (!canAnyProd) {
         return res.status(403).json({ success: false, message: 'Forbidden: Production permission required.' });
       }
     }
@@ -44,15 +59,52 @@ const requireProductionModule = async (req, res, next) => {
 router.use(authGuard);
 router.use(requireProductionModule);
 
-router.get('/overview', getProductionOverview);
-router.post('/processes', upsertProcess);
-router.post('/boms', upsertSkuBom);
-router.put('/boms/:id', upsertSkuBom);
-router.post('/orders', createProductionOrder);
-router.post('/jobs', createProductionJob);
-router.post('/jobs/:id/advance', advanceProductionJob);
-router.post('/jobs/:id/wip-route', routeProductionJobWip);
-router.post('/loss-refinery', recordLossOrRefineryRecovery);
-router.get('/register', getProductionRegister);
+router.get('/overview', requireTabPermission('production', '__ANY_READ__', 'read'), getProductionOverview);
+router.post(
+  '/processes',
+  requireAnyTabPermission([
+    { moduleKey: 'production', tabKey: 'processes', action: 'create' },
+    { moduleKey: 'production', tabKey: 'processes', action: 'update' },
+  ]),
+  upsertProcess
+);
+router.post(
+  '/boms',
+  requireAnyTabPermission([
+    { moduleKey: 'production', tabKey: 'bom', action: 'create' },
+    { moduleKey: 'production', tabKey: 'bom', action: 'update' },
+  ]),
+  upsertSkuBom
+);
+router.put(
+  '/boms/:id',
+  requireAnyTabPermission([
+    { moduleKey: 'production', tabKey: 'bom', action: 'update' },
+    { moduleKey: 'production', tabKey: 'bom', action: 'create' },
+  ]),
+  upsertSkuBom
+);
+router.post('/orders', requireTabPermission('production', 'orders', 'create'), createProductionOrder);
+router.post('/jobs', requireTabPermission('production', 'jobs', 'create'), createProductionJob);
+router.post(
+  '/jobs/:id/advance',
+  requireAnyTabPermission([
+    { moduleKey: 'production', tabKey: 'floor', action: 'update' },
+    { moduleKey: 'production', tabKey: 'job_status', action: 'update' },
+  ]),
+  advanceProductionJob
+);
+router.post('/jobs/:id/wip-route', requireTabPermission('production', 'floor', 'update'), routeProductionJobWip);
+router.put('/job-sequence', requireTabPermission('production', 'jobs', 'update'), updateJobNumberSequence);
+router.post('/loss-refinery', requireTabPermission('production', 'floor', 'create'), recordLossOrRefineryRecovery);
+router.get('/register', requireTabPermission('production', 'registers', 'read'), getProductionRegister);
+
+// Ready Jewellery Costing -> Atomic Inventory IN
+router.get('/costings/bootstrap', requireTabPermission('production', 'costing', 'read'), getCostingsBootstrap);
+router.get('/costings', requireTabPermission('production', 'costing', 'read'), listCostings);
+router.post('/costings', requireTabPermission('production', 'costing', 'create'), saveOrPostCosting);
+router.put('/costings/:id', requireTabPermission('production', 'costing', 'update'), saveOrPostCosting);
+router.post('/costings/:id/post', requireTabPermission('production', 'costing', 'update'), saveOrPostCosting);
+router.delete('/costings/:id', requireTabPermission('production', 'costing', 'delete'), deleteCosting);
 
 export default router;

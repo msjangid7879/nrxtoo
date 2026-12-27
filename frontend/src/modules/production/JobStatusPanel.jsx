@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
   RefreshCw,
@@ -8,10 +8,14 @@ import {
   ExternalLink,
   Gem,
   AlertTriangle,
+  Search,
+  X,
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useRevealClientNames } from '../../hooks/usePermission.js';
 import { printDocument } from '../../utils/printDocument.js';
+import { formatJobNo } from '../../utils/jobNumber.js';
 
 export const JobStatusPanel = ({
   jobs = [],
@@ -21,18 +25,74 @@ export const JobStatusPanel = ({
   processes = [],
   onRefresh,
   onJumpToProcessDef,
+  showClientNames = false,
 }) => {
   const { activeShop } = useAuth();
+  const canRevealNames = useRevealClientNames();
+  const getClientDisplay = (j) => {
+    if (!j) return 'Stock';
+    if (canRevealNames && showClientNames && j.client_name) {
+      return j.client_code ? `${j.client_code} (${j.client_name})` : j.client_name;
+    }
+    return j.client_code || (j.order_type === 'Stock' ? 'Stock' : (canRevealNames ? j.client_name : null) || 'Client');
+  };
   const currency = activeShop?.currency_symbol || '₹';
 
   const [vouchers, setVouchers] = useState([]);
   const [materials, setMaterials] = useState([]);
   const [jobCard, setJobCard] = useState(null);
   const [ledgerTab, setLedgerTab] = useState('COMPONENT'); // 'COMPONENT' | 'METAL'
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [isNotFoundQuery, setIsNotFoundQuery] = useState(false);
+  const comboRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (comboRef.current && !comboRef.current.contains(e.target)) {
+        setIsDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  useEffect(() => {
+    if (selectedJob) {
+      setSearchQuery(`${formatJobNo(selectedJob.job_no)}${selectedJob.sku ? ` — ${selectedJob.sku}` : ''}`);
+      setIsNotFoundQuery(false);
+    } else if (jobs.length === 0) {
+      setSearchQuery('');
+      setIsNotFoundQuery(true);
+    }
+  }, [selectedJob?.id, jobs.length]);
+
+  const matchingJobs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return jobs;
+    if (selectedJob && q === `${formatJobNo(selectedJob.job_no)}${selectedJob.sku ? ` — ${selectedJob.sku}` : ''}`.toLowerCase()) {
+      return jobs;
+    }
+    return jobs.filter((j) =>
+      formatJobNo(j.job_no).toLowerCase().includes(q) ||
+      (j.job_no || '').toLowerCase().includes(q) ||
+      (j.sku || '').toLowerCase().includes(q) ||
+      (j.order_no || '').toLowerCase().includes(q) ||
+      (j.client_name || '').toLowerCase().includes(q) ||
+      (j.item_name || '').toLowerCase().includes(q)
+    );
+  }, [jobs, searchQuery, selectedJob]);
+
+  const activeJob = isNotFoundQuery ? null : selectedJob;
 
   const loadJobDetails = () => {
-    if (!selectedJob?.id) return;
-    apiRequest(`/fms/job-cards/by-run/${selectedJob.id}`)
+    if (!activeJob?.id) {
+      setJobCard(null);
+      setVouchers([]);
+      setMaterials([]);
+      return;
+    }
+    apiRequest(`/fms/job-cards/by-run/${activeJob.id}`)
       .then((res) => {
         if (res.success) {
           setJobCard(res.job_card);
@@ -40,23 +100,33 @@ export const JobStatusPanel = ({
           setMaterials(res.materials || []);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        setJobCard(null);
+        setVouchers([]);
+        setMaterials([]);
+      });
   };
 
   useEffect(() => {
     loadJobDetails();
-  }, [selectedJob?.id]);
+  }, [activeJob?.id]);
 
   const matchedBom = useMemo(
-    () => boms.find((b) => b.sku === selectedJob?.sku),
-    [boms, selectedJob?.sku]
+    () => boms.find((b) => b.sku === activeJob?.sku),
+    [boms, activeJob?.sku]
   );
 
   const skuThumb = Array.isArray(matchedBom?.images) && matchedBom.images.length > 0 ? matchedBom.images[0] : null;
 
-  // Build side-by-side process matrix rows
+  // Build side-by-side process matrix rows strictly from defined processes
   const matrixRows = useMemo(() => {
-    const seq = Array.isArray(selectedJob?.process_sequence) ? selectedJob.process_sequence : [];
+    if (!activeJob) return [];
+    const activeDefinedSet = new Set(
+      processes.filter((p) => p.is_active !== false).map((p) => String(p.code))
+    );
+    const seq = (Array.isArray(activeJob.process_sequence) ? activeJob.process_sequence : []).filter((code) =>
+      processes.length > 0 ? activeDefinedSet.has(String(code)) : Boolean(code)
+    );
     return seq.map((code, idx) => {
       const procDef = processes.find((p) => p.code === code) || {};
       const allowLossPct = Number(procDef.allowed_loss_pct ?? 2.5);
@@ -114,7 +184,7 @@ export const JobStatusPanel = ({
         lossExceeded: lossPct > allowLossPct,
       };
     });
-  }, [selectedJob, processes, vouchers, materials]);
+  }, [activeJob, processes, vouchers, materials]);
 
   const totals = useMemo(() => {
     return matrixRows.reduce(
@@ -170,7 +240,7 @@ export const JobStatusPanel = ({
     const headers = ['P.SNo', 'JobNo', 'Process', 'Worker', 'Iss Pcs', 'Iss Gross', 'Ret Pcs', 'Ret Gross', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'Allow %', 'Labour Amt'];
     const rows = matrixRows.map((r) => [
       r.sno,
-      selectedJob?.job_no || '',
+      formatJobNo(activeJob?.job_no || selectedJob?.job_no || ''),
       r.code,
       `"${r.worker}"`,
       r.issPcs,
@@ -189,22 +259,22 @@ export const JobStatusPanel = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `job-status-${selectedJob?.job_no || 'card'}.csv`;
+    a.download = `job-status-${formatJobNo(activeJob?.job_no || selectedJob?.job_no || 'card')}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const handlePrint = () => {
-    if (!selectedJob) return;
+    if (!activeJob) return;
     printDocument({
       shop: activeShop || {},
       docType: 'JOB STATUS & PROCESS MATRIX',
-      title: `Job Status ${selectedJob.job_no}`,
-      docNumber: selectedJob.job_no,
+      title: `Job Status ${formatJobNo(activeJob.job_no)}`,
+      docNumber: formatJobNo(activeJob.job_no),
       date: new Date().toLocaleDateString(),
       party: {
-        name: `Client: ${selectedJob.client_name || 'Stock'} • SKU: ${selectedJob.sku}`,
-        phone: `Metal: ${selectedJob.metal} (${selectedJob.color}) • Pcs: ${selectedJob.job_pcs}`,
+        name: `Client: ${getClientDisplay(activeJob)} • SKU: ${activeJob.sku}`,
+        phone: `Metal: ${activeJob.metal} (${activeJob.color}) • Pcs: ${activeJob.job_pcs}`,
       },
       columns: [
         { key: 'sno', label: '#' },
@@ -233,37 +303,103 @@ export const JobStatusPanel = ({
     });
   };
 
-  if (!selectedJob) return null;
-
   return (
     <div className="space-y-4">
-      {/* 1. Job Selector & Header Strip */}
+      {/* 1. Searchable Typeahead Job Selector & Header Strip */}
       <div className="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-1 min-w-[260px]">
             {skuThumb ? (
-              <img src={skuThumb} alt={selectedJob.sku} className="w-11 h-11 rounded-xl object-contain border border-neutral-200 bg-neutral-50 p-0.5" />
+              <img src={skuThumb} alt={activeJob?.sku || ''} className="w-11 h-11 rounded-xl object-contain border border-neutral-200 bg-neutral-50 p-0.5" />
             ) : (
               <div className="w-11 h-11 rounded-xl bg-neutral-100 border border-neutral-200 flex items-center justify-center text-neutral-400">
                 <Gem className="w-5 h-5" />
               </div>
             )}
-            <div>
-              <label className="block text-[10px] font-semibold uppercase text-neutral-400">Job Status Selector</label>
-              <select
-                value={selectedJob.id}
-                onChange={(e) => {
-                  const found = jobs.find((j) => j.id === e.target.value);
-                  if (found && onSelectJob) onSelectJob(found);
-                }}
-                className="text-xs font-semibold text-neutral-900 bg-neutral-50 border border-neutral-200 rounded-lg px-2.5 py-1 mt-0.5"
-              >
-                {jobs.map((j) => (
-                  <option key={j.id} value={j.id}>
-                    {j.job_no} • {j.sku} {j.client_name ? `(${j.client_name})` : ''}
-                  </option>
-                ))}
-              </select>
+            <div ref={comboRef} className="relative flex-1 max-w-md">
+              <label className="block text-[10px] font-semibold uppercase text-neutral-400">
+                Job Card Search (Job #, SKU, Order, Client)
+              </label>
+              <div className="relative mt-0.5 flex items-center">
+                <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onFocus={() => setIsDropdownOpen(true)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSearchQuery(val);
+                    setIsDropdownOpen(true);
+                    const q = val.trim().toLowerCase();
+                    if (!q) {
+                      setIsNotFoundQuery(jobs.length === 0);
+                      return;
+                    }
+                    const matches = jobs.filter(
+                      (j) =>
+                        (j.job_no || '').toLowerCase().includes(q) ||
+                        (j.sku || '').toLowerCase().includes(q) ||
+                        (j.order_no || '').toLowerCase().includes(q) ||
+                        (j.client_name || '').toLowerCase().includes(q) ||
+                        (j.item_name || '').toLowerCase().includes(q)
+                    );
+                    if (matches.length === 0) {
+                      setIsNotFoundQuery(true);
+                      setVouchers([]);
+                      setMaterials([]);
+                      setJobCard(null);
+                    } else {
+                      setIsNotFoundQuery(false);
+                    }
+                  }}
+                  placeholder="Type job no, SKU, order, or client..."
+                  className="w-full pl-8 pr-7 py-1.5 text-xs font-medium text-neutral-900 bg-neutral-50 border border-neutral-200 rounded-lg focus:outline-none focus:border-amber-700"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setIsDropdownOpen(true);
+                      setIsNotFoundQuery(jobs.length === 0);
+                    }}
+                    className="absolute right-2 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {isDropdownOpen && (
+                <div className="absolute left-0 right-0 mt-1 max-h-56 overflow-y-auto bg-white border border-neutral-200 rounded-xl shadow-lg z-30 divide-y divide-neutral-100">
+                  {matchingJobs.length === 0 ? (
+                    <div className="px-3 py-3 text-xs text-neutral-500 text-center">
+                      Job card not found
+                    </div>
+                  ) : (
+                    matchingJobs.map((j) => (
+                      <button
+                        key={j.id}
+                        type="button"
+                        onClick={() => {
+                          setIsNotFoundQuery(false);
+                          setSearchQuery(`${formatJobNo(j.job_no)}${j.sku ? ` — ${j.sku}` : ''}`);
+                          setIsDropdownOpen(false);
+                          if (onSelectJob) onSelectJob(j);
+                        }}
+                        className={`w-full text-left px-3 py-2 text-xs hover:bg-amber-50/70 flex items-center justify-between gap-2 cursor-pointer ${
+                          activeJob?.id === j.id ? 'bg-amber-50/80 text-amber-900 font-semibold' : 'text-neutral-800'
+                        }`}
+                      >
+                        <span className="truncate">
+                          <span className="font-mono">{formatJobNo(j.job_no)}</span> • {j.sku} ({getClientDisplay(j)})
+                        </span>
+                        <span className="text-[10px] text-neutral-400 font-mono shrink-0">{j.order_no || 'Stock'}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -285,42 +421,58 @@ export const JobStatusPanel = ({
             >
               <Settings className="w-3.5 h-3.5" /> Process Def
             </button>
-            <Link
-              to={`/inventory?jobCard=${encodeURIComponent(jobCard?.job_card_no || selectedJob.job_no)}`}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-lg hover:bg-amber-100"
-            >
-              <ExternalLink className="w-3.5 h-3.5" /> Manage Stock in Inventory
-            </Link>
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg hover:bg-neutral-50 cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" /> Print Job Card
-            </button>
-            <button
-              type="button"
-              onClick={exportMatrixCsv}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-neutral-900 text-white rounded-lg cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" /> CSV
-            </button>
+            {activeJob && (
+              <>
+                <Link
+                  to={`/inventory?jobCard=${encodeURIComponent(jobCard?.job_card_no || activeJob.job_no)}`}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-lg hover:bg-amber-100"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Manage Stock in Inventory
+                </Link>
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg hover:bg-neutral-50 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" /> Print Job Card
+                </button>
+                <button
+                  type="button"
+                  onClick={exportMatrixCsv}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-neutral-900 text-white rounded-lg cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" /> CSV
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2 text-[11px] pt-2 border-t border-neutral-100">
-          <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Order: <strong>{selectedJob.order_no || '—'}</strong></span>
-          <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Client: <strong>{selectedJob.client_name || 'Stock'}</strong></span>
-          <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Metal: <strong>{selectedJob.metal || '—'}</strong></span>
-          <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Color: <strong>{selectedJob.color || '—'}</strong></span>
-          <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Size: <strong>{selectedJob.size || '—'}</strong></span>
-          <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Ord Pcs: <strong>{selectedJob.ord_pcs}</strong></span>
-          <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Job Pcs: <strong>{selectedJob.job_pcs}</strong></span>
-          {selectedJob.remarks && (
-            <span className="px-2 py-0.5 bg-amber-50 text-amber-800 rounded-md">Note: {selectedJob.remarks}</span>
-          )}
-        </div>
+        {activeJob && (
+          <div className="flex flex-wrap gap-2 text-[11px] pt-2 border-t border-neutral-100">
+            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Order: <strong>{activeJob.order_no || '—'}</strong></span>
+            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Client: <strong>{getClientDisplay(activeJob)}</strong></span>
+            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Metal: <strong>{activeJob.metal || '—'}</strong></span>
+            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Color: <strong>{activeJob.color || '—'}</strong></span>
+            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Size: <strong>{activeJob.size || '—'}</strong></span>
+            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Ord Pcs: <strong>{activeJob.ord_pcs}</strong></span>
+            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Job Pcs: <strong>{activeJob.job_pcs}</strong></span>
+            {activeJob.remarks && (
+              <span className="px-2 py-0.5 bg-amber-50 text-amber-800 rounded-md">Note: {activeJob.remarks}</span>
+            )}
+          </div>
+        )}
       </div>
+
+      {!activeJob ? (
+        <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center space-y-1">
+          <p className="text-sm font-medium text-neutral-800">Job card not found</p>
+          <p className="text-xs text-neutral-400">
+            {jobs.length === 0 ? 'No data — assign a job card from Job Definition first.' : 'Try searching by job number, SKU, order, or client name.'}
+          </p>
+        </div>
+      ) : (
+        <>
 
       {/* 2. Side-by-Side Process Matrix Table */}
       <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
@@ -356,33 +508,41 @@ export const JobStatusPanel = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100">
-              {matrixRows.map((r) => (
-                <tr key={r.sno} className={r.lossExceeded ? 'bg-red-50/50' : 'hover:bg-neutral-50/70'}>
-                  <td className="py-2 px-2.5 font-mono">{r.sno}</td>
-                  <td className="py-2 px-2.5 font-mono font-medium">{selectedJob.job_no}</td>
-                  <td className="py-2 px-2.5 font-mono font-semibold text-amber-800">{r.code}</td>
-                  <td className="py-2 px-2.5 border-r border-neutral-200">{r.worker}</td>
-                  <td className="py-2 px-2.5">{r.issDate}</td>
-                  <td className="py-2 px-2.5">{r.issTime}</td>
-                  <td className="py-2 px-2.5 text-right">{r.issPcs}</td>
-                  <td className="py-2 px-2.5 text-right font-mono">{r.issGross.toFixed(3)}</td>
-                  <td className="py-2 px-2.5 text-right font-mono">{r.issNet.toFixed(3)}</td>
-                  <td className="py-2 px-2.5 text-right font-mono border-r border-neutral-200">{r.issStone.toFixed(3)}</td>
-                  <td className="py-2 px-2.5">{r.retDate}</td>
-                  <td className="py-2 px-2.5 text-right">{r.retPcs}</td>
-                  <td className="py-2 px-2.5 text-right font-mono">{r.retGross.toFixed(3)}</td>
-                  <td className="py-2 px-2.5 text-right font-mono">{r.scrap.toFixed(3)}</td>
-                  <td className="py-2 px-2.5 text-right font-mono">{r.dust.toFixed(3)}</td>
-                  <td className="py-2 px-2.5 text-right font-mono">{r.lossWt.toFixed(3)}</td>
-                  <td className={`py-2 px-2.5 text-right font-mono font-semibold ${r.lossExceeded ? 'text-red-700' : ''}`}>
-                    {r.lossExceeded && <AlertTriangle className="w-3 h-3 inline mr-0.5" />}
-                    {r.lossPct}%
+              {matrixRows.length === 0 ? (
+                <tr>
+                  <td colSpan={20} className="py-10 text-center text-neutral-400">
+                    No data
                   </td>
-                  <td className="py-2 px-2.5 text-right font-mono text-neutral-500">{r.allowLossPct}%</td>
-                  <td className="py-2 px-2.5 text-right font-mono">{r.labourRate}</td>
-                  <td className="py-2 px-2.5 text-right font-mono font-semibold">{currency}{r.labourAmt.toLocaleString()}</td>
                 </tr>
-              ))}
+              ) : (
+                matrixRows.map((r) => (
+                  <tr key={r.sno} className={r.lossExceeded ? 'bg-red-50/50' : 'hover:bg-neutral-50/70'}>
+                    <td className="py-2 px-2.5 font-mono">{r.sno}</td>
+                    <td className="py-2 px-2.5 font-mono font-medium">{formatJobNo(activeJob.job_no)}</td>
+                    <td className="py-2 px-2.5 font-mono font-semibold text-amber-800">{r.code}</td>
+                    <td className="py-2 px-2.5 border-r border-neutral-200">{r.worker}</td>
+                    <td className="py-2 px-2.5">{r.issDate}</td>
+                    <td className="py-2 px-2.5">{r.issTime}</td>
+                    <td className="py-2 px-2.5 text-right">{r.issPcs}</td>
+                    <td className="py-2 px-2.5 text-right font-mono">{r.issGross.toFixed(3)}</td>
+                    <td className="py-2 px-2.5 text-right font-mono">{r.issNet.toFixed(3)}</td>
+                    <td className="py-2 px-2.5 text-right font-mono border-r border-neutral-200">{r.issStone.toFixed(3)}</td>
+                    <td className="py-2 px-2.5">{r.retDate}</td>
+                    <td className="py-2 px-2.5 text-right">{r.retPcs}</td>
+                    <td className="py-2 px-2.5 text-right font-mono">{r.retGross.toFixed(3)}</td>
+                    <td className="py-2 px-2.5 text-right font-mono">{r.scrap.toFixed(3)}</td>
+                    <td className="py-2 px-2.5 text-right font-mono">{r.dust.toFixed(3)}</td>
+                    <td className="py-2 px-2.5 text-right font-mono">{r.lossWt.toFixed(3)}</td>
+                    <td className={`py-2 px-2.5 text-right font-mono font-semibold ${r.lossExceeded ? 'text-red-700' : ''}`}>
+                      {r.lossExceeded && <AlertTriangle className="w-3 h-3 inline mr-0.5" />}
+                      {r.lossPct}%
+                    </td>
+                    <td className="py-2 px-2.5 text-right font-mono text-neutral-500">{r.allowLossPct}%</td>
+                    <td className="py-2 px-2.5 text-right font-mono">{r.labourRate}</td>
+                    <td className="py-2 px-2.5 text-right font-mono font-semibold">{currency}{r.labourAmt.toLocaleString()}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
             <tfoot>
               <tr className="bg-neutral-100 border-t border-neutral-200 font-semibold text-neutral-900">
@@ -408,7 +568,7 @@ export const JobStatusPanel = ({
             Stone Details (Read-Only Reconciled)
           </div>
           {stoneLedger.length === 0 ? (
-            <div className="p-6 text-center text-xs text-neutral-400">No stone movements recorded.</div>
+            <div className="p-6 text-center text-xs text-neutral-400">No record</div>
           ) : (
             <table className="w-full text-left border-collapse text-xs">
               <thead>
@@ -454,7 +614,7 @@ export const JobStatusPanel = ({
             </div>
           </div>
           {compMetalLedger.length === 0 ? (
-            <div className="p-6 text-center text-xs text-neutral-400">No {ledgerTab.toLowerCase()} movements recorded.</div>
+            <div className="p-6 text-center text-xs text-neutral-400">No record</div>
           ) : (
             <table className="w-full text-left border-collapse text-xs">
               <thead>
@@ -479,6 +639,8 @@ export const JobStatusPanel = ({
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

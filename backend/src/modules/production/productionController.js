@@ -1,5 +1,12 @@
 import crypto from 'crypto';
 import { getClient, query } from '../../database/db.js';
+import { ensureSkuBomTables, upsertSharedSkuBomRecord } from '../inventory/skuBomController.js';
+import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
+import {
+  computeNextSequentialOrderNo,
+  ensureExtendedOrderTables,
+  saveJewelleryOrder,
+} from '../orders/ordersController.js';
 
 let productionTablesEnsured = false;
 
@@ -18,6 +25,7 @@ const DEFAULT_PROCESSES = [
 
 export const ensureProductionTables = async () => {
   if (productionTablesEnsured) return;
+  await ensureSkuBomTables();
   await query(`
     CREATE TABLE IF NOT EXISTS production_processes (
       id VARCHAR(36) PRIMARY KEY,
@@ -180,7 +188,51 @@ export const ensureProductionTables = async () => {
   `);
   await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS current_karigar VARCHAR(150)`);
   await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS stage_updated_at TIMESTAMP`);
+  await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS client_id INTEGER`);
+  await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS client_code VARCHAR(40)`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS client_id INTEGER`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS client_code VARCHAR(40)`);
+  await query(`
+    CREATE TABLE IF NOT EXISTS production_job_sequences (
+      shop_id VARCHAR(36) PRIMARY KEY,
+      job_number_start INTEGER NOT NULL DEFAULT 1,
+      last_job_number INTEGER NOT NULL DEFAULT 0,
+      updated_at TIMESTAMP DEFAULT NOW()
+    )
+  `);
   productionTablesEnsured = true;
+};
+
+const normalizeNumericJobStr = (raw) => String(raw ?? '').replace(/^JOB-/i, '').trim();
+
+const computeJobSequenceState = async (shopId, dbExec = query) => {
+  const seqRes = await dbExec(
+    `SELECT job_number_start, last_job_number FROM production_job_sequences WHERE shop_id = $1`,
+    [shopId]
+  );
+  const start = Number(seqRes.rows[0]?.job_number_start || 1);
+  const last = Number(seqRes.rows[0]?.last_job_number || 0);
+
+  const jobsRes = await dbExec(`SELECT job_no FROM production_jobs WHERE shop_id = $1`, [shopId]);
+  const usedNumbers = new Set();
+  for (const r of jobsRes.rows || []) {
+    const clean = normalizeNumericJobStr(r.job_no);
+    if (/^\d+$/.test(clean)) {
+      usedNumbers.add(parseInt(clean, 10));
+    }
+  }
+
+  let candidate = Math.max(start, last + 1);
+  while (usedNumbers.has(candidate)) {
+    candidate += 1;
+  }
+
+  return {
+    job_number_start: start,
+    last_job_number: last,
+    next_job_number: candidate,
+    usedNumbers,
+  };
 };
 
 const ensureShopDefaultProcesses = async (shopId) => {
@@ -200,28 +252,54 @@ const ensureShopDefaultProcesses = async (shopId) => {
 
 export const getProductionOverview = async (req, res) => {
   try {
+    await ensureExtendedOrderTables();
     await ensureShopDefaultProcesses(req.shopId);
     const shopId = req.shopId;
 
-    const [procRes, bomRes, ordRes, ordItemsRes, jobsRes, wipRes, refRes] = await Promise.all([
+    const [procRes, bomRes, ordRes, ordItemsRes, jobsRes, wipRes, refRes, ordSeqInfo] = await Promise.all([
       query(`SELECT * FROM production_processes WHERE shop_id = $1 ORDER BY sequence_order ASC, code ASC`, [shopId]),
       query(`SELECT * FROM production_sku_boms WHERE shop_id = $1 ORDER BY updated_at DESC`, [shopId]),
       query(`SELECT * FROM production_orders WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
-      query(`SELECT * FROM production_order_items WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
+      query(`SELECT * FROM production_order_items WHERE shop_id = $1 ORDER BY line_no ASC, created_at DESC`, [shopId]),
       query(`SELECT * FROM production_jobs WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
       query(`SELECT * FROM production_wip_routes WHERE shop_id = $1 ORDER BY updated_at DESC LIMIT 200`, [shopId]),
       query(`SELECT * FROM production_loss_refinery_batches WHERE shop_id = $1 ORDER BY created_at DESC LIMIT 200`, [shopId]),
+      computeNextSequentialOrderNo(shopId),
     ]);
+
+    const seqState = await computeJobSequenceState(shopId);
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    const bomBySku = new Map();
+    for (const b of bomRes.rows || []) {
+      bomBySku.set(String(b.sku || '').toUpperCase().trim(), b);
+    }
+    const jobsWithSkuMedia = (jobsRes.rows || []).map((j) => {
+      const matchedBom = bomBySku.get(String(j.sku || '').toUpperCase().trim());
+      return maskClientNameForRole(
+        {
+          ...j,
+          sku_images: Array.isArray(matchedBom?.images) ? matchedBom.images : [],
+        },
+        canSeeNames
+      );
+    });
 
     res.json({
       success: true,
+      can_view_names: canSeeNames,
       processes: procRes.rows || [],
-      boms: bomRes.rows || [],
-      orders: ordRes.rows || [],
-      order_items: ordItemsRes.rows || [],
-      jobs: jobsRes.rows || [],
+      boms: (bomRes.rows || []).map((b) => maskClientNameForRole(b, canSeeNames)),
+      orders: (ordRes.rows || []).map((o) => maskClientNameForRole(o, canSeeNames)),
+      order_items: (ordItemsRes.rows || []).map((oi) => maskClientNameForRole(oi, canSeeNames)),
+      jobs: jobsWithSkuMedia,
       wip_routes: wipRes.rows || [],
       loss_refinery: refRes.rows || [],
+      job_sequence: {
+        job_number_start: seqState.job_number_start,
+        last_job_number: seqState.last_job_number,
+        next_job_number: seqState.next_job_number,
+      },
+      next_order_no: ordSeqInfo.orderNo,
     });
   } catch (err) {
     console.error('[getProductionOverview Error]:', err);
@@ -257,55 +335,13 @@ export const upsertProcess = async (req, res) => {
 export const upsertSkuBom = async (req, res) => {
   try {
     await ensureProductionTables();
-    const {
-      sku, item_name = '', design_no = '', collection = '', category = '', metal = 'Gold', fineness = '22K (916)',
-      color = 'Yellow', size = '', gross_wt = 0, net_wt = 0, comp_wt = 0, fine_wt = 0, wastage_pct = 0, labour_rate = 0,
-      default_process_ids = [], stone_bom = [], component_bom = [], images = [],
-      metal_rate_per_g = 0, cost_breakdown_snapshot = null,
-    } = req.body || {};
-    if (!sku) return res.status(400).json({ success: false, message: 'SKU is required.' });
-
-    await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS metal_rate_per_g NUMERIC(12,2) DEFAULT 0`);
-    await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS cost_breakdown_snapshot JSONB`);
-
-    const saved = await query(
-      `INSERT INTO production_sku_boms (
-         id, shop_id, sku, item_name, design_no, collection, category, metal, fineness, color, size,
-         gross_wt, net_wt, comp_wt, fine_wt, wastage_pct, labour_rate, default_process_ids, stone_bom, component_bom, images,
-         metal_rate_per_g, cost_breakdown_snapshot, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19::jsonb, $20::jsonb, $21::jsonb, $22, $23::jsonb, NOW())
-       ON CONFLICT (shop_id, sku)
-       DO UPDATE SET item_name = EXCLUDED.item_name, design_no = EXCLUDED.design_no, collection = EXCLUDED.collection,
-                     category = EXCLUDED.category, metal = EXCLUDED.metal, fineness = EXCLUDED.fineness, color = EXCLUDED.color, size = EXCLUDED.size,
-                     gross_wt = EXCLUDED.gross_wt, net_wt = EXCLUDED.net_wt, comp_wt = EXCLUDED.comp_wt,
-                     fine_wt = EXCLUDED.fine_wt, wastage_pct = EXCLUDED.wastage_pct, labour_rate = EXCLUDED.labour_rate,
-                     default_process_ids = EXCLUDED.default_process_ids, stone_bom = EXCLUDED.stone_bom,
-                     component_bom = EXCLUDED.component_bom, images = EXCLUDED.images,
-                     metal_rate_per_g = EXCLUDED.metal_rate_per_g, cost_breakdown_snapshot = EXCLUDED.cost_breakdown_snapshot, updated_at = NOW()
-       RETURNING *`,
-      [
-        crypto.randomUUID(), req.shopId, String(sku).trim(), item_name, design_no, collection, category,
-        metal, fineness, color, size, Number(gross_wt || 0), Number(net_wt || 0), Number(comp_wt || 0),
-        Number(fine_wt || 0), Number(wastage_pct || 0), Number(labour_rate || 0),
-        JSON.stringify(default_process_ids), JSON.stringify(stone_bom), JSON.stringify(component_bom), JSON.stringify(images),
-        Number(metal_rate_per_g || 0), cost_breakdown_snapshot ? JSON.stringify(cost_breakdown_snapshot) : null,
-      ]
-    );
-
-    if (cost_breakdown_snapshot) {
-      try {
-        await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS cost_breakdown_snapshot JSONB`);
-        await query(
-          `UPDATE inventory_items SET cost_breakdown_snapshot = $1::jsonb, updated_at = NOW() WHERE shop_id = $2 AND UPPER(sku) = UPPER($3)`,
-          [JSON.stringify(cost_breakdown_snapshot), req.shopId, String(sku).trim()]
-        );
-      } catch (_syncErr) {
-        // Ignore if inventory item does not exist yet
-      }
-    }
-
-    res.json({ success: true, bom: saved.rows[0] });
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    const bom = await upsertSharedSkuBomRecord({ shopId: req.shopId, body: req.body || {} });
+    res.json({ success: true, bom: maskClientNameForRole(bom, canSeeNames) });
   } catch (err) {
+    if (err.message === 'SKU is required.') {
+      return res.status(400).json({ success: false, message: err.message });
+    }
     console.error('[upsertSkuBom Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to save SKU BOM', error: err.message });
   }
@@ -313,93 +349,183 @@ export const upsertSkuBom = async (req, res) => {
 
 export const createProductionOrder = async (req, res) => {
   try {
-    await ensureProductionTables();
-    const {
-      order_no, order_type = 'Client Order', client_name = '', ref_no = '',
-      del_date = null, prod_date = null, remarks = '', items = [],
-    } = req.body || {};
-    if (!Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({ success: false, message: 'Add at least one SKU item to the order.' });
-    }
-    const orderId = crypto.randomUUID();
-    const ordNo = order_no || `ORD-${Date.now().toString().slice(-5)}`;
-
-    const ordRes = await query(
-      `INSERT INTO production_orders (id, shop_id, order_no, order_type, client_name, ref_no, del_date, prod_date, remarks)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       RETURNING *`,
-      [orderId, req.shopId, ordNo, order_type, client_name, ref_no, del_date || null, prod_date || null, remarks]
-    );
-
-    const createdItems = [];
-    for (const it of items) {
-      const itemRes = await query(
-        `INSERT INTO production_order_items (
-           id, shop_id, order_id, sku, item_name, metal, fineness, color, size,
-           gross_wt, net_wt, pcs, order_remarks, stone_bom, component_bom
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb)
-         RETURNING *`,
-        [
-          crypto.randomUUID(), req.shopId, orderId, it.sku, it.item_name || '', it.metal || 'Gold',
-          it.fineness || '22K', it.color || 'Yellow', it.size || '',
-          Number(it.gross_wt || 0), Number(it.net_wt || 0), Number(it.pcs || 1),
-          it.order_remarks || '', JSON.stringify(it.stone_bom || []), JSON.stringify(it.component_bom || []),
-        ]
-      );
-      createdItems.push(itemRes.rows[0]);
-    }
-
-    res.status(201).json({ success: true, order: ordRes.rows[0], items: createdItems });
+    const result = await saveJewelleryOrder({
+      shopId: req.shopId,
+      body: { source_module: 'production', ...(req.body || {}) },
+      orderId: null,
+      user: req.user,
+    });
+    res.status(201).json({ success: true, ...result });
   } catch (err) {
     console.error('[createProductionOrder Error]:', err);
-    res.status(500).json({ success: false, message: 'Failed to create order', error: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message || 'Failed to create order' });
+  }
+};
+
+export const updateJobNumberSequence = async (req, res) => {
+  try {
+    await ensureProductionTables();
+    const shopId = req.shopId;
+    const rawStart = req.body?.job_number_start;
+    const parsedStart = parseInt(String(rawStart ?? '').trim(), 10);
+
+    if (!Number.isFinite(parsedStart) || parsedStart < 1) {
+      return res.status(400).json({
+        success: false,
+        message: 'Start Job From must be a positive integer (1 or greater).',
+      });
+    }
+
+    const seqState = await computeJobSequenceState(shopId);
+    if (seqState.usedNumbers.has(parsedStart)) {
+      let nextUnused = parsedStart + 1;
+      while (seqState.usedNumbers.has(nextUnused)) {
+        nextUnused += 1;
+      }
+      return res.status(409).json({
+        success: false,
+        message: `Job number ${parsedStart} is already used in this shop. Enter an unused number or use ${nextUnused}.`,
+        next_unused: nextUnused,
+      });
+    }
+
+    await query(
+      `INSERT INTO production_job_sequences (shop_id, job_number_start, last_job_number, updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (shop_id) DO UPDATE SET
+         job_number_start = EXCLUDED.job_number_start,
+         last_job_number = CASE
+           WHEN production_job_sequences.last_job_number < EXCLUDED.job_number_start THEN EXCLUDED.job_number_start - 1
+           ELSE production_job_sequences.last_job_number
+         END,
+         updated_at = NOW()`,
+      [shopId, parsedStart, parsedStart - 1]
+    );
+
+    const updatedSeq = await computeJobSequenceState(shopId);
+    res.json({
+      success: true,
+      job_sequence: {
+        job_number_start: updatedSeq.job_number_start,
+        last_job_number: updatedSeq.last_job_number,
+        next_job_number: updatedSeq.next_job_number,
+      },
+    });
+  } catch (err) {
+    console.error('[updateJobNumberSequence Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to update job sequence start.', error: err.message });
   }
 };
 
 export const createProductionJob = async (req, res) => {
+  const client = await getClient();
   try {
     await ensureProductionTables();
+    const shopId = req.shopId;
     const {
       order_item_id, job_no, is_repair = false, job_pcs = 1, jlot_no = '',
       prod_date = null, del_date = null, remarks = '', process_sequence = [],
     } = req.body || {};
 
     if (!order_item_id) return res.status(400).json({ success: false, message: 'Order item is required.' });
-    const oiRes = await query(
-      `SELECT oi.*, o.order_no, o.order_date, o.client_name, o.ref_no
+
+    await client.query('BEGIN');
+    const oiRes = await client.query(
+      `SELECT oi.*, o.order_no, o.order_date, o.client_id, o.client_code, o.client_name, o.ref_no, o.order_type
        FROM production_order_items oi
        JOIN production_orders o ON o.id = oi.order_id
        WHERE oi.id = $1 AND oi.shop_id = $2`,
-      [order_item_id, req.shopId]
+      [order_item_id, shopId]
     );
-    if (oiRes.rowCount === 0) return res.status(404).json({ success: false, message: 'Order item not found.' });
+    if (oiRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Order item not found.' });
+    }
     const oi = oiRes.rows[0];
 
-    const jobNo = job_no || `JOB-${Date.now().toString().slice(-5)}`;
-    const jobRes = await query(
+    // Enforce active SKU BOM requirement for the order SKU
+    const bomCheck = await client.query(
+      `SELECT id FROM production_sku_boms
+       WHERE shop_id = $1 AND UPPER(sku) = UPPER($2) AND COALESCE(is_active, true) = true`,
+      [shopId, String(oi.sku || '').trim()]
+    );
+    if (bomCheck.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        code: 'BOM_REQUIRED',
+        sku: oi.sku,
+        message: `Active SKU BOM is required for "${oi.sku}" before creating a Job Card. Create SKU & BOM first.`,
+      });
+    }
+
+    await client.query(
+      `INSERT INTO production_job_sequences (shop_id, job_number_start, last_job_number)
+       VALUES ($1, 1, 0) ON CONFLICT (shop_id) DO NOTHING`,
+      [shopId]
+    );
+    await client.query(`SELECT shop_id FROM production_job_sequences WHERE shop_id = $1 FOR UPDATE`, [shopId]);
+
+    const seqState = await computeJobSequenceState(shopId, (sql, params) => client.query(sql, params));
+    let allocatedNum = seqState.next_job_number;
+
+    if (job_no !== undefined && String(job_no).trim() !== '') {
+      const cleaned = normalizeNumericJobStr(job_no);
+      if (!/^\d+$/.test(cleaned) || parseInt(cleaned, 10) < 1) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ success: false, message: 'Job number must be a positive numeric integer.' });
+      }
+      const requestedNum = parseInt(cleaned, 10);
+      if (seqState.usedNumbers.has(requestedNum)) {
+        let nextUnused = Math.max(requestedNum + 1, seqState.next_job_number);
+        while (seqState.usedNumbers.has(nextUnused)) nextUnused += 1;
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          success: false,
+          message: `Job number ${requestedNum} is already used in this shop. Next unused number is ${nextUnused}.`,
+          next_unused: nextUnused,
+        });
+      }
+      allocatedNum = requestedNum;
+    }
+
+    const jobNo = String(allocatedNum);
+    const jobRes = await client.query(
       `INSERT INTO production_jobs (
-         id, shop_id, job_no, order_id, order_item_id, order_no, order_date, client_name, ref_no,
+         id, shop_id, job_no, order_id, order_item_id, order_no, order_date, client_id, client_code, client_name, ref_no,
          sku, item_name, metal, color, size, ord_pcs, job_pcs, gross_wt, net_wt,
          is_repair, process_sequence, prod_date, del_date, jlot_no, remarks
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21,$22,$23,$24)
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26)
        RETURNING *`,
       [
-        crypto.randomUUID(), req.shopId, jobNo, oi.order_id, oi.id, oi.order_no, oi.order_date,
-        oi.client_name, oi.ref_no, oi.sku, oi.item_name, oi.metal, oi.color, oi.size,
+        crypto.randomUUID(), shopId, jobNo, oi.order_id, oi.id, oi.order_no, oi.order_date,
+        oi.client_id || null, oi.client_code || null, oi.client_name, oi.ref_no, oi.sku, oi.item_name, oi.metal, oi.color, oi.size,
         oi.pcs, Number(job_pcs || 1), oi.gross_wt, oi.net_wt, Boolean(is_repair),
         JSON.stringify(process_sequence), prod_date || null, del_date || null, jlot_no, remarks,
       ]
     );
 
-    await query(
+    await client.query(
       `UPDATE production_order_items SET assigned_pcs = assigned_pcs + $1 WHERE id = $2 AND shop_id = $3`,
-      [Number(job_pcs || 1), oi.id, req.shopId]
+      [Number(job_pcs || 1), oi.id, shopId]
     );
 
-    res.status(201).json({ success: true, job: jobRes.rows[0] });
+    await client.query(
+      `UPDATE production_job_sequences
+       SET last_job_number = GREATEST(last_job_number, $1), updated_at = NOW()
+       WHERE shop_id = $2`,
+      [allocatedNum, shopId]
+    );
+
+    await client.query('COMMIT');
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    res.status(201).json({ success: true, job: maskClientNameForRole(jobRes.rows[0], canSeeNames) });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error('[createProductionJob Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to assign job', error: err.message });
+  } finally {
+    client.release();
   }
 };
 
@@ -445,9 +571,10 @@ export const getProductionRegister = async (req, res) => {
       // tables may not be initialized yet if no job card opened
     }
 
+    const canSeeNames = isClientPiiAuthorized(req.user);
     const rows = [];
     (jobsRes.rows || []).forEach((job) => {
-      const seq = Array.isArray(job.process_sequence) && job.process_sequence.length > 0 ? job.process_sequence : ['STAGE'];
+      const seq = Array.isArray(job.process_sequence) ? job.process_sequence : [];
       seq.forEach((procCode, idx) => {
         const issV = vouchers.find((v) => v.flow_run_id === job.id && v.voucher_type === 'ISSUE' && v.stage_name === procCode);
         const retV = vouchers.find((v) => v.flow_run_id === job.id && v.voucher_type === 'RETURN' && v.stage_name === procCode);
@@ -465,33 +592,39 @@ export const getProductionRegister = async (req, res) => {
         if (job.status === 'COMPLETED' || idx < job.current_process_idx) stageStatus = 'COMPLETED';
         else if (idx === job.current_process_idx) stageStatus = 'WIP';
 
-        rows.push({
-          row_id: `${job.id}-${procCode}-${idx}`,
-          job_id: job.id,
-          job_no: job.job_no,
-          order_no: job.order_no || '',
-          client_name: job.client_name || 'Stock',
-          sku: job.sku || '',
-          item_name: job.item_name || '',
-          metal: job.metal || '',
-          process_code: procCode,
-          stage_status: stageStatus,
-          worker_name: retV?.worker_name || issV?.worker_name || '—',
-          issue_voucher: issV?.voucher_no || '—',
-          return_voucher: retV?.voucher_no || '—',
-          iss_gross_wt: Number(issGross.toFixed(3)),
-          ret_gross_wt: Number(retGross.toFixed(3)),
-          scrap_wt: Number(scrap.toFixed(3)),
-          dust_wt: Number(dust.toFixed(3)),
-          loss_wt: Number(lossWt.toFixed(3)),
-          loss_pct: lossPct,
-          qc_status: job.qc_status || 'PENDING',
-          created_at: job.created_at,
-        });
+        rows.push(
+          maskClientNameForRole(
+            {
+              row_id: `${job.id}-${procCode}-${idx}`,
+              job_id: job.id,
+              job_no: job.job_no,
+              order_no: job.order_no || '',
+              client_code: job.client_code || null,
+              client_name: job.client_name || 'Stock',
+              sku: job.sku || '',
+              item_name: job.item_name || '',
+              metal: job.metal || '',
+              process_code: procCode,
+              stage_status: stageStatus,
+              worker_name: retV?.worker_name || issV?.worker_name || '—',
+              issue_voucher: issV?.voucher_no || '—',
+              return_voucher: retV?.voucher_no || '—',
+              iss_gross_wt: Number(issGross.toFixed(3)),
+              ret_gross_wt: Number(retGross.toFixed(3)),
+              scrap_wt: Number(scrap.toFixed(3)),
+              dust_wt: Number(dust.toFixed(3)),
+              loss_wt: Number(lossWt.toFixed(3)),
+              loss_pct: lossPct,
+              qc_status: job.qc_status || 'PENDING',
+              created_at: job.created_at,
+            },
+            canSeeNames
+          )
+        );
       });
     });
 
-    res.json({ success: true, rows });
+    res.json({ success: true, rows, can_view_names: canSeeNames });
   } catch (err) {
     console.error('[getProductionRegister Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to load production register', error: err.message });

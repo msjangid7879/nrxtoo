@@ -38,7 +38,7 @@ export const resolveMediaUrl = (rawUrl) => {
     return `${apiBase}/files/raw?path=${encodeURIComponent(rel)}`;
   }
 
-  if (url.startsWith('shop_') && !url.startsWith('http')) {
+  if ((url.startsWith('shop_') || url.startsWith('shops/')) && !url.startsWith('http')) {
     return `${apiBase}/files/raw?path=${encodeURIComponent(url)}`;
   }
 

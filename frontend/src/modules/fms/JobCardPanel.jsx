@@ -11,8 +11,10 @@ import {
 import { apiRequest } from '../../services/api.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { printDocument } from '../../utils/printDocument.js';
+import { uploadShopFiles } from '../../utils/filesService.js';
+import { resolveMediaUrl } from '../../utils/imageUrl.js';
 
-export const JobCardPanel = ({ runId, currentStageName = 'Stage', stages = [] }) => {
+export const JobCardPanel = ({ runId, currentStageName = '', stages = [], onVoucherRecorded }) => {
   const { activeShop } = useAuth();
   const currency = activeShop?.currency_symbol || '₹';
 
@@ -57,7 +59,8 @@ export const JobCardPanel = ({ runId, currentStageName = 'Stage', stages = [] })
     remarks: '',
   });
 
-  const [qcForm, setQcForm] = useState({ qc_status: 'PASS', qc_remarks: '' });
+  const [qcForm, setQcForm] = useState({ qc_status: 'PASS', qc_remarks: '', qc_photo_url: '' });
+  const [qcUploading, setQcUploading] = useState(false);
 
   const loadJobCard = () => {
     if (!runId) return;
@@ -130,6 +133,7 @@ export const JobCardPanel = ({ runId, currentStageName = 'Stage', stages = [] })
     });
     setReturnOpen(false);
     loadJobCard();
+    if (onVoucherRecorded) onVoucherRecorded();
   };
 
   const handleQcSubmit = async (e) => {
@@ -138,6 +142,7 @@ export const JobCardPanel = ({ runId, currentStageName = 'Stage', stages = [] })
       method: 'POST',
       body: JSON.stringify(qcForm),
     });
+    setQcForm({ qc_status: 'PASS', qc_remarks: '', qc_photo_url: '' });
     setQcOpen(false);
     loadJobCard();
   };
@@ -209,14 +214,24 @@ export const JobCardPanel = ({ runId, currentStageName = 'Stage', stages = [] })
           <p className="text-[11px] text-neutral-500 mt-1">
             Target: {jobCard.target_pcs} pcs • Priority: {jobCard.priority} • Allowed Loss: {jobCard.allowed_loss_pct}%
           </p>
+          {jobCard.qc_photo_url && (
+            <div className="mt-2 flex items-center gap-2">
+              <img
+                src={resolveMediaUrl(jobCard.qc_photo_url)}
+                alt="QC Inspection"
+                className="w-8 h-8 rounded object-cover border border-neutral-200 bg-white"
+              />
+              <span className="text-[11px] text-neutral-500">Latest QC inspection photo attached</span>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            to={`/inventory?ref=${encodeURIComponent(jobCard.job_card_no)}`}
+            to={`/inventory?ref=${encodeURIComponent(jobCard.job_card_no)}&stage=${encodeURIComponent(currentStageName || '')}&jobId=${encodeURIComponent(runId)}`}
             className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-lg"
           >
-            <ExternalLink className="w-3.5 h-3.5" /> Issue from Inventory
+            <ExternalLink className="w-3.5 h-3.5" /> {currentStageName ? `Issue / Re-issue (${currentStageName})` : 'Issue from Inventory'}
           </Link>
           <button
             type="button"
@@ -269,11 +284,13 @@ export const JobCardPanel = ({ runId, currentStageName = 'Stage', stages = [] })
       </div>
 
       {/* Voucher History */}
-      {vouchers.length > 0 && (
-        <div className="border border-neutral-200 rounded-xl overflow-hidden">
-          <div className="px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-600 uppercase">
-            Stage Vouchers ({vouchers.length})
-          </div>
+      <div className="border border-neutral-200 rounded-xl overflow-hidden">
+        <div className="px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-600 uppercase">
+          Stage Vouchers ({vouchers.length})
+        </div>
+        {vouchers.length === 0 ? (
+          <div className="px-4 py-6 text-center text-xs text-neutral-400">No record</div>
+        ) : (
           <div className="divide-y divide-neutral-100 text-xs">
             {vouchers.map((v) => (
               <div key={v.id} className="px-4 py-2.5 flex items-center justify-between">
@@ -292,8 +309,8 @@ export const JobCardPanel = ({ runId, currentStageName = 'Stage', stages = [] })
               </div>
             ))}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Bottom Material Sub-Tabs */}
       <div className="space-y-3">
@@ -317,7 +334,7 @@ export const JobCardPanel = ({ runId, currentStageName = 'Stage', stages = [] })
         </div>
 
         {filteredMaterials.length === 0 ? (
-          <p className="text-xs text-neutral-400 py-3">No {matTab.toLowerCase()} movements recorded yet.</p>
+          <p className="text-xs text-neutral-400 py-3">No record</p>
         ) : (
           <div className="overflow-x-auto border border-neutral-200 rounded-xl">
             <table className="w-full text-left border-collapse text-xs">
@@ -425,7 +442,55 @@ export const JobCardPanel = ({ runId, currentStageName = 'Stage', stages = [] })
                 <option value="REJECT">REJECT</option>
               </select>
               <textarea rows={2} placeholder="QC remarks..." value={qcForm.qc_remarks} onChange={(e) => setQcForm((p) => ({ ...p, qc_remarks: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-              <button type="submit" className="w-full py-2 bg-amber-700 text-white font-medium rounded-lg cursor-pointer">Save QC Decision</button>
+              <div>
+                <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                  Defect / Inspection Photo (optional)
+                </label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={qcUploading}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setQcUploading(true);
+                    try {
+                      const res = await uploadShopFiles({
+                        files: [file],
+                        module: 'production',
+                        entityRef: 'qc',
+                      });
+                      const url = res.files?.[0]?.public_url || '';
+                      if (url) setQcForm((p) => ({ ...p, qc_photo_url: url }));
+                    } catch (err) {
+                      alert(err.message || 'Failed to upload QC photo.');
+                    } finally {
+                      setQcUploading(false);
+                      e.target.value = '';
+                    }
+                  }}
+                  className="text-[11px] text-neutral-600"
+                />
+                {qcForm.qc_photo_url && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <img
+                      src={resolveMediaUrl(qcForm.qc_photo_url)}
+                      alt="QC defect preview"
+                      className="w-12 h-12 rounded-lg object-cover border border-neutral-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setQcForm((p) => ({ ...p, qc_photo_url: '' }))}
+                      className="text-[11px] text-red-600 hover:underline cursor-pointer"
+                    >
+                      Remove Photo
+                    </button>
+                  </div>
+                )}
+              </div>
+              <button type="submit" disabled={qcUploading} className="w-full py-2 bg-amber-700 text-white font-medium rounded-lg cursor-pointer disabled:opacity-60">
+                {qcUploading ? 'Uploading Photo...' : 'Save QC Decision'}
+              </button>
             </form>
           </div>
         </div>

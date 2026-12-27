@@ -54,7 +54,7 @@ export const DEFAULT_SHOP_MODULES = [
     key: 'family',
     name: 'Family',
     description: 'Employee self-service for attendance, leaves & gatepasses',
-    icon: 'Users',
+    icon: 'UserCheck',
     defaultEnabled: true,
   },
   {
@@ -62,6 +62,13 @@ export const DEFAULT_SHOP_MODULES = [
     name: 'Chats',
     description: 'Role-based team messaging, groups & client escalations',
     icon: 'MessageSquare',
+    defaultEnabled: true,
+  },
+  {
+    key: 'production',
+    name: 'Production',
+    description: 'Manufacturing orders, job cards, BOM & floor execution',
+    icon: 'Factory',
     defaultEnabled: true,
   },
   {

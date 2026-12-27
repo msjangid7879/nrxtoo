@@ -43,10 +43,10 @@ export const ProtectedRoute = ({
           </p>
           <div className="mt-6 flex flex-col gap-2">
             <Link
-              to="/launcher"
+              to="/dashboard"
               className="w-full py-2.5 px-4 bg-amber-700 hover:bg-amber-800 text-white font-medium rounded-xl text-xs transition-colors"
             >
-              Return to App Launcher
+              Return to Master Dashboard
             </Link>
           </div>
         </div>
@@ -70,10 +70,10 @@ export const ProtectedRoute = ({
           </p>
           <div className="mt-6">
             <Link
-              to="/launcher"
+              to="/dashboard"
               className="inline-block py-2.5 px-6 bg-neutral-900 hover:bg-neutral-800 text-white font-medium rounded-xl text-xs transition-colors"
             >
-              Back to App Launcher
+              Back to Master Dashboard
             </Link>
           </div>
         </div>

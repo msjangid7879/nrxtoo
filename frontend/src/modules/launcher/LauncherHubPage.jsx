@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ErpThemeScope } from '../../components/ErpThemeScope.jsx';
 import { ALL_MODULE_DEFS, renderModuleIcon } from '../../components/AppLauncherModal.jsx';
 import { ShopProfileModal } from '../inventory/ShopProfileModal.jsx';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
@@ -36,7 +37,7 @@ export const LauncherHubPage = () => {
   const disabledShopModules = ALL_MODULE_DEFS.filter((m) => !enabledModules.includes(m.key));
 
   return (
-    <div className="min-h-screen bg-neutral-50 flex flex-col font-sans">
+    <ErpThemeScope className="min-h-screen bg-neutral-50 flex flex-col">
       <TopNavBar
         currentModuleName="App Launcher"
         onOpenShopProfile={hasRole(['ADMIN']) ? () => setIsProfileModalOpen(true) : undefined}
@@ -160,6 +161,6 @@ export const LauncherHubPage = () => {
           onClose={() => setIsProfileModalOpen(false)}
         />
       )}
-    </div>
+    </ErpThemeScope>
   );
 };

@@ -1,0 +1,49 @@
+import { Router } from 'express';
+import { authGuard } from '../../middleware/authGuard.js';
+import { requireAnyTabPermission } from '../../middleware/roleGuard.js';
+import {
+  createOrderEndpoint,
+  deleteOrderEndpoint,
+  getOrderById,
+  getOrdersBootstrap,
+  listOrders,
+  updateOrderEndpoint,
+} from './ordersController.js';
+
+const router = Router();
+
+router.use(authGuard);
+
+const READ_ORDER_PERMS = [
+  { moduleKey: 'production', tabKey: 'orders', action: 'read' },
+  { moduleKey: 'production', tabKey: 'jobs', action: 'read' },
+  { moduleKey: 'clients', tabKey: 'orders', action: 'read' },
+  { moduleKey: 'clients', tabKey: 'clients', action: 'read' },
+  { moduleKey: 'clients', tabKey: 'passport', action: 'read' },
+];
+
+const CREATE_ORDER_PERMS = [
+  { moduleKey: 'production', tabKey: 'orders', action: 'create' },
+  { moduleKey: 'clients', tabKey: 'orders', action: 'create' },
+  { moduleKey: 'clients', tabKey: 'clients', action: 'create' },
+  { moduleKey: 'clients', tabKey: 'passport', action: 'create' },
+];
+
+const UPDATE_ORDER_PERMS = [
+  { moduleKey: 'production', tabKey: 'orders', action: 'update' },
+  { moduleKey: 'clients', tabKey: 'orders', action: 'update' },
+];
+
+const DELETE_ORDER_PERMS = [
+  { moduleKey: 'production', tabKey: 'orders', action: 'delete' },
+  { moduleKey: 'clients', tabKey: 'orders', action: 'delete' },
+];
+
+router.get('/bootstrap', requireAnyTabPermission(READ_ORDER_PERMS), getOrdersBootstrap);
+router.get('/', requireAnyTabPermission(READ_ORDER_PERMS), listOrders);
+router.get('/:id', requireAnyTabPermission(READ_ORDER_PERMS), getOrderById);
+router.post('/', requireAnyTabPermission(CREATE_ORDER_PERMS), createOrderEndpoint);
+router.put('/:id', requireAnyTabPermission(UPDATE_ORDER_PERMS), updateOrderEndpoint);
+router.delete('/:id', requireAnyTabPermission(DELETE_ORDER_PERMS), deleteOrderEndpoint);
+
+export default router;

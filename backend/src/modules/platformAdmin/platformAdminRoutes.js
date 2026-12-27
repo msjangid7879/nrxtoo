@@ -7,6 +7,8 @@ import {
   createShop,
   toggleModule,
   getPlatformStats,
+  adjustShopTrialPlatformAdmin,
+  getShopPaymentHistoryPlatformAdmin,
 } from './platformAdminController.js';
 import { platformAdminGuard } from '../../middleware/platformAdminGuard.js';
 import {
@@ -23,6 +25,8 @@ router.get('/me', platformAdminGuard, getPlatformMe);
 router.get('/stats', platformAdminGuard, getPlatformStats);
 router.get('/shops', platformAdminGuard, getShops);
 router.post('/shops', platformAdminGuard, createShop);
+router.put('/shops/:shopId/trial', platformAdminGuard, adjustShopTrialPlatformAdmin);
+router.get('/shops/:shopId/payments', platformAdminGuard, getShopPaymentHistoryPlatformAdmin);
 router.post('/shops/:shopId/modules/toggle', platformAdminGuard, toggleModule);
 router.get('/help-tickets', platformAdminGuard, getAllHelpTicketsAdmin);
 router.patch('/help-tickets/:id', platformAdminGuard, updateHelpTicketAdmin);

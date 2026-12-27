@@ -12,6 +12,7 @@ import {
 import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
 import { ALL_MODULE_DEFS, renderModuleIcon } from '../../components/AppLauncherModal.jsx';
+import { ShopValidityUsageStrip, SuperAdminBillingDrawer } from '../../components/SuperAdminBillingDrawer.jsx';
 
 export const PlatformAdminDashboard = () => {
   const { platformUser, platformLogout } = useAuth();
@@ -105,6 +106,8 @@ export const PlatformAdminDashboard = () => {
   };
 
   const [shops, setShops] = useState([]);
+  const [drawerShop, setDrawerShop] = useState(null);
+  const [drawerMode, setDrawerMode] = useState('trial');
   const [stats, setStats] = useState({
     total_shops: 0,
     total_users: 0,
@@ -259,8 +262,8 @@ export const PlatformAdminDashboard = () => {
 
           <button
             onClick={() => {
+              navigate('/', { replace: true });
               platformLogout();
-              navigate('/platform-admin/login');
             }}
             className="p-2 rounded-lg text-neutral-500 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
             title="Sign Out"
@@ -554,7 +557,7 @@ export const PlatformAdminDashboard = () => {
                           </span>
                         </div>
                         <p className="text-xs text-neutral-500 mt-0.5">
-                          Staff: {shop.user_count || 0} • Items: {shop.item_count || 0} • GSTIN: {shop.gstin || 'N/A'}
+                          Staff: {shop.created_users ?? shop.user_count ?? 0} / {shop.allowed_user_limit || 1} • Items: {shop.item_count || 0} • GSTIN: {shop.gstin || 'N/A'}
                         </p>
                         <p className="text-xs text-amber-800 font-medium mt-1">
                           {activeKeys.length} Active Modules • ₹{monthlyTotal.toLocaleString()}/mo (₹{yearlyTotal.toLocaleString()}/yr)
@@ -566,6 +569,18 @@ export const PlatformAdminDashboard = () => {
                       {shop.is_active ? 'Active' : 'Suspended'}
                     </span>
                   </div>
+
+                  <ShopValidityUsageStrip
+                    shop={shop}
+                    onOpenTrial={(target) => {
+                      setDrawerMode('trial');
+                      setDrawerShop(target);
+                    }}
+                    onOpenHistory={(target) => {
+                      setDrawerMode('history');
+                      setDrawerShop(target);
+                    }}
+                  />
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     {ALL_MODULE_DEFS.map((mod) => {
@@ -606,6 +621,17 @@ export const PlatformAdminDashboard = () => {
         </>
         )}
       </main>
+
+      <SuperAdminBillingDrawer
+        shop={drawerShop}
+        initialMode={drawerMode}
+        usePlatformToken={true}
+        onClose={() => setDrawerShop(null)}
+        onShopUpdated={(updatedShop) => {
+          setDrawerShop(updatedShop);
+          setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? { ...s, ...updatedShop } : s)));
+        }}
+      />
 
       {/* Register Boutique Modal */}
       {isCreateShopModalOpen && (

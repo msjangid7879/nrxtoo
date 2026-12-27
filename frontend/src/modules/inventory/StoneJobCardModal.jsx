@@ -292,7 +292,7 @@ export const StoneJobCardModal = ({ isOpen, onClose, mode = 'issue', materialTyp
               <label className="block font-medium text-neutral-700 mb-1">Job Card *</label>
               <select value={selectedJobId} onChange={(e) => setSelectedJobId(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-white">
                 {jobs.map((j) => (
-                  <option key={j.id} value={j.id}>{j.job_no} — {j.sku} ({j.client_name || 'Stock'})</option>
+                  <option key={j.id} value={j.id}>{j.job_no} — {j.sku} ({j.client_code || j.client_name || 'Stock'})</option>
                 ))}
               </select>
             </div>

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authGuard } from '../../middleware/authGuard.js';
-import { requireRole } from '../../middleware/roleGuard.js';
+import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
 import {
   getChatOverview,
   updateChatPermissions,
@@ -14,11 +14,32 @@ const router = Router();
 
 router.use(authGuard);
 
-router.get('/overview', getChatOverview);
-router.put('/permissions', requireRole(['ADMIN']), updateChatPermissions);
-router.post('/rooms', createChatRoom);
-router.get('/rooms/:roomId/messages', getRoomMessages);
-router.post('/messages', sendChatMessage);
-router.post('/messages/:id/flag', flagChatMessage);
+router.get('/overview', requireTabPermission('chats', '__ANY_READ__', 'read'), getChatOverview);
+router.put('/permissions', requireTabPermission('chats', 'channels', 'update'), updateChatPermissions);
+router.post(
+  '/rooms',
+  requireAnyTabPermission([
+    { moduleKey: 'chats', tabKey: 'threads', action: 'create' },
+    { moduleKey: 'chats', tabKey: 'channels', action: 'create' },
+  ]),
+  createChatRoom
+);
+router.get('/rooms/:roomId/messages', requireTabPermission('chats', '__ANY_READ__', 'read'), getRoomMessages);
+router.post(
+  '/messages',
+  requireAnyTabPermission([
+    { moduleKey: 'chats', tabKey: 'threads', action: 'create' },
+    { moduleKey: 'chats', tabKey: 'channels', action: 'create' },
+  ]),
+  sendChatMessage
+);
+router.post(
+  '/messages/:id/flag',
+  requireAnyTabPermission([
+    { moduleKey: 'chats', tabKey: 'threads', action: 'update' },
+    { moduleKey: 'chats', tabKey: 'channels', action: 'update' },
+  ]),
+  flagChatMessage
+);
 
 export default router;

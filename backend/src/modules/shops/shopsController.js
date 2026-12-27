@@ -4,6 +4,10 @@ import {
   MODULE_ORDER_SQL,
   ensureShopModules,
 } from '../../config/modulesCatalog.js';
+import { ensureSkuBomTables } from '../inventory/skuBomController.js';
+import { ensureShopThemeColumn, sanitizeThemeConfig } from '../../utils/shopTheme.js';
+import { getShopPublicPaymentConfig, syncExpiredShopStatuses } from '../payments/paymentsController.js';
+import { computeShopValidityState } from '../../utils/razorpayHelpers.js';
 
 let slugColumnEnsured = false;
 let storefrontColumnEnsured = false;
@@ -88,6 +92,20 @@ const ensureInventoryTypesColumn = async () => {
   inventoryTypesColumnEnsured = true;
 };
 
+let billingColumnsEnsured = false;
+
+const ensureBillingColumns = async () => {
+  if (billingColumnsEnsured) return;
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS state_code VARCHAR(10)`);
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS bank_name VARCHAR(120)`);
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS bank_account_no VARCHAR(80)`);
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS bank_ifsc VARCHAR(30)`);
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS bank_branch VARCHAR(120)`);
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS hallmark_license_no VARCHAR(100)`);
+  await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS invoice_terms TEXT`);
+  billingColumnsEnsured = true;
+};
+
 const ensureStorefrontConfigColumn = async () => {
   if (storefrontColumnEnsured) return;
   await query(`ALTER TABLE shops ADD COLUMN IF NOT EXISTS storefront_config JSONB DEFAULT '{}'::jsonb`);
@@ -127,6 +145,9 @@ export const getCurrentShop = async (req, res) => {
     await ensureStorefrontConfigColumn();
     await ensureInventoryTypesColumn();
     await ensureManufacturingColumn();
+    await ensureBillingColumns();
+    await ensureShopThemeColumn(query);
+    await syncExpiredShopStatuses(shopId);
     const shopResult = await query(`SELECT * FROM shops WHERE id = $1`, [shopId]);
     if (shopResult.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Shop not found' });
@@ -142,10 +163,14 @@ export const getCurrentShop = async (req, res) => {
       [shopId]
     );
 
+    const validity = computeShopValidityState(shopResult.rows[0]);
     const shopData = {
       ...shopResult.rows[0],
       storefront_config: mergeStorefrontConfig(shopResult.rows[0].storefront_config),
       inventory_types_config: mergeInventoryTypes(shopResult.rows[0].inventory_types_config),
+      theme_config: sanitizeThemeConfig(shopResult.rows[0].theme_config),
+      validity,
+      days_remaining: validity.days_remaining,
     };
     res.json({
       success: true,
@@ -163,6 +188,8 @@ export const updateCurrentShop = async (req, res) => {
     await ensurePreviousSlugsColumn();
     await ensureInventoryTypesColumn();
     await ensureManufacturingColumn();
+    await ensureBillingColumns();
+    await ensureShopThemeColumn(query);
     const shopId = req.shopId;
     const {
       name,
@@ -176,6 +203,13 @@ export const updateCurrentShop = async (req, res) => {
       gstin,
       currency,
       currency_symbol,
+      state_code,
+      bank_name,
+      bank_account_no,
+      bank_ifsc,
+      bank_branch,
+      hallmark_license_no,
+      invoice_terms,
     } = req.body;
 
     if (!name || !String(name).trim()) {
@@ -234,14 +268,27 @@ export const updateCurrentShop = async (req, res) => {
         currency_symbol = COALESCE($12, currency_symbol),
         inventory_types_config = COALESCE($13::jsonb, inventory_types_config),
         is_manufacturing_enabled = COALESCE($14, is_manufacturing_enabled),
+        theme_config = COALESCE($15::jsonb, theme_config),
+        state_code = COALESCE($16, state_code),
+        bank_name = COALESCE($17, bank_name),
+        bank_account_no = COALESCE($18, bank_account_no),
+        bank_ifsc = COALESCE($19, bank_ifsc),
+        bank_branch = COALESCE($20, bank_branch),
+        hallmark_license_no = COALESCE($21, hallmark_license_no),
+        invoice_terms = COALESCE($22, invoice_terms),
         updated_at = NOW()
-      WHERE id = $15
+      WHERE id = $23
       RETURNING *
     `;
 
     const nextInvTypes = req.body.inventory_types_config
       ? JSON.stringify(mergeInventoryTypes(req.body.inventory_types_config))
       : null;
+
+    const nextThemeConfig =
+      req.body.theme_config && typeof req.body.theme_config === 'object'
+        ? JSON.stringify(sanitizeThemeConfig(req.body.theme_config))
+        : null;
 
     const result = await query(updateQuery, [
       String(name).trim(),
@@ -258,6 +305,14 @@ export const updateCurrentShop = async (req, res) => {
       currency_symbol,
       nextInvTypes,
       req.body.is_manufacturing_enabled !== undefined ? Boolean(req.body.is_manufacturing_enabled) : null,
+      nextThemeConfig,
+      state_code !== undefined ? state_code : null,
+      bank_name !== undefined ? bank_name : null,
+      bank_account_no !== undefined ? bank_account_no : null,
+      bank_ifsc !== undefined ? bank_ifsc : null,
+      bank_branch !== undefined ? bank_branch : null,
+      hallmark_license_no !== undefined ? hallmark_license_no : null,
+      invoice_terms !== undefined ? invoice_terms : null,
       shopId,
     ]);
 
@@ -267,6 +322,7 @@ export const updateCurrentShop = async (req, res) => {
       shop: {
         ...result.rows[0],
         inventory_types_config: mergeInventoryTypes(result.rows[0].inventory_types_config),
+        theme_config: sanitizeThemeConfig(result.rows[0].theme_config),
       },
     });
   } catch (err) {
@@ -312,18 +368,32 @@ export const getPublicShopBySlug = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Boutique storefront not found.' });
     }
 
+    const publicPaymentConfig = await getShopPublicPaymentConfig(shopRes.rows[0].id);
     const shop = {
       ...shopRes.rows[0],
       storefront_config: mergeStorefrontConfig(shopRes.rows[0].storefront_config),
+      online_payment_enabled: publicPaymentConfig.online_payment_enabled,
+      razorpay_key_id: publicPaymentConfig.razorpay_key_id,
     };
+    await ensureSkuBomTables();
     await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS images JSONB DEFAULT '[]'::jsonb`);
+    await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS is_public BOOLEAN DEFAULT TRUE`);
+    await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS assigned_client_id INTEGER`);
+    await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS sku_bom_id VARCHAR(36)`);
     const itemsRes = await query(
-      `SELECT id, sku, name, category, description, image_url, images, selling_price, current_stock, unit, status,
-              metal_type, purity, gross_weight, net_weight, stone_weight, huid_hallmark,
-              stone_type, shape_cut, color, clarity, carat_weight, treatment_origin, lab_certificate_no
-       FROM inventory_items
-       WHERE shop_id = $1
-       ORDER BY created_at DESC`,
+      `SELECT i.id, i.sku, i.name, i.category, i.description, i.image_url, i.images, i.selling_price, i.current_stock, i.unit, i.status,
+              i.metal_type, i.purity, i.gross_weight, i.net_weight, i.stone_weight, i.huid_hallmark,
+              i.stone_type, i.shape_cut, i.color, i.clarity, i.carat_weight, i.treatment_origin, i.lab_certificate_no
+       FROM inventory_items i
+       WHERE i.shop_id = $1
+         AND COALESCE(i.is_public, TRUE) = TRUE
+         AND NOT EXISTS (
+           SELECT 1 FROM production_sku_boms b
+           WHERE b.shop_id = i.shop_id
+             AND (b.id = i.sku_bom_id OR UPPER(TRIM(b.sku)) = UPPER(TRIM(i.sku)))
+             AND COALESCE(b.is_public, TRUE) = FALSE
+         )
+       ORDER BY i.created_at DESC`,
       [shop.id]
     );
 

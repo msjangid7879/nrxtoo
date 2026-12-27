@@ -1,51 +1,78 @@
 import {
   LayoutDashboard,
   Play,
-  Layers,
+  Activity,
+  FileSpreadsheet,
+  Hammer,
   ClipboardList,
-  Plus,
+  Boxes,
   Settings,
   Gem,
+  Sparkles,
+  Wrench,
+  Package,
   Receipt,
   Wallet,
   Truck,
-  FileText,
+  BookOpen,
   Clock,
   Calendar,
+  BadgeCheck,
   Users,
-  BookOpen,
+  UserCheck,
   ShoppingBag,
+  PackageCheck,
   MessageSquare,
+  GitBranch,
+  SlidersHorizontal,
   ShieldCheck,
+  KeyRound,
+  Database,
   FolderOpen,
+  Image,
+  Factory,
   HardDrive,
   ArrowUpRight,
   ArrowDownLeft,
   QrCode,
   ArrowLeftRight,
   Coins,
+  ListChecks,
+  Calculator,
 } from 'lucide-react';
+
+const resolveInventoryCategoryIcon = (typeObj) => {
+  const key = String(typeObj?.key || '').toLowerCase();
+  const label = String(typeObj?.label || '').toLowerCase();
+  if (key.includes('jewel') || label.includes('jewel')) return Gem;
+  if (key.includes('stone') || label.includes('stone')) return Sparkles;
+  if (key.includes('metal') || label.includes('metal')) return Boxes;
+  if (key.includes('tool') || label.includes('tool')) return Wrench;
+  return Package;
+};
 
 export const getInventoryNavItems = ({ enabledTypes = [], items = [], hasProductionAccess = false } = {}) => {
   const hasToolsEnabled = enabledTypes.some((t) => String(t.label || '').toLowerCase().includes('tool'));
+  const hasJewelleryEnabled = enabledTypes.some((t) => String(t.label || '').toLowerCase().includes('jewel'));
   return [
     { id: 'DASHBOARD', label: 'Dashboard', icon: LayoutDashboard },
     ...enabledTypes.map((t) => ({
       id: t.label,
       label: t.label,
-      icon: Gem,
+      icon: resolveInventoryCategoryIcon(t),
       badge: items.filter((it) => String(it.category || '').toLowerCase() === t.label.toLowerCase()).length,
     })),
+    ...(hasJewelleryEnabled ? [{ id: 'DESIGN_MASTER', label: 'Design Master', icon: BookOpen }] : []),
     { id: 'SALES', label: 'Sales', icon: ArrowUpRight },
     { id: 'PURCHASES', label: 'Purchase', icon: ArrowDownLeft },
     { id: 'STOCK_AUDIT', label: 'Stock Audit', icon: QrCode },
     { id: 'VAULT_TRANSFERS', label: 'Vault Transfers', icon: ArrowLeftRight },
     { id: 'OLD_GOLD', label: 'Old Gold', icon: Coins },
-    ...(hasToolsEnabled ? [{ id: 'TOOLS_REG', label: 'Tools Register', icon: ClipboardList }] : []),
+    ...(hasToolsEnabled ? [{ id: 'TOOLS_REG', label: 'Tools Register', icon: Hammer }] : []),
     ...(hasProductionAccess
       ? [
-          { id: 'STONE_REG', label: 'Stone Register', icon: ClipboardList },
-          { id: 'METAL_REG', label: 'Metal & Comp Register', icon: ClipboardList },
+          { id: 'STONE_REG', label: 'Stone Register', icon: ListChecks },
+          { id: 'METAL_REG', label: 'Metal & Comp Register', icon: FileSpreadsheet },
         ]
       : []),
   ];
@@ -55,11 +82,12 @@ export const MODULE_NAV_CONFIG = {
   production: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'floor', label: 'Floor Execution', icon: Play },
-    { id: 'job_status', label: 'Job Status', icon: Layers },
-    { id: 'registers', label: 'Registers', icon: ClipboardList },
-    { id: 'jobs', label: 'Job Definition', icon: ClipboardList },
-    { id: 'orders', label: 'Orders', icon: Plus },
-    { id: 'bom', label: 'SKU BOM', icon: Layers },
+    { id: 'job_status', label: 'Job Status', icon: Activity },
+    { id: 'costing', label: 'Costing', icon: Calculator },
+    { id: 'registers', label: 'Registers', icon: FileSpreadsheet },
+    { id: 'jobs', label: 'Job Definition', icon: Hammer },
+    { id: 'orders', label: 'Orders', icon: ClipboardList },
+    { id: 'bom', label: 'SKU BOM', icon: Boxes },
     { id: 'processes', label: 'Process Master', icon: Settings },
   ],
   accounting: [
@@ -67,13 +95,14 @@ export const MODULE_NAV_CONFIG = {
     { id: 'vouchers', label: 'Invoices & Bills', icon: Receipt },
     { id: 'expenses', label: 'Expenses / Payroll', icon: Wallet },
     { id: 'challans', label: 'Delivery Challans & E-Way', icon: Truck },
-    { id: 'hsn', label: 'Export HSN Schedule', icon: FileText },
+    { id: 'ledgers', label: 'Party Ledgers', icon: BookOpen },
+    { id: 'hsn', label: 'Export HSN Schedule', icon: FileSpreadsheet },
   ],
   hr: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'attendance', label: 'Attendance', icon: Clock },
     { id: 'leave', label: 'Leave Requests', icon: Calendar },
-    { id: 'gatepass', label: 'Gate Passes', icon: FileText },
+    { id: 'gatepass', label: 'Gate Passes', icon: BadgeCheck },
     { id: 'salary', label: 'Payroll Summary', icon: Wallet },
     { id: 'directory', label: 'Staff Directory', icon: Users },
   ],
@@ -81,24 +110,26 @@ export const MODULE_NAV_CONFIG = {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'attendance', label: 'My Attendance', icon: Clock },
     { id: 'leaves', label: 'Leave Requests', icon: Calendar },
-    { id: 'gatepasses', label: 'Gate Passes', icon: FileText },
+    { id: 'gatepasses', label: 'Gate Passes', icon: BadgeCheck },
     { id: 'chats', label: 'My Chats', icon: MessageSquare },
   ],
   clients: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'clients', label: 'Client Directory', icon: Users },
+    { id: 'passport', label: 'Client Passport', icon: UserCheck },
+    { id: 'orders', label: 'Orders', icon: ClipboardList },
     { id: 'catalogues', label: 'Private Catalogues', icon: BookOpen },
     { id: 'messages', label: 'Client Inquiries', icon: MessageSquare },
   ],
   fms: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'runs', label: 'Flow Runs', icon: Play },
-    { id: 'builder', label: 'Flow Builder', icon: Settings },
+    { id: 'builder', label: 'Flow Builder', icon: GitBranch },
   ],
   ecommerce: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'catalog', label: 'Catalog', icon: ShoppingBag },
-    { id: 'orders', label: 'Orders & Requests', icon: ClipboardList },
+    { id: 'orders', label: 'Orders & Requests', icon: PackageCheck },
   ],
   chats: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -108,15 +139,17 @@ export const MODULE_NAV_CONFIG = {
   admin: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'users', label: 'Users & Roles', icon: Users },
-    { id: 'permissions', label: 'Granular Permissions', icon: Settings },
+    { id: 'permissions', label: 'Granular Permissions', icon: KeyRound },
+    { id: 'masters', label: 'Masters Registry', icon: Database },
     { id: 'modules', label: 'Module Visibility', icon: ShieldCheck },
   ],
   files: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'all', label: 'All Files', icon: FolderOpen },
-    { id: 'branding', label: 'Branding & Banners', icon: ShoppingBag },
+    { id: 'branding', label: 'Branding & Banners', icon: Image },
     { id: 'skus_inventory', label: 'SKU & Inventory', icon: Gem },
-    { id: 'production', label: 'QC & Production', icon: ClipboardList },
+    { id: 'production', label: 'QC & Production', icon: Factory },
     { id: 'settings', label: 'Folder & Storage Settings', icon: HardDrive },
   ],
+  _utils: { SlidersHorizontal },
 };

@@ -21,14 +21,23 @@ import {
   loginStorefrontCustomer,
   getStorefrontCustomerMe,
   syncStorefrontCustomerCart,
+  checkoutStorefrontCustomerCart,
   createPublicStorefrontInquiry,
+  createStorefrontRazorpayOrder,
+  verifyStorefrontRazorpayPayment,
 } from './modules/storefront/storefrontCustomerController.js';
+import paymentsRoutes from './modules/payments/paymentsRoutes.js';
 import familyRoutes from './modules/family/familyRoutes.js';
 import superAdminRoutes from './modules/superAdmin/superAdminRoutes.js';
 import helpTicketsRoutes from './modules/helpTickets/helpTicketsRoutes.js';
 import chatsRoutes from './modules/chats/chatsRoutes.js';
 import productionRoutes from './modules/production/productionRoutes.js';
+import ordersRoutes from './modules/orders/ordersRoutes.js';
 import filesRoutes from './modules/files/filesRoutes.js';
+import accountingRoutes from './modules/accounting/accountingRoutes.js';
+import mastersRoutes from './modules/masters/mastersRoutes.js';
+import { getPublicSharedCatalogue } from './modules/inventory/designCatalogueController.js';
+import { backfillAllShopsJewellerySkus } from './modules/inventory/skuBomController.js';
 import { getMediaRootDir } from './modules/files/storageDriver.js';
 import { getModulePricing } from './modules/platformAdmin/platformAdminController.js';
 
@@ -49,7 +58,12 @@ app.use(cors({
   credentials: true,
 }));
 
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({
+  limit: '15mb',
+  verify: (req, _res, buf) => {
+    req.rawBody = buf;
+  },
+}));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
 // Static uploads serving
@@ -81,13 +95,21 @@ app.post('/api/public/shop/:slug/customers/register', registerStorefrontCustomer
 app.post('/api/public/shop/:slug/customers/login', loginStorefrontCustomer);
 app.get('/api/public/shop/:slug/customers/me', getStorefrontCustomerMe);
 app.put('/api/public/shop/:slug/customers/cart', syncStorefrontCustomerCart);
+app.post('/api/public/shop/:slug/customers/checkout', checkoutStorefrontCustomerCart);
+app.post('/api/public/shop/:slug/customers/create-razorpay-order', createStorefrontRazorpayOrder);
+app.post('/api/public/shop/:slug/customers/verify-razorpay-payment', verifyStorefrontRazorpayPayment);
 app.post('/api/public/shop/:slug/inquiries', createPublicStorefrontInquiry);
+app.get('/api/public/catalogue/:token', getPublicSharedCatalogue);
+app.use('/api/payments', paymentsRoutes);
 app.use('/api/family', familyRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/help-tickets', helpTicketsRoutes);
 app.use('/api/chats', chatsRoutes);
 app.use('/api/production', productionRoutes);
+app.use('/api/orders', ordersRoutes);
 app.use('/api/files', filesRoutes);
+app.use('/api/accounting', accountingRoutes);
+app.use('/api/masters', mastersRoutes);
 app.get('/api/module-pricing', getModulePricing);
 
 // Global Error Handler
@@ -103,6 +125,9 @@ app.listen(PORT, async () => {
   console.log(`====================================================`);
 
   await testConnection();
+  backfillAllShopsJewellerySkus().catch((err) =>
+    console.warn('[SKU Backfill Warning]:', err.message)
+  );
 });
 
 export default app;

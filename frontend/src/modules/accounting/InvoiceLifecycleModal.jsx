@@ -1,9 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { X, Printer, Edit3, RotateCcw, Trash2, Check, AlertCircle } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
-import { printDocument } from '../../utils/printDocument.js';
+import { useModulePermissions } from '../../hooks/usePermission.js';
+import { printAccountingVoucher, printDocument } from '../../utils/printDocument.js';
 
 export const InvoiceLifecycleModal = ({ isOpen, onClose, invoice, activeShop, onUpdated }) => {
+  const { canTab } = useModulePermissions('accounting');
+  const canUpdateVoucher = canTab('vouchers', 'update');
+  const canDeleteVoucher = canTab('vouchers', 'delete');
   const [mode, setMode] = useState('view'); // 'view' | 'edit' | 'return'
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -41,41 +45,13 @@ export const InvoiceLifecycleModal = ({ isOpen, onClose, invoice, activeShop, on
   if (!isOpen || !invoice) return null;
 
   const currency = activeShop?.currency_symbol || '₹';
-  const isSale = invoice.transaction_type === 'SALE';
+  const isSale = invoice.source_table === 'stock_transactions' && invoice.transaction_type === 'SALE';
 
   const handlePrint = () => {
-    printDocument({
+    printAccountingVoucher({
       shop: activeShop || {},
-      docType: isSale ? (invoice.gst_percent > 0 ? 'TAX INVOICE' : 'SALE INVOICE') : 'PURCHASE BILL',
-      title: `${invoice.type} ${invoice.ref}`,
-      docNumber: invoice.ref,
-      date: invoice.created_at ? new Date(invoice.created_at).toLocaleDateString() : new Date().toLocaleDateString(),
-      party: {
-        name: invoice.party,
-        phone: invoice.phone,
-        paymentMode: invoice.mode,
-      },
-      columns: [
-        { key: 'name', label: 'Item / Description' },
-        { key: 'sku', label: 'SKU' },
-        { key: 'qty', label: 'Qty', align: 'right' },
-        { key: 'rate', label: 'Rate', align: 'right' },
-        { key: 'amount', label: 'Amount', align: 'right' },
-      ],
-      rows: (invoice.lines || []).map((l) => ({
-        name: l.item_name || l.item_id,
-        sku: l.sku || '',
-        qty: l.returned_quantity > 0 ? `${l.quantity} (Ret: ${l.returned_quantity})` : l.quantity,
-        rate: `${currency}${Number(l.unit_price || 0).toLocaleString()}`,
-        amount: `${currency}${Number(l.total_amount || 0).toLocaleString()}`,
-      })),
-      summary: [
-        { label: 'Subtotal', value: `${currency}${Number(invoice.subtotal || 0).toLocaleString()}` },
-        ...(invoice.gst_amount > 0
-          ? [{ label: `GST (${invoice.gst_percent}%)`, value: `${currency}${Number(invoice.gst_amount).toLocaleString()}` }]
-          : []),
-        { label: 'Grand Total', value: `${currency}${Number(invoice.total || 0).toLocaleString()}`, bold: true },
-      ],
+      voucher: invoice,
+      currency,
     });
   };
 
@@ -175,7 +151,12 @@ export const InvoiceLifecycleModal = ({ isOpen, onClose, invoice, activeShop, on
         <div className="px-6 py-4 border-b border-neutral-200 flex items-center justify-between">
           <div>
             <h2 className="text-sm font-semibold text-neutral-900">
-              {invoice.type} • <span className="font-mono">{invoice.ref}</span>
+              {invoice.type_label || invoice.type} • <span className="font-mono">{invoice.ref}</span>
+              {invoice.is_zero_draft && (
+                <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                  Unvalued / Draft (₹0)
+                </span>
+              )}
             </h2>
             <p className="text-[11px] text-neutral-500">
               {invoice.created_at ? new Date(invoice.created_at).toLocaleString() : ''} • {invoice.party} ({invoice.mode})
@@ -229,19 +210,38 @@ export const InvoiceLifecycleModal = ({ isOpen, onClose, invoice, activeShop, on
 
               <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-4 space-y-1">
                 <div className="flex justify-between text-neutral-600">
-                  <span>Subtotal</span>
+                  <span>Taxable Subtotal</span>
                   <span>{currency}{Number(invoice.subtotal || 0).toLocaleString()}</span>
                 </div>
-                {invoice.gst_amount > 0 && (
+                {Number(invoice.gst_amount || 0) > 0 && invoice.supply_type === 'INTER' ? (
                   <div className="flex justify-between text-neutral-600">
-                    <span>GST ({invoice.gst_percent}%)</span>
-                    <span>{currency}{Number(invoice.gst_amount).toLocaleString()}</span>
+                    <span>IGST ({invoice.gst_percent}%)</span>
+                    <span>{currency}{Number(invoice.igst_amount || invoice.gst_amount).toLocaleString()}</span>
                   </div>
-                )}
+                ) : Number(invoice.gst_amount || 0) > 0 ? (
+                  <>
+                    <div className="flex justify-between text-neutral-600">
+                      <span>CGST ({(Number(invoice.gst_percent || 0) / 2).toFixed(2)}%)</span>
+                      <span>{currency}{Number(invoice.cgst_amount || invoice.gst_amount / 2).toLocaleString()}</span>
+                    </div>
+                    <div className="flex justify-between text-neutral-600">
+                      <span>SGST ({(Number(invoice.gst_percent || 0) / 2).toFixed(2)}%)</span>
+                      <span>{currency}{Number(invoice.sgst_amount || invoice.gst_amount / 2).toLocaleString()}</span>
+                    </div>
+                  </>
+                ) : null}
                 <div className="flex justify-between text-sm font-semibold text-neutral-900 pt-1 border-t border-neutral-200">
                   <span>Grand Total</span>
                   <span>{currency}{Number(invoice.total || 0).toLocaleString()}</span>
                 </div>
+                {(Number(invoice.paid_amount || 0) > 0 || Number(invoice.balance_due || 0) > 0) && (
+                  <div className="flex justify-between text-[11px] text-neutral-500 pt-1">
+                    <span>Settled: {currency}{Number(invoice.paid_amount || 0).toLocaleString()}</span>
+                    <span className={Number(invoice.balance_due || 0) > 0 ? 'font-semibold text-amber-700' : 'text-emerald-700'}>
+                      Balance Due: {currency}{Number(invoice.balance_due || 0).toLocaleString()}
+                    </span>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -322,15 +322,21 @@ export const InvoiceLifecycleModal = ({ isOpen, onClose, invoice, activeShop, on
               <div className="flex items-center gap-2">
                 {isSale && (
                   <>
-                    <button type="button" onClick={() => setMode('edit')} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-neutral-200 rounded-lg hover:bg-neutral-100 cursor-pointer">
-                      <Edit3 className="w-3.5 h-3.5" /> Edit
-                    </button>
-                    <button type="button" onClick={() => setMode('return')} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-neutral-200 rounded-lg hover:bg-neutral-100 cursor-pointer">
-                      <RotateCcw className="w-3.5 h-3.5" /> Return
-                    </button>
-                    <button type="button" onClick={handleDelete} disabled={loading} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-red-50 text-red-700 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer">
-                      <Trash2 className="w-3.5 h-3.5" /> Delete
-                    </button>
+                    {canUpdateVoucher && (
+                      <button type="button" onClick={() => setMode('edit')} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-neutral-200 rounded-lg hover:bg-neutral-100 cursor-pointer">
+                        <Edit3 className="w-3.5 h-3.5" /> Edit
+                      </button>
+                    )}
+                    {canUpdateVoucher && (
+                      <button type="button" onClick={() => setMode('return')} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-neutral-200 rounded-lg hover:bg-neutral-100 cursor-pointer">
+                        <RotateCcw className="w-3.5 h-3.5" /> Return
+                      </button>
+                    )}
+                    {canDeleteVoucher && (
+                      <button type="button" onClick={handleDelete} disabled={loading} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-red-50 text-red-700 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer">
+                        <Trash2 className="w-3.5 h-3.5" /> Delete
+                      </button>
+                    )}
                   </>
                 )}
               </div>

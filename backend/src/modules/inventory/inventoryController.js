@@ -1,22 +1,30 @@
 import { query } from '../../database/db.js';
 import { ensureInventoryOpsTables } from './inventoryOpsController.js';
-
-const toTypeKey = (category) => String(category || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+import { ensureSkuBomTables } from './skuBomController.js';
+import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
+import { checkTabPermission } from '../../config/modulePermissionsConfig.js';
 
 const hasCategoryPermission = (user, category, action = 'view') => {
   if (!user) return false;
-  if (user.role === 'ADMIN' || user.hr_level === 'DIRECTOR') return true;
-  const perms = Array.isArray(user.permissions) ? user.permissions : [];
-  const hasAnyTypePerm = perms.some((p) => String(p).startsWith('inventory:type:'));
-  if (!hasAnyTypePerm) return true;
-  return perms.includes(`inventory:type:${toTypeKey(category)}:${action}`);
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return true;
+  const crudAction =
+    action === 'view' || action === 'read'
+      ? 'read'
+      : action === 'write' || action === 'create'
+        ? 'create'
+        : action === 'update'
+          ? 'update'
+          : action === 'stock' || action === 'delete'
+            ? 'delete'
+            : 'read';
+  return checkTabPermission({ user, moduleKey: 'inventory', tabKey: category, action: crudAction });
 };
 
 export const getInventoryItems = async (req, res) => {
   try {
     await ensureInventoryOpsTables();
     const shopId = req.shopId;
-    const { category, search, status, location, sort_by = 'created_at', sort_dir = 'DESC' } = req.query;
+    const { category, search, status, location, origin_type, sort_by = 'created_at', sort_dir = 'DESC' } = req.query;
 
     let sql = `SELECT * FROM inventory_items WHERE shop_id = $1`;
     const params = [shopId];
@@ -40,6 +48,12 @@ export const getInventoryItems = async (req, res) => {
       paramIndex++;
     }
 
+    if (origin_type && ['PRODUCTION', 'PURCHASE', 'EXCHANGE', 'OPENING'].includes(String(origin_type).toUpperCase())) {
+      sql += ` AND UPPER(COALESCE(origin_type, 'OPENING')) = $${paramIndex}`;
+      params.push(String(origin_type).toUpperCase());
+      paramIndex++;
+    }
+
     if (search && String(search).trim()) {
       const term = `%${String(search).trim()}%`;
       sql += ` AND (
@@ -51,7 +65,9 @@ export const getInventoryItems = async (req, res) => {
         lot_code ILIKE $${paramIndex} OR
         lab_certificate_no ILIKE $${paramIndex} OR
         stone_type ILIKE $${paramIndex} OR
-        metal_type ILIKE $${paramIndex}
+        metal_type ILIKE $${paramIndex} OR
+        COALESCE(origin_ref, '') ILIKE $${paramIndex} OR
+        COALESCE(origin_job_no, '') ILIKE $${paramIndex}
       )`;
       params.push(term);
       paramIndex++;
@@ -64,13 +80,15 @@ export const getInventoryItems = async (req, res) => {
     sql += ` ORDER BY ${col} ${dir}`;
 
     const result = await query(sql, params);
-    const filteredRows = (result.rows || []).filter((row) =>
-      hasCategoryPermission(req.user, row.category, 'view')
-    );
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    const filteredRows = (result.rows || [])
+      .filter((row) => hasCategoryPermission(req.user, row.category, 'view'))
+      .map((row) => maskClientNameForRole(row, canSeeNames));
 
     res.json({
       success: true,
       count: filteredRows.length,
+      can_view_names: canSeeNames,
       items: filteredRows,
     });
   } catch (err) {
@@ -120,6 +138,7 @@ export const getInventoryStats = async (req, res) => {
 
 export const getInventoryItemById = async (req, res) => {
   try {
+    await ensureInventoryOpsTables();
     const { id } = req.params;
     const shopId = req.shopId;
 
@@ -127,8 +146,28 @@ export const getInventoryItemById = async (req, res) => {
     if (result.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Item not found' });
     }
+    if (!hasCategoryPermission(req.user, result.rows[0].category, 'read')) {
+      return res.status(403).json({
+        success: false,
+        message: `Access denied: Missing 'read' permission for '${result.rows[0].category}'.`,
+      });
+    }
 
-    res.json({ success: true, item: result.rows[0] });
+    const txnRes = await query(
+      `SELECT id, transaction_type, quantity, unit_price, total_amount, invoice_no, origin_type, origin_ref, origin_job_no, notes, transaction_date
+       FROM stock_transactions
+       WHERE shop_id = $1 AND item_id = $2
+       ORDER BY transaction_date DESC
+       LIMIT 20`,
+      [shopId, id]
+    );
+
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    res.json({
+      success: true,
+      item: maskClientNameForRole(result.rows[0], canSeeNames),
+      movements: txnRes.rows || [],
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to fetch item', error: err.message });
   }
@@ -171,14 +210,15 @@ export const createInventoryItem = async (req, res) => {
       });
     }
 
-    if (!hasCategoryPermission(req.user, category, 'write')) {
+    if (!hasCategoryPermission(req.user, category, 'create')) {
       return res.status(403).json({
         success: false,
-        message: `Access denied: You do not have permission to create '${category}' items.`,
+        message: `Access denied: Missing 'create' permission for '${category}' items.`,
       });
     }
 
     await ensureInventoryOpsTables();
+    await ensureSkuBomTables();
     await query(`ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_category_check`);
 
     const {
@@ -191,7 +231,31 @@ export const createInventoryItem = async (req, res) => {
       pcs_balance = 0,
       carat_balance = 0,
       avg_rate_per_ct = 0,
+      sku_bom_id = null,
+      image_url_2 = null,
+      image_url_3 = null,
+      images = null,
+      is_public = true,
+      assigned_client_id = null,
+      assigned_client_code = null,
+      assigned_client_name = null,
+      origin_type = 'OPENING',
+      origin_ref = null,
+      origin_job_no = null,
     } = req.body || {};
+
+    const cleanOriginType = ['PRODUCTION', 'PURCHASE', 'EXCHANGE', 'OPENING'].includes(String(origin_type || '').toUpperCase())
+      ? String(origin_type).toUpperCase()
+      : 'OPENING';
+
+    const cleanImages = Array.from(
+      new Set(
+        [image_url, image_url_2, image_url_3, ...(Array.isArray(images) ? images : [])]
+          .map((u) => (u ? String(u).trim() : ''))
+          .filter(Boolean)
+      )
+    );
+    const primaryImage = image_url || cleanImages[0] || null;
 
     const stockNum = parseFloat(current_stock) || 0;
     const minStockNum = parseFloat(minimum_stock) || 1;
@@ -206,21 +270,44 @@ export const createInventoryItem = async (req, res) => {
 
     const insertSql = `
       INSERT INTO inventory_items (
-        id, shop_id, sku, name, category, description, image_url,
+        id, shop_id, sku, name, category, description, image_url, images,
         cost_price, selling_price, current_stock, minimum_stock, unit, status,
         metal_type, purity, gross_weight, net_weight, stone_weight, making_charges, huid_hallmark,
         stone_type, shape_cut, color, clarity, carat_weight, treatment_origin, lab_certificate_no,
         barcode_value, rfid_tag_id, tag_type, vault_location,
-        lot_code, is_parcel, pcs_balance, carat_balance, avg_rate_per_ct
+        lot_code, is_parcel, pcs_balance, carat_balance, avg_rate_per_ct, sku_bom_id,
+        is_public, assigned_client_id, assigned_client_code, assigned_client_name,
+        origin_type, origin_ref, origin_job_no
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10, $11, $12, $13,
-        $14, $15, $16, $17, $18, $19, $20,
-        $21, $22, $23, $24, $25, $26, $27,
-        $28, $29, $30, $31,
-        $32, $33, $34, $35, $36
+        $1, $2, $3, $4, $5, $6, $7, $8::jsonb,
+        $9, $10, $11, $12, $13, $14,
+        $15, $16, $17, $18, $19, $20, $21,
+        $22, $23, $24, $25, $26, $27, $28,
+        $29, $30, $31, $32,
+        $33, $34, $35, $36, $37, $38,
+        $39, $40, $41, $42,
+        $43, $44, $45
       ) RETURNING *
     `;
+
+    let inheritedPublic = is_public === undefined ? true : Boolean(is_public);
+    let inheritedClientId = assigned_client_id ? Number(assigned_client_id) : null;
+    let inheritedClientCode = assigned_client_code ? String(assigned_client_code).toUpperCase().trim() : null;
+    let inheritedClientName = assigned_client_name ? String(assigned_client_name).trim() : null;
+    if (category === 'Jewellery' && sku_bom_id) {
+      const bomInfo = await query(
+        `SELECT is_public, assigned_client_id, assigned_client_code, assigned_client_name FROM production_sku_boms WHERE id = $1 AND shop_id = $2`,
+        [sku_bom_id, shopId]
+      );
+      if (bomInfo.rowCount > 0) {
+        if (req.body?.is_public === undefined) inheritedPublic = bomInfo.rows[0].is_public !== false;
+        if (!inheritedClientId && bomInfo.rows[0].assigned_client_id) {
+          inheritedClientId = Number(bomInfo.rows[0].assigned_client_id);
+          inheritedClientCode = bomInfo.rows[0].assigned_client_code || inheritedClientCode;
+          inheritedClientName = bomInfo.rows[0].assigned_client_name || null;
+        }
+      }
+    }
 
     const values = [
       itemId,
@@ -229,7 +316,8 @@ export const createInventoryItem = async (req, res) => {
       name.trim(),
       category,
       description || null,
-      image_url || null,
+      primaryImage,
+      JSON.stringify(cleanImages),
       parseFloat(cost_price) || 0,
       parseFloat(selling_price) || 0,
       stockNum,
@@ -259,9 +347,26 @@ export const createInventoryItem = async (req, res) => {
       parseFloat(pcs_balance) || 0,
       parseFloat(carat_balance) || 0,
       parseFloat(avg_rate_per_ct) || 0,
+      category === 'Jewellery' ? (sku_bom_id || null) : null,
+      inheritedPublic,
+      inheritedClientId,
+      inheritedClientCode,
+      inheritedClientName,
+      cleanOriginType,
+      origin_ref ? String(origin_ref).trim() : null,
+      origin_job_no ? String(origin_job_no).replace(/^JOB-/i, '').trim() : null,
     ];
 
     const result = await query(insertSql, values);
+
+    if (category === 'Jewellery' && sku_bom_id) {
+      await query(
+        `UPDATE production_sku_boms
+         SET inventory_item_id = COALESCE(inventory_item_id, $1)
+         WHERE id = $2 AND shop_id = $3`,
+        [itemId, sku_bom_id, shopId]
+      );
+    }
 
     res.status(201).json({
       success: true,
@@ -310,6 +415,12 @@ export const updateInventoryItem = async (req, res) => {
     if (existingResult.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Item not found' });
     }
+    if (!hasCategoryPermission(req.user, existingResult.rows[0].category, 'update')) {
+      return res.status(403).json({
+        success: false,
+        message: `Access denied: Missing 'update' permission for '${existingResult.rows[0].category}' items.`,
+      });
+    }
 
     const curStock = current_stock !== undefined ? parseFloat(current_stock) : parseFloat(existingResult.rows[0].current_stock);
     const minStock = minimum_stock !== undefined ? parseFloat(minimum_stock) : parseFloat(existingResult.rows[0].minimum_stock);
@@ -319,6 +430,17 @@ export const updateInventoryItem = async (req, res) => {
     } else if (curStock <= minStock) {
       status = 'LOW_STOCK';
     }
+
+    const cleanUpdateImages =
+      req.body?.images !== undefined || req.body?.image_url_2 !== undefined || req.body?.image_url_3 !== undefined || image_url !== undefined
+        ? Array.from(
+            new Set(
+              [image_url, req.body?.image_url_2, req.body?.image_url_3, ...(Array.isArray(req.body?.images) ? req.body.images : [])]
+                .map((u) => (u ? String(u).trim() : ''))
+                .filter(Boolean)
+            )
+          )
+        : null;
 
     const updateSql = `
       UPDATE inventory_items SET
@@ -354,6 +476,15 @@ export const updateInventoryItem = async (req, res) => {
         pcs_balance = COALESCE($32, pcs_balance),
         carat_balance = COALESCE($33, carat_balance),
         avg_rate_per_ct = COALESCE($34, avg_rate_per_ct),
+        sku_bom_id = COALESCE($35, sku_bom_id),
+        images = COALESCE($36::jsonb, images),
+        is_public = COALESCE($37, is_public),
+        assigned_client_id = COALESCE($38, assigned_client_id),
+        assigned_client_code = COALESCE($39, assigned_client_code),
+        assigned_client_name = COALESCE($40, assigned_client_name),
+        origin_type = COALESCE($41, origin_type),
+        origin_ref = COALESCE($42, origin_ref),
+        origin_job_no = COALESCE($43, origin_job_no),
         updated_at = NOW()
       WHERE id = $24 AND shop_id = $25
       RETURNING *
@@ -362,7 +493,7 @@ export const updateInventoryItem = async (req, res) => {
     const values = [
       name,
       description,
-      image_url,
+      image_url || (cleanUpdateImages && cleanUpdateImages[0]) || null,
       cost_price !== undefined ? parseFloat(cost_price) : null,
       selling_price !== undefined ? parseFloat(selling_price) : null,
       current_stock !== undefined ? curStock : null,
@@ -394,6 +525,17 @@ export const updateInventoryItem = async (req, res) => {
       req.body?.pcs_balance !== undefined ? parseFloat(req.body.pcs_balance) : null,
       req.body?.carat_balance !== undefined ? parseFloat(req.body.carat_balance) : null,
       req.body?.avg_rate_per_ct !== undefined ? parseFloat(req.body.avg_rate_per_ct) : null,
+      req.body?.sku_bom_id !== undefined ? (req.body.sku_bom_id || null) : null,
+      cleanUpdateImages !== null ? JSON.stringify(cleanUpdateImages) : null,
+      req.body?.is_public !== undefined ? Boolean(req.body.is_public) : null,
+      req.body?.assigned_client_id !== undefined ? (req.body.assigned_client_id ? Number(req.body.assigned_client_id) : null) : null,
+      req.body?.assigned_client_code !== undefined ? (req.body.assigned_client_code ? String(req.body.assigned_client_code).toUpperCase().trim() : null) : null,
+      req.body?.assigned_client_name !== undefined ? (req.body.assigned_client_name ? String(req.body.assigned_client_name).trim() : null) : null,
+      req.body?.origin_type && ['PRODUCTION', 'PURCHASE', 'EXCHANGE', 'OPENING'].includes(String(req.body.origin_type).toUpperCase())
+        ? String(req.body.origin_type).toUpperCase()
+        : null,
+      req.body?.origin_ref !== undefined ? (req.body.origin_ref ? String(req.body.origin_ref).trim() : null) : null,
+      req.body?.origin_job_no !== undefined ? (req.body.origin_job_no ? String(req.body.origin_job_no).replace(/^JOB-/i, '').trim() : null) : null,
     ];
 
     const result = await query(updateSql, values);
@@ -414,10 +556,18 @@ export const deleteInventoryItem = async (req, res) => {
     const { id } = req.params;
     const shopId = req.shopId;
 
-    const result = await query(`DELETE FROM inventory_items WHERE id = $1 AND shop_id = $2 RETURNING id`, [id, shopId]);
-    if (result.rowCount === 0) {
+    const existing = await query(`SELECT id, category FROM inventory_items WHERE id = $1 AND shop_id = $2`, [id, shopId]);
+    if (existing.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Item not found' });
     }
+    if (!hasCategoryPermission(req.user, existing.rows[0].category, 'delete')) {
+      return res.status(403).json({
+        success: false,
+        message: `Access denied: Missing 'delete' permission for '${existing.rows[0].category}' items.`,
+      });
+    }
+
+    await query(`DELETE FROM inventory_items WHERE id = $1 AND shop_id = $2`, [id, shopId]);
 
     res.json({ success: true, message: 'Item deleted successfully.' });
   } catch (err) {

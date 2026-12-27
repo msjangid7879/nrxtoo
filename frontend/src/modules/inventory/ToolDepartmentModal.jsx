@@ -1,18 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Wrench } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
-
-const DEFAULT_DEPARTMENTS = [
-  'Showroom / Sales',
-  'Casting',
-  'Setting',
-  'Polishing',
-  'CAD / Design',
-  'QC / Testing',
-  'Repair & Service',
-  'Accounts / Admin',
-  'Other',
-];
+import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 export const ToolDepartmentModal = ({
   isOpen,
@@ -24,8 +13,7 @@ export const ToolDepartmentModal = ({
 }) => {
   const [employees, setEmployees] = useState([]);
   const [balances, setBalances] = useState([]);
-  const [department, setDepartment] = useState('Showroom / Sales');
-  const [customDepartment, setCustomDepartment] = useState('');
+  const [department, setDepartment] = useState('Production');
   const [employeeId, setEmployeeId] = useState('');
   const [filterByEmployee, setFilterByEmployee] = useState(false);
   const [itemId, setItemId] = useState('');
@@ -34,8 +22,7 @@ export const ToolDepartmentModal = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const resolvedDepartment =
-    department === 'Other' ? customDepartment.trim() : department;
+  const resolvedDepartment = String(department || '').trim();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -61,7 +48,7 @@ export const ToolDepartmentModal = ({
           if (res.success) {
             const open = (res.balances || []).filter((b) => Number(b.remaining_balance || 0) > 0);
             setBalances(open);
-            if (open[0]?.department && DEFAULT_DEPARTMENTS.includes(open[0].department)) {
+            if (open[0]?.department) {
               setDepartment(open[0].department);
             }
           }
@@ -177,31 +164,16 @@ export const ToolDepartmentModal = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block font-medium text-neutral-700 mb-1">Department *</label>
-              <select
+              <MasterSelect
+                moduleKey="hr"
+                masterType="department"
                 value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
-              >
-                {DEFAULT_DEPARTMENTS.map((d) => (
-                  <option key={d} value={d}>{d}</option>
-                ))}
-              </select>
+                onChange={(val) => setDepartment(val)}
+                placeholder="Select department..."
+              />
             </div>
 
-            {department === 'Other' && (
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1">Custom Department *</label>
-                <input
-                  type="text"
-                  value={customDepartment}
-                  onChange={(e) => setCustomDepartment(e.target.value)}
-                  placeholder="Enter department name"
-                  className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
-                />
-              </div>
-            )}
-
-            <div className={department === 'Other' ? 'sm:col-span-2' : ''}>
+            <div>
               <label className="block font-medium text-neutral-700 mb-1">
                 Employee (incl. HODs) *
               </label>

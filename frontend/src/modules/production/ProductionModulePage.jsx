@@ -12,16 +12,26 @@ import {
   Play,
   X,
   LayoutDashboard,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
+import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
+import { OrdersWorkspacePanel } from '../../components/OrdersWorkspacePanel.jsx';
+import { ReadyCostingPanel } from './ReadyCostingPanel.jsx';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useModulePermissions } from '../../hooks/usePermission.js';
 import { apiRequest } from '../../services/api.js';
 import { uploadShopFiles } from '../../utils/filesService.js';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
+import { SkuBomModal } from '../../components/SkuBomModal.jsx';
+import { resolveMediaUrl } from '../../utils/imageUrl.js';
 import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
 import { hasProductionModuleAccess } from '../../utils/moduleAccess.js';
+import { formatJobNo } from '../../utils/jobNumber.js';
+import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 const WIP_STAGES = [
   'CAD/WAX',
@@ -37,6 +47,31 @@ import { JobStatusPanel } from './JobStatusPanel.jsx';
 
 export const ProductionModulePage = () => {
   const { user, activeShop, enabledModules, hasPermission } = useAuth();
+  const { isAdmin: isPermAdmin, canTab, canRevealClientNames } = useModulePermissions('production');
+  const isAdmin =
+    isPermAdmin ||
+    user?.role === 'ADMIN' ||
+    user?.role === 'PLATFORM_SUPER_ADMIN' ||
+    user?.hr_level === 'DIRECTOR';
+  const [showClientNames, setShowClientNames] = useState(false);
+  const canShowNames = Boolean(canRevealClientNames && showClientNames);
+  const canCreateOrder = canTab('orders', 'create');
+  const canCreateJob = canTab('jobs', 'create');
+  const canUpdateJob = canTab('jobs', 'update');
+  const canUpdateFloor = canTab('floor', 'update');
+  const canCreateBom = canTab('bom', 'create');
+  const canUpdateBom = canTab('bom', 'update');
+  const canManageProcesses = canTab('processes', 'create') || canTab('processes', 'update');
+  const [clientCodes, setClientCodes] = useState([]);
+  const getClientDisplay = (row) => {
+    if (!row) return 'Stock';
+    if (canShowNames && row.client_name) {
+      return row.client_code && row.client_code !== row.client_name
+        ? `${row.client_code} (${row.client_name})`
+        : row.client_name;
+    }
+    return row.client_code || (row.order_type === 'Stock' ? 'Stock' : row.client_name || 'Stock');
+  };
   const canAccessProduction = hasProductionModuleAccess({
     enabledModules,
     activeShop,
@@ -79,6 +114,7 @@ export const ProductionModulePage = () => {
   const [selectedJob, setSelectedJob] = useState(null);
   const [search, setSearch] = useState('');
   const [isBomFilePickerOpen, setIsBomFilePickerOpen] = useState(false);
+  const [skuBomModal, setSkuBomModal] = useState({ open: false, initialBom: null });
   const [registerRows, setRegisterRows] = useState([]);
   const [registerPreset, setRegisterPreset] = useState('ALL');
   const [registerSearch, setRegisterSearch] = useState('');
@@ -160,6 +196,8 @@ export const ProductionModulePage = () => {
   // Order Form
   const [ordForm, setOrdForm] = useState({
     order_type: 'Client Order',
+    client_id: '',
+    client_code: '',
     client_name: '',
     ref_no: '',
     del_date: '',
@@ -175,8 +213,17 @@ export const ProductionModulePage = () => {
     pcs: '1',
   });
 
-  // Job Assignment Modal
+  // Job Assignment Modal & Numeric Sequence State
   const [assignItem, setAssignItem] = useState(null);
+  const [assignError, setAssignError] = useState('');
+  const [jobSeqConfig, setJobSeqConfig] = useState({
+    job_number_start: 1,
+    last_job_number: 0,
+    next_job_number: 1,
+  });
+  const [startJobFromInput, setStartJobFromInput] = useState('1');
+  const [seqFeedback, setSeqFeedback] = useState(null);
+  const [savingSeq, setSavingSeq] = useState(false);
   const [jobForm, setJobForm] = useState({
     job_no: '',
     is_repair: false,
@@ -199,6 +246,10 @@ export const ProductionModulePage = () => {
           setJobs(res.jobs || []);
           setWipRoutes(res.wip_routes || []);
           setLossRefineryBatches(res.loss_refinery || []);
+          if (res.job_sequence) {
+            setJobSeqConfig(res.job_sequence);
+            setStartJobFromInput(String(res.job_sequence.job_number_start || 1));
+          }
           if (!selectedJob && res.jobs?.length > 0) {
             setSelectedJob(res.jobs[0]);
           }
@@ -217,6 +268,12 @@ export const ProductionModulePage = () => {
         if (res.success) setRegisterRows(res.rows || []);
       })
       .catch(() => {});
+
+    apiRequest('/inventory/client-codes')
+      .then((res) => {
+        if (res.success && Array.isArray(res.clients)) setClientCodes(res.clients);
+      })
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -224,6 +281,15 @@ export const ProductionModulePage = () => {
       loadAll();
     }
   }, [canAccessProduction]);
+
+  useEffect(() => {
+    if (!selectedJob) return;
+    const seq = Array.isArray(selectedJob.process_sequence) ? selectedJob.process_sequence : [];
+    const curIdx = Math.min(Math.max(0, Number(selectedJob.current_process_idx || 0)), Math.max(0, seq.length - 1));
+    if (seq[curIdx]) {
+      setWipForm((p) => ({ ...p, stage_code: seq[curIdx] }));
+    }
+  }, [selectedJob?.id, selectedJob?.current_process_idx]);
 
   const pendingOrderItems = useMemo(
     () => orderItems.filter((oi) => Number(oi.pcs || 1) > Number(oi.assigned_pcs || 0)),
@@ -235,12 +301,14 @@ export const ProductionModulePage = () => {
     if (!q) return jobs;
     return jobs.filter(
       (j) =>
+        formatJobNo(j.job_no).toLowerCase().includes(q) ||
         (j.job_no || '').toLowerCase().includes(q) ||
         (j.order_no || '').toLowerCase().includes(q) ||
-        (j.client_name || '').toLowerCase().includes(q) ||
+        (j.client_code || '').toLowerCase().includes(q) ||
+        (canShowNames && (j.client_name || '').toLowerCase().includes(q)) ||
         (j.sku || '').toLowerCase().includes(q)
     );
-  }, [jobs, search]);
+  }, [jobs, search, canShowNames]);
 
   if (!canAccessProduction) {
     return (
@@ -328,7 +396,9 @@ export const ProductionModulePage = () => {
       method: 'POST',
       body: JSON.stringify({
         order_type: ordForm.order_type,
-        client_name: ordForm.client_name,
+        client_id: ordForm.client_id ? Number(ordForm.client_id) : null,
+        client_code: ordForm.client_code || '',
+        client_name: ordForm.order_type === 'Stock' ? 'Stock' : ordForm.client_name || '',
         ref_no: ordForm.ref_no,
         del_date: ordForm.del_date || null,
         remarks: ordForm.remarks,
@@ -349,16 +419,23 @@ export const ProductionModulePage = () => {
       }),
     });
     if (res.success) {
-      setOrdForm({ order_type: 'Client Order', client_name: '', ref_no: '', del_date: '', remarks: '', sku: '', item_name: '', metal: 'Gold', fineness: '22K (916)', color: 'Yellow', size: '', gross_wt: '', net_wt: '', pcs: '1' });
+      setOrdForm({ order_type: 'Client Order', client_id: '', client_code: '', client_name: '', ref_no: '', del_date: '', remarks: '', sku: '', item_name: '', metal: 'Gold', fineness: '22K (916)', color: 'Yellow', size: '', gross_wt: '', net_wt: '', pcs: '1' });
       loadAll();
       setActiveTab('jobs');
     }
   };
 
+  const findActiveBomForSku = (skuVal) => {
+    const target = String(skuVal || '').trim().toUpperCase();
+    if (!target) return null;
+    return boms.find((b) => String(b.sku || '').trim().toUpperCase() === target && b.is_active !== false) || null;
+  };
+
   const openAssignModal = (oi) => {
     setAssignItem(oi);
+    setAssignError('');
     setJobForm({
-      job_no: `JOB-${Date.now().toString().slice(-5)}`,
+      job_no: String(jobSeqConfig.next_job_number || 1),
       is_repair: false,
       job_pcs: String(Math.max(1, Number(oi.pcs || 1) - Number(oi.assigned_pcs || 0))),
       jlot_no: '',
@@ -372,18 +449,47 @@ export const ProductionModulePage = () => {
   const handleAssignJob = async (e) => {
     e.preventDefault();
     if (!assignItem) return;
-    const res = await apiRequest('/production/jobs', {
-      method: 'POST',
-      body: JSON.stringify({
-        order_item_id: assignItem.id,
-        ...jobForm,
-      }),
-    });
-    if (res.success) {
-      setAssignItem(null);
-      setSelectedJob(res.job);
-      loadAll();
-      setActiveTab('floor');
+    setAssignError('');
+    try {
+      const res = await apiRequest('/production/jobs', {
+        method: 'POST',
+        body: JSON.stringify({
+          order_item_id: assignItem.id,
+          ...jobForm,
+        }),
+      });
+      if (res.success) {
+        setAssignItem(null);
+        setSelectedJob(res.job);
+        loadAll();
+        setActiveTab('floor');
+      }
+    } catch (err) {
+      setAssignError(err.message || 'Failed to assign job card.');
+    }
+  };
+
+  const handleSaveJobSequence = async (e) => {
+    e.preventDefault();
+    setSavingSeq(true);
+    setSeqFeedback(null);
+    try {
+      const res = await apiRequest('/production/job-sequence', {
+        method: 'PUT',
+        body: JSON.stringify({ job_number_start: startJobFromInput }),
+      });
+      if (res.success && res.job_sequence) {
+        setJobSeqConfig(res.job_sequence);
+        setStartJobFromInput(String(res.job_sequence.job_number_start));
+        setSeqFeedback({
+          type: 'success',
+          text: `Saved. Next job number will start from ${res.job_sequence.next_job_number}.`,
+        });
+      }
+    } catch (err) {
+      setSeqFeedback({ type: 'error', text: err.message || 'Could not update start number.' });
+    } finally {
+      setSavingSeq(false);
     }
   };
 
@@ -399,13 +505,13 @@ export const ProductionModulePage = () => {
     const headers = ['Date', 'Job No', 'Repair', 'Process', 'Prod Date', 'Ord Date', 'Order No', 'Client', 'Ref No', 'SKU', 'Item', 'Metal', 'Color', 'Size', 'Ord Pcs', 'Job Pcs', 'Gross Wt', 'Net Wt', 'Del Date', 'JLot No', 'Remarks'];
     const rows = filteredJobs.map((j) => [
       new Date(j.created_at).toLocaleDateString(),
-      j.job_no,
+      formatJobNo(j.job_no),
       j.is_repair ? 'Yes' : 'No',
       `"${(j.process_sequence || []).join(' -> ')}"`,
       j.prod_date ? String(j.prod_date).slice(0, 10) : '',
       j.order_date ? String(j.order_date).slice(0, 10) : '',
       j.order_no || '',
-      `"${j.client_name || ''}"`,
+      `"${getClientDisplay(j)}"`,
       j.ref_no || '',
       j.sku || '',
       `"${j.item_name || ''}"`,
@@ -430,16 +536,17 @@ export const ProductionModulePage = () => {
     URL.revokeObjectURL(url);
   };
 
-  const productionNavItems = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'floor', label: 'Floor Execution', icon: Play, badge: jobs.length },
-    { id: 'job_status', label: 'Job Status', icon: Layers },
-    { id: 'registers', label: 'Registers', icon: ClipboardList, badge: registerRows.length },
-    { id: 'jobs', label: 'Job Definition', icon: ClipboardList, badge: pendingOrderItems.length },
-    { id: 'orders', label: 'Orders', icon: Plus, badge: orders.length },
-    { id: 'bom', label: 'SKU BOM', icon: Layers, badge: boms.length },
-    { id: 'processes', label: 'Process Master', icon: Settings, badge: processes.length },
-  ];
+  const productionNavItems = MODULE_NAV_CONFIG.production.map((item) => {
+    const badges = {
+      floor: jobs.length,
+      registers: registerRows.length,
+      jobs: pendingOrderItems.length,
+      orders: orders.length,
+      bom: boms.length,
+      processes: processes.length,
+    };
+    return badges[item.id] !== undefined ? { ...item, badge: badges[item.id] } : item;
+  });
 
   return (
     <ModuleShell
@@ -449,6 +556,22 @@ export const ProductionModulePage = () => {
       onTabChange={setActiveTab}
     >
       <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
+        {canRevealClientNames && (
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => setShowClientNames((v) => !v)}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                showClientNames
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+              }`}
+            >
+              {showClientNames ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+              <span>{showClientNames ? 'Client Names Visible' : 'Show Client Names'}</span>
+            </button>
+          </div>
+        )}
         {/* TAB 0: PRODUCTION DASHBOARD */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6">
@@ -477,8 +600,15 @@ export const ProductionModulePage = () => {
                 <p className="text-xs text-neutral-500">Jump directly to creating orders, assigning jobs, or tracking floor execution.</p>
               </div>
               <div className="flex flex-wrap gap-2 text-xs">
-                <button type="button" onClick={() => setActiveTab('orders')} className="px-3.5 py-2 bg-amber-700 text-white rounded-xl font-medium cursor-pointer">+ New Order</button>
-                <button type="button" onClick={() => setActiveTab('jobs')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Assign Job Card</button>
+                {canCreateOrder && (
+                  <button type="button" onClick={() => setActiveTab('orders')} className="px-3.5 py-2 bg-amber-700 text-white rounded-xl font-medium cursor-pointer">+ New Order</button>
+                )}
+                {canCreateJob && (
+                  <button type="button" onClick={() => setActiveTab('jobs')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Assign Job Card</button>
+                )}
+                {canTab('costing', 'read') && (
+                  <button type="button" onClick={() => setActiveTab('costing')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Ready Costing</button>
+                )}
                 <button type="button" onClick={() => setActiveTab('floor')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Floor Execution</button>
               </div>
             </div>
@@ -491,7 +621,7 @@ export const ProductionModulePage = () => {
             <div className="lg:col-span-4 bg-white border border-neutral-200 rounded-2xl p-4 space-y-2 h-fit">
               <h2 className="text-xs font-semibold uppercase text-neutral-500 px-1">Active Job Cards</h2>
               {jobs.length === 0 ? (
-                <p className="text-xs text-neutral-400 py-6 text-center">No jobs assigned yet. Create an Order and assign a Job.</p>
+                <p className="text-xs text-neutral-400 py-6 text-center">No data</p>
               ) : (
                 jobs.map((j) => (
                   <button
@@ -503,11 +633,11 @@ export const ProductionModulePage = () => {
                     }`}
                   >
                     <div className="flex items-center justify-between font-semibold text-neutral-900">
-                      <span className="font-mono">{j.job_no}</span>
+                      <span className="font-mono">#{formatJobNo(j.job_no)}</span>
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700">{j.status}</span>
                     </div>
                     <div className="text-[11px] text-neutral-500 mt-0.5">
-                      {j.sku} • {j.client_name || 'Stock'} • {j.job_pcs} pcs
+                      {j.sku} • {getClientDisplay(j)} • {j.job_pcs} pcs
                     </div>
                   </button>
                 ))
@@ -519,14 +649,35 @@ export const ProductionModulePage = () => {
                 <>
                   <div className="bg-white border border-neutral-200 rounded-2xl p-5 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <h3 className="text-sm font-semibold text-neutral-900">
-                          {selectedJob.job_no} • {selectedJob.item_name || selectedJob.sku}
-                        </h3>
-                        <p className="text-xs text-neutral-500">
-                          Order: {selectedJob.order_no} • Client: {selectedJob.client_name || 'Stock'} • {selectedJob.metal} ({selectedJob.color})
-                        </p>
-                      </div>
+                      {(() => {
+                        const inheritedImg =
+                          (Array.isArray(selectedJob.sku_images) && selectedJob.sku_images[0]) ||
+                          findActiveBomForSku(selectedJob.sku)?.images?.[0] ||
+                          '';
+                        return (
+                          <div className="flex items-center gap-3">
+                            {inheritedImg ? (
+                              <img
+                                src={resolveMediaUrl(inheritedImg)}
+                                alt={selectedJob.sku || 'SKU'}
+                                className="w-12 h-12 rounded-xl object-contain bg-white border border-neutral-200 p-1 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-12 h-12 rounded-xl bg-neutral-100 border border-neutral-200 flex items-center justify-center text-[10px] font-mono text-neutral-500 shrink-0">
+                                {selectedJob.sku || 'SKU'}
+                              </div>
+                            )}
+                            <div>
+                              <h3 className="text-sm font-semibold text-neutral-900">
+                                {formatJobNo(selectedJob.job_no)} • {selectedJob.item_name || selectedJob.sku}
+                              </h3>
+                              <p className="text-xs text-neutral-500">
+                                Order: {selectedJob.order_no} • Client: {getClientDisplay(selectedJob)} • {selectedJob.metal} ({selectedJob.color})
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })()}
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
@@ -535,7 +686,7 @@ export const ProductionModulePage = () => {
                         >
                           View Job Status
                         </button>
-                        {selectedJob.status !== 'COMPLETED' && (
+                        {canUpdateFloor && selectedJob.status !== 'COMPLETED' && (
                           <button
                             type="button"
                             onClick={() => handleAdvanceJob(selectedJob.id)}
@@ -548,35 +699,58 @@ export const ProductionModulePage = () => {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(selectedJob.process_sequence || []).map((code, idx) => {
-                        const isCur = idx === selectedJob.current_process_idx && selectedJob.status !== 'COMPLETED';
-                        const isDone = idx < selectedJob.current_process_idx || selectedJob.status === 'COMPLETED';
-                        return (
-                          <button
-                            key={`${code}-${idx}`}
-                            type="button"
-                            onClick={() => setActiveProcessCode(code)}
-                            title="Open Process Console"
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-medium border cursor-pointer ${
-                              isCur
-                                ? 'bg-amber-700 text-white border-amber-700'
-                                : isDone
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : 'bg-neutral-50 text-neutral-500 border-neutral-200 hover:border-amber-700/50'
-                            }`}
-                          >
-                            {code}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {(() => {
+                      const seq = Array.isArray(selectedJob.process_sequence) ? selectedJob.process_sequence : [];
+                      const curIdx = Math.min(
+                        Math.max(0, Number(selectedJob.current_process_idx || 0)),
+                        Math.max(0, seq.length - 1)
+                      );
+                      const currentDefinedProcess = seq[curIdx] || null;
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-100">
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="text-neutral-500">Current Defined Process:</span>
+                            {currentDefinedProcess ? (
+                              <span className="px-3 py-1 rounded-lg bg-amber-700 text-white font-mono text-xs font-semibold">
+                                {currentDefinedProcess}
+                              </span>
+                            ) : (
+                              <span className="text-neutral-400">No process defined</span>
+                            )}
+                            {seq.length > 0 && (
+                              <span className="text-[11px] text-neutral-400">
+                                (Stage {curIdx + 1} of {seq.length})
+                              </span>
+                            )}
+                          </div>
+                          {currentDefinedProcess && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveProcessCode(currentDefinedProcess)}
+                              className="px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                            >
+                              Open {currentDefinedProcess} Console
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <JobCardPanel
                     runId={selectedJob.id}
-                    currentStageName={(selectedJob.process_sequence || [])[selectedJob.current_process_idx] || 'Stage'}
+                    currentStageName={
+                      (Array.isArray(selectedJob.process_sequence) &&
+                        selectedJob.process_sequence[
+                          Math.min(
+                            Math.max(0, Number(selectedJob.current_process_idx || 0)),
+                            Math.max(0, selectedJob.process_sequence.length - 1)
+                          )
+                        ]) ||
+                      ''
+                    }
                     stages={selectedJob.process_sequence || []}
+                    onVoucherRecorded={loadAll}
                   />
 
                   {/* WIP Stage & Karigar Routing */}
@@ -584,7 +758,7 @@ export const ProductionModulePage = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-semibold text-neutral-900">
-                          WIP Stage &amp; Karigar Routing ({selectedJob.job_no})
+                          WIP Stage &amp; Karigar Routing ({formatJobNo(selectedJob.job_no)})
                         </h3>
                         <p className="text-xs text-neutral-500">
                           Route job across CAD/WAX → CASTING → FILING → SETTING → POLISHING → QC → HALLMARKING
@@ -613,9 +787,13 @@ export const ProductionModulePage = () => {
                     >
                       <div>
                         <label className="block text-[11px] font-medium text-neutral-600 mb-1">WIP Stage *</label>
-                        <select value={wipForm.stage_code} onChange={(e) => setWipForm((p) => ({ ...p, stage_code: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50">
-                          {WIP_STAGES.map((st) => <option key={st} value={st}>{st}</option>)}
-                        </select>
+                        <MasterSelect
+                          moduleKey="production"
+                          masterType="wip_stage"
+                          value={wipForm.stage_code}
+                          onChange={(val) => setWipForm((p) => ({ ...p, stage_code: val }))}
+                          placeholder="Select WIP stage..."
+                        />
                       </div>
                       <div>
                         <label className="block text-[11px] font-medium text-neutral-600 mb-1">Karigar / Artisan *</label>
@@ -623,7 +801,14 @@ export const ProductionModulePage = () => {
                       </div>
                       <div>
                         <label className="block text-[11px] font-medium text-neutral-600 mb-1">Department</label>
-                        <input placeholder="e.g. Setting Bench" value={wipForm.department} onChange={(e) => setWipForm((p) => ({ ...p, department: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50" />
+                        <MasterSelect
+                          moduleKey="hr"
+                          masterType="department"
+                          allowEmpty
+                          value={wipForm.department}
+                          onChange={(val) => setWipForm((p) => ({ ...p, department: val }))}
+                          placeholder="Select department..."
+                        />
                       </div>
                       <div>
                         <label className="block text-[11px] font-medium text-neutral-600 mb-1">Stage Status</label>
@@ -651,11 +836,13 @@ export const ProductionModulePage = () => {
                         <label className="block text-[11px] font-medium text-neutral-600 mb-1">Pending Pcs</label>
                         <input type="number" step="1" value={wipForm.pending_pcs} onChange={(e) => setWipForm((p) => ({ ...p, pending_pcs: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
                       </div>
-                      <div className="flex items-end">
-                        <button type="submit" className="w-full py-2 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer">
-                          Route WIP Stage
-                        </button>
-                      </div>
+                      {canUpdateFloor && (
+                        <div className="flex items-end">
+                          <button type="submit" className="w-full py-2 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer">
+                            Route WIP Stage
+                          </button>
+                        </div>
+                      )}
                     </form>
 
                     {wipRoutes.filter((r) => r.job_id === selectedJob.id).length > 0 && (
@@ -792,11 +979,13 @@ export const ProductionModulePage = () => {
                           )}
                         </>
                       )}
-                      <div className="flex items-end">
-                        <button type="submit" className="w-full py-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white font-medium cursor-pointer">
-                          {refineryForm.batch_type === 'FINE_GOLD_RECOVERY' ? 'Post Recovery to Inventory' : 'Record Loss'}
-                        </button>
-                      </div>
+                      {canUpdateFloor && (
+                        <div className="flex items-end">
+                          <button type="submit" className="w-full py-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white font-medium cursor-pointer">
+                            {refineryForm.batch_type === 'FINE_GOLD_RECOVERY' ? 'Post Recovery to Inventory' : 'Record Loss'}
+                          </button>
+                        </div>
+                      )}
                     </form>
 
                     {lossRefineryBatches.length > 0 && (
@@ -816,7 +1005,7 @@ export const ProductionModulePage = () => {
                               <tr key={b.id}>
                                 <td className="py-2 px-3 font-mono font-semibold text-neutral-900">{b.batch_no}</td>
                                 <td className="py-2 px-3 text-[11px]">{b.batch_type}</td>
-                                <td className="py-2 px-3">{b.job_no || '—'} • {b.karigar_name || '—'}</td>
+                                <td className="py-2 px-3">{b.job_no ? formatJobNo(b.job_no) : '—'} • {b.karigar_name || '—'}</td>
                                 <td className="py-2 px-3 text-right font-mono">
                                   {Number(b.melting_loss_wt || 0).toFixed(3)}g / {Number(b.ghat_wastage_wt || 0).toFixed(3)}g
                                 </td>
@@ -835,7 +1024,7 @@ export const ProductionModulePage = () => {
                 </>
               ) : (
                 <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center text-xs text-neutral-400">
-                  Select a Job Card to view floor execution.
+                  No data
                 </div>
               )}
             </div>
@@ -844,21 +1033,28 @@ export const ProductionModulePage = () => {
 
         {/* TAB 1B: DEDICATED JOB STATUS TAB */}
         {activeTab === 'job_status' && (
-          selectedJob ? (
-            <JobStatusPanel
-              jobs={jobs}
-              selectedJob={selectedJob}
-              onSelectJob={setSelectedJob}
-              boms={boms}
-              processes={processes}
-              onRefresh={loadAll}
-              onJumpToProcessDef={() => setActiveTab('processes')}
-            />
-          ) : (
-            <div className="bg-white border border-neutral-200 rounded-2xl p-12 text-center text-xs text-neutral-400">
-              No job cards available. Assign a job card from Job Definition first.
-            </div>
-          )
+          <JobStatusPanel
+            jobs={jobs}
+            selectedJob={selectedJob}
+            onSelectJob={setSelectedJob}
+            boms={boms}
+            processes={processes}
+            onRefresh={loadAll}
+            onJumpToProcessDef={() => setActiveTab('processes')}
+            showClientNames={canShowNames}
+          />
+        )}
+
+        {/* TAB 1B-2: READY JEWELLERY COSTING (+ AUTO INVENTORY IN) */}
+        {activeTab === 'costing' && (
+          <ReadyCostingPanel
+            activeShop={activeShop}
+            canRevealNames={canShowNames}
+            canCreate={canTab('costing', 'create')}
+            canUpdate={canTab('costing', 'update')}
+            canDelete={canTab('costing', 'delete')}
+            onInventoryPosted={loadAll}
+          />
         )}
 
         {/* TAB 1C: PRODUCTION REGISTERS */}
@@ -872,9 +1068,11 @@ export const ProductionModulePage = () => {
             if (registerSearch.trim()) {
               const q = registerSearch.toLowerCase();
               const hit =
+                formatJobNo(r.job_no).toLowerCase().includes(q) ||
                 (r.job_no || '').toLowerCase().includes(q) ||
                 (r.sku || '').toLowerCase().includes(q) ||
-                (r.client_name || '').toLowerCase().includes(q) ||
+                (r.client_code || '').toLowerCase().includes(q) ||
+                (canShowNames && (r.client_name || '').toLowerCase().includes(q)) ||
                 (r.process_code || '').toLowerCase().includes(q) ||
                 (r.worker_name || '').toLowerCase().includes(q);
               if (!hit) return false;
@@ -887,7 +1085,7 @@ export const ProductionModulePage = () => {
             const csv = [
               headers.join(','),
               ...filteredReg.map((r) => [
-                r.job_no, r.order_no, `"${r.client_name}"`, r.sku, r.process_code, r.stage_status,
+                formatJobNo(r.job_no), r.order_no, `"${getClientDisplay(r)}"`, r.sku, r.process_code, r.stage_status,
                 `"${r.worker_name}"`, r.issue_voucher, r.return_voucher, r.iss_gross_wt, r.ret_gross_wt,
                 r.scrap_wt, r.dust_wt, r.loss_wt, r.loss_pct, r.qc_status,
               ].join(',')),
@@ -964,13 +1162,13 @@ export const ProductionModulePage = () => {
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
                     {filteredReg.length === 0 ? (
-                      <tr><td colSpan={13} className="py-10 text-center text-neutral-400">No register rows match this filter.</td></tr>
+                      <tr><td colSpan={13} className="py-10 text-center text-neutral-400">No record</td></tr>
                     ) : (
                       filteredReg.map((r) => (
                         <tr key={r.row_id} className="hover:bg-neutral-50/70">
-                          <td className="py-2 px-3 font-mono font-semibold text-amber-800">{r.job_no}</td>
+                          <td className="py-2 px-3 font-mono font-semibold text-amber-800">{formatJobNo(r.job_no)}</td>
                           <td className="py-2 px-3 font-mono">{r.sku}</td>
-                          <td className="py-2 px-3">{r.client_name}</td>
+                          <td className="py-2 px-3 font-mono">{getClientDisplay(r)}</td>
                           <td className="py-2 px-3 font-mono font-semibold">{r.process_code}</td>
                           <td className="py-2 px-3">{r.stage_status}</td>
                           <td className="py-2 px-3">{r.worker_name}</td>
@@ -1000,32 +1198,94 @@ export const ProductionModulePage = () => {
                   Pending Orders Ready for Job Assignment ({pendingOrderItems.length})
                 </div>
                 <div className="divide-y divide-neutral-100 text-xs">
-                  {pendingOrderItems.map((oi) => (
-                    <div key={oi.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <span className="font-mono font-semibold text-neutral-900">{oi.sku}</span>
-                        <span className="ml-2 text-neutral-700">{oi.item_name}</span>
-                        <span className="ml-2 text-neutral-400">
-                          • {oi.metal} {oi.fineness} • Pending: {Number(oi.pcs) - Number(oi.assigned_pcs || 0)} pcs
-                        </span>
+                  {pendingOrderItems.map((oi) => {
+                    const bomExists = Boolean(findActiveBomForSku(oi.sku));
+                    return (
+                      <div key={oi.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <span className="font-mono font-semibold text-neutral-900">{oi.sku}</span>
+                          <span className="ml-2 text-neutral-700">{oi.item_name}</span>
+                          <span className="ml-2 text-neutral-400">
+                            • {oi.metal} {oi.fineness} • Pending: {Number(oi.pcs) - Number(oi.assigned_pcs || 0)} pcs
+                          </span>
+                          {!bomExists && (
+                            <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium">
+                              BOM Required
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {!bomExists && canCreateBom && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSkuBomModal({
+                                  open: true,
+                                  initialBom: {
+                                    sku: oi.sku || '',
+                                    item_name: oi.item_name || '',
+                                    metal: oi.metal || 'Gold',
+                                    fineness: oi.fineness || '22K (916)',
+                                    color: oi.color || 'Yellow',
+                                    size: oi.size || '',
+                                    gross_wt: oi.gross_wt ?? '',
+                                    net_wt: oi.net_wt ?? '',
+                                  },
+                                })
+                              }
+                              className="px-3 py-1.5 bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 rounded-lg font-medium cursor-pointer"
+                            >
+                              + Create SKU &amp; BOM
+                            </button>
+                          )}
+                          {canCreateJob && (
+                            <button
+                              type="button"
+                              disabled={!bomExists}
+                              onClick={() => openAssignModal(oi)}
+                              title={!bomExists ? 'Create active SKU & BOM first' : 'Assign Job Card'}
+                              className="px-3 py-1.5 bg-amber-700 text-white rounded-lg font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                            >
+                              Assign Job Card
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => openAssignModal(oi)}
-                        className="px-3 py-1.5 bg-amber-700 text-white rounded-lg font-medium cursor-pointer"
-                      >
-                        Assign Job Card
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
 
             <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
               <div className="px-5 py-4 border-b border-neutral-100 flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-sm font-semibold text-neutral-900">Job Definition Register</h2>
-                <div className="flex items-center gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-neutral-900">Job Definition Register</h2>
+                  <p className="text-[11px] text-neutral-500 mt-0.5">
+                    Next auto-assigned numeric Job #: <strong className="font-mono text-amber-800">{jobSeqConfig.next_job_number}</strong>
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {canUpdateJob && (
+                    <form onSubmit={handleSaveJobSequence} className="inline-flex items-center gap-1.5 bg-neutral-50 border border-neutral-200 rounded-xl px-2.5 py-1">
+                      <label className="text-[11px] font-medium text-neutral-600 whitespace-nowrap">Start Job From:</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={startJobFromInput}
+                        onChange={(e) => setStartJobFromInput(e.target.value)}
+                        className="w-20 px-2 py-1 text-xs font-mono bg-white border border-neutral-200 rounded-lg focus:outline-none focus:border-amber-700"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingSeq}
+                        className="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {savingSeq ? '...' : 'Save'}
+                      </button>
+                    </form>
+                  )}
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
@@ -1045,6 +1305,17 @@ export const ProductionModulePage = () => {
                   </button>
                 </div>
               </div>
+              {seqFeedback && (
+                <div
+                  className={`px-5 py-2.5 text-xs border-b ${
+                    seqFeedback.type === 'error'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  {seqFeedback.text}
+                </div>
+              )}
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap">
                   <thead>
@@ -1066,14 +1337,21 @@ export const ProductionModulePage = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
-                    {filteredJobs.map((j) => (
+                    {filteredJobs.length === 0 ? (
+                      <tr>
+                        <td colSpan={14} className="py-10 text-center text-neutral-400">
+                          No record
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredJobs.map((j) => (
                       <tr key={j.id} className="hover:bg-neutral-50/70">
                         <td className="py-2.5 px-3">{new Date(j.created_at).toLocaleDateString()}</td>
-                        <td className="py-2.5 px-3 font-mono font-semibold text-amber-800">{j.job_no}</td>
+                        <td className="py-2.5 px-3 font-mono font-semibold text-amber-800">{formatJobNo(j.job_no)}</td>
                         <td className="py-2.5 px-3">{j.is_repair ? 'Yes' : 'No'}</td>
                         <td className="py-2.5 px-3 font-mono">{(j.process_sequence || []).join(' → ')}</td>
                         <td className="py-2.5 px-3 font-mono">{j.order_no}</td>
-                        <td className="py-2.5 px-3">{j.client_name || 'Stock'}</td>
+                        <td className="py-2.5 px-3 font-mono">{getClientDisplay(j)}</td>
                         <td className="py-2.5 px-3 font-mono">{j.sku}</td>
                         <td className="py-2.5 px-3">{j.item_name}</td>
                         <td className="py-2.5 px-3">{j.metal}</td>
@@ -1083,7 +1361,8 @@ export const ProductionModulePage = () => {
                         <td className="py-2.5 px-3 text-right font-mono">{j.net_wt}g</td>
                         <td className="py-2.5 px-3 font-mono">{j.jlot_no || '—'}</td>
                       </tr>
-                    ))}
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1093,56 +1372,16 @@ export const ProductionModulePage = () => {
 
         {/* TAB 3: ORDERS */}
         {activeTab === 'orders' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <form onSubmit={handleCreateOrder} className="lg:col-span-5 bg-white border border-neutral-200 rounded-2xl p-5 space-y-3 text-xs h-fit">
-              <h2 className="text-sm font-semibold text-neutral-900">Create Production Order</h2>
-              <select
-                value={ordForm.sku}
-                onChange={(e) => handleSkuSelectForOrder(e.target.value)}
-                className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-white"
-              >
-                <option value="">Pick SKU to auto-fill specs...</option>
-                {boms.map((b) => (
-                  <option key={b.id} value={b.sku}>{b.sku} — {b.item_name}</option>
-                ))}
-                {inventoryItems.map((it) => (
-                  <option key={it.id} value={it.sku}>{it.sku} — {it.name}</option>
-                ))}
-              </select>
-              <div className="grid grid-cols-2 gap-2.5">
-                <input type="text" required placeholder="SKU *" value={ordForm.sku} onChange={(e) => setOrdForm((p) => ({ ...p, sku: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                <input type="text" required placeholder="Item Name *" value={ordForm.item_name} onChange={(e) => setOrdForm((p) => ({ ...p, item_name: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <select value={ordForm.order_type} onChange={(e) => setOrdForm((p) => ({ ...p, order_type: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg bg-white">
-                  <option>Client Order</option>
-                  <option>Stock</option>
-                  <option>Repair</option>
-                </select>
-                <input type="text" placeholder="Client Name" value={ordForm.client_name} onChange={(e) => setOrdForm((p) => ({ ...p, client_name: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="number" min="1" required placeholder="Qty / Pcs *" value={ordForm.pcs} onChange={(e) => setOrdForm((p) => ({ ...p, pcs: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="date" value={ordForm.del_date} onChange={(e) => setOrdForm((p) => ({ ...p, del_date: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-              </div>
-              <textarea rows={2} placeholder="Client remarks..." value={ordForm.remarks} onChange={(e) => setOrdForm((p) => ({ ...p, remarks: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-              <button type="submit" className="w-full py-2.5 bg-amber-700 text-white font-medium rounded-xl cursor-pointer">
-                Save Production Order
-              </button>
-            </form>
-
-            <div className="lg:col-span-7 bg-white border border-neutral-200 rounded-2xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">Production Orders</div>
-              <div className="divide-y divide-neutral-100 text-xs">
-                {orders.map((o) => (
-                  <div key={o.id} className="p-4 flex items-center justify-between">
-                    <div>
-                      <span className="font-mono font-semibold text-neutral-900">{o.order_no}</span>
-                      <span className="ml-2 text-neutral-600">{o.client_name || 'Stock'}</span>
-                      <span className="ml-2 text-[11px] text-amber-800">{o.order_type}</span>
-                    </div>
-                    <span className="text-[11px] text-neutral-400">{new Date(o.created_at).toLocaleDateString()}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+          <OrdersWorkspacePanel
+            sourceModule="production"
+            activeShop={activeShop}
+            currentUser={user}
+            canRevealNames={canShowNames}
+            canCreate={canCreateOrder}
+            canUpdate={canTab('orders', 'update')}
+            canDelete={canTab('orders', 'delete')}
+            onOrderChanged={loadAll}
+          />
         )}
 
         {/* TAB 4: SKU BOM */}
@@ -1152,6 +1391,15 @@ export const ProductionModulePage = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-neutral-900">SKU Master BOM</h2>
                 <div className="flex items-center gap-4">
+                  {canCreateBom && (
+                    <button
+                      type="button"
+                      onClick={() => setSkuBomModal({ open: true, initialBom: null })}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Create SKU &amp; BOM
+                    </button>
+                  )}
                   <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-600 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1272,8 +1520,8 @@ export const ProductionModulePage = () => {
                       try {
                         const res = await uploadShopFiles({
                           files,
-                          module: 'skus',
-                          entityRef: bomForm.sku || 'sku-bom',
+                          module: 'sku',
+                          entityRef: bomForm.sku || 'unassigned',
                         });
                         const urls = (res.files || []).map((f) => f.public_url).filter(Boolean);
                         if (urls.length > 0) {
@@ -1447,11 +1695,20 @@ export const ProductionModulePage = () => {
             <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
               <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">Saved SKU BOMs ({boms.length})</div>
               <div className="divide-y divide-neutral-100 text-xs">
-                {boms.map((b) => (
+                {boms.length === 0 ? (
+                  <div className="py-10 text-center text-neutral-400">No data</div>
+                ) : (
+                  boms.map((b) => (
                   <div key={b.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <span className="font-mono font-semibold text-neutral-900">{b.sku}</span>
                       <span className="ml-2 text-neutral-700">{b.item_name}</span>
+                      {b.assigned_client_code && (
+                        <span className="ml-2 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[10px] font-semibold">
+                          Client: {b.assigned_client_code}
+                          {canShowNames && b.assigned_client_name ? ` (${b.assigned_client_name})` : ''}
+                        </span>
+                      )}
                       <span className="ml-2 text-[11px] text-neutral-400">
                         • {(b.stone_bom || []).length} Stones • {(b.component_bom || []).length} Components
                       </span>
@@ -1467,7 +1724,8 @@ export const ProductionModulePage = () => {
                       </button>
                     </div>
                   </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           </div>
@@ -1476,21 +1734,23 @@ export const ProductionModulePage = () => {
         {/* TAB 5: PROCESS MASTER */}
         {activeTab === 'processes' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <form onSubmit={handleSaveProcess} className="lg:col-span-4 bg-white border border-neutral-200 rounded-2xl p-5 space-y-3 text-xs h-fit">
-              <h2 className="text-sm font-semibold text-neutral-900">Add / Update Process</h2>
-              <input type="text" required placeholder="Code (e.g. CAD, ST, QC) *" value={procForm.code} onChange={(e) => setProcForm((p) => ({ ...p, code: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono uppercase" />
-              <input type="text" required placeholder="Process Name *" value={procForm.name} onChange={(e) => setProcForm((p) => ({ ...p, name: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-              <div className="grid grid-cols-2 gap-2">
-                <input type="number" placeholder="Order" value={procForm.sequence_order} onChange={(e) => setProcForm((p) => ({ ...p, sequence_order: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-                <input type="number" step="0.1" placeholder="Allowed Loss %" value={procForm.allowed_loss_pct} onChange={(e) => setProcForm((p) => ({ ...p, allowed_loss_pct: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
-              </div>
-              <label className="inline-flex items-center gap-2 text-neutral-700 cursor-pointer">
-                <input type="checkbox" checked={procForm.requires_qc} onChange={(e) => setProcForm((p) => ({ ...p, requires_qc: e.target.checked }))} />
-                Requires QC Approval
-              </label>
-              <button type="submit" className="w-full py-2.5 bg-amber-700 text-white font-medium rounded-xl cursor-pointer">Save Process</button>
-            </form>
-            <div className="lg:col-span-8 bg-white border border-neutral-200 rounded-2xl overflow-hidden">
+            {canManageProcesses && (
+              <form onSubmit={handleSaveProcess} className="lg:col-span-4 bg-white border border-neutral-200 rounded-2xl p-5 space-y-3 text-xs h-fit">
+                <h2 className="text-sm font-semibold text-neutral-900">Add / Update Process</h2>
+                <input type="text" required placeholder="Code (e.g. CAD, ST, QC) *" value={procForm.code} onChange={(e) => setProcForm((p) => ({ ...p, code: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono uppercase" />
+                <input type="text" required placeholder="Process Name *" value={procForm.name} onChange={(e) => setProcForm((p) => ({ ...p, name: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
+                <div className="grid grid-cols-2 gap-2">
+                  <input type="number" placeholder="Order" value={procForm.sequence_order} onChange={(e) => setProcForm((p) => ({ ...p, sequence_order: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                  <input type="number" step="0.1" placeholder="Allowed Loss %" value={procForm.allowed_loss_pct} onChange={(e) => setProcForm((p) => ({ ...p, allowed_loss_pct: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
+                </div>
+                <label className="inline-flex items-center gap-2 text-neutral-700 cursor-pointer">
+                  <input type="checkbox" checked={procForm.requires_qc} onChange={(e) => setProcForm((p) => ({ ...p, requires_qc: e.target.checked }))} />
+                  Requires QC Approval
+                </label>
+                <button type="submit" className="w-full py-2.5 bg-amber-700 text-white font-medium rounded-xl cursor-pointer">Save Process</button>
+              </form>
+            )}
+            <div className={`${canManageProcesses ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-neutral-200 rounded-2xl overflow-hidden`}>
               <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">Process Master</div>
               <div className="divide-y divide-neutral-100 text-xs">
                 {processes.map((p) => (
@@ -1543,16 +1803,62 @@ export const ProductionModulePage = () => {
       )}
 
       {/* Assign Job Modal */}
-      {assignItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="bg-white border border-neutral-200 rounded-2xl max-w-lg w-full p-5 space-y-4 text-xs">
-            <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
-              <h3 className="text-sm font-semibold">Assign Job Card ({assignItem.sku})</h3>
-              <button type="button" onClick={() => setAssignItem(null)} className="p-1 text-neutral-400 cursor-pointer"><X className="w-4 h-4" /></button>
-            </div>
-            <form onSubmit={handleAssignJob} className="space-y-3">
+      {assignItem && (() => {
+        const assignBom = findActiveBomForSku(assignItem.sku);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className="bg-white border border-neutral-200 rounded-2xl max-w-lg w-full p-5 space-y-4 text-xs">
+              <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
+                <h3 className="text-sm font-semibold">Assign Job Card ({assignItem.sku})</h3>
+                <button type="button" onClick={() => setAssignItem(null)} className="p-1 text-neutral-400 cursor-pointer"><X className="w-4 h-4" /></button>
+              </div>
+              {!assignBom && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold">Active SKU &amp; BOM Required</p>
+                    <p className="text-[11px] text-rose-700 mt-0.5">
+                      Create an active SKU &amp; BOM for <span className="font-mono font-semibold">{assignItem.sku}</span> before generating a Job Card.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSkuBomModal({
+                        open: true,
+                        initialBom: {
+                          sku: assignItem.sku || '',
+                          item_name: assignItem.item_name || '',
+                          metal: assignItem.metal || 'Gold',
+                          fineness: assignItem.fineness || '22K (916)',
+                          color: assignItem.color || 'Yellow',
+                          size: assignItem.size || '',
+                          gross_wt: assignItem.gross_wt ?? '',
+                          net_wt: assignItem.net_wt ?? '',
+                        },
+                      })
+                    }
+                    className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded-lg font-medium cursor-pointer shrink-0"
+                  >
+                    + Create SKU &amp; BOM
+                  </button>
+                </div>
+              )}
+              <form onSubmit={handleAssignJob} className="space-y-3">
+              {assignError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                  {assignError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2.5">
-                <input type="text" required placeholder="Job No *" value={jobForm.job_no} onChange={(e) => setJobForm((p) => ({ ...p, job_no: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  placeholder="Job No (numeric) *"
+                  value={jobForm.job_no}
+                  onChange={(e) => setJobForm((p) => ({ ...p, job_no: e.target.value.replace(/[^0-9]/g, '') }))}
+                  className="px-3 py-2 border border-neutral-200 rounded-lg font-mono"
+                />
                 <input type="number" min="1" required placeholder="Job Pcs *" value={jobForm.job_pcs} onChange={(e) => setJobForm((p) => ({ ...p, job_pcs: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg" />
                 <input type="text" placeholder="JLot No" value={jobForm.jlot_no} onChange={(e) => setJobForm((p) => ({ ...p, jlot_no: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
                 <label className="inline-flex items-center gap-2 px-3 py-2 border border-neutral-200 rounded-lg cursor-pointer">
@@ -1587,18 +1893,23 @@ export const ProductionModulePage = () => {
                   })}
                 </div>
               </div>
-              <button type="submit" className="w-full py-2.5 bg-amber-700 text-white font-medium rounded-xl cursor-pointer inline-flex items-center justify-center gap-1.5">
+              <button
+                type="submit"
+                disabled={!assignBom}
+                className="w-full py-2.5 bg-amber-700 text-white font-medium rounded-xl cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
                 <Check className="w-3.5 h-3.5" /> Create Job Card
               </button>
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
       <FilePickerModal
         isOpen={isBomFilePickerOpen}
         onClose={() => setIsBomFilePickerOpen(false)}
-        module="skus"
-        entityRef={bomForm.sku || 'sku-bom'}
+        module="sku"
+        entityRef={bomForm.sku || 'unassigned'}
         title="Select or Upload SKU Image"
         onSelect={(url) => {
           setBomForm((p) => ({
@@ -1606,6 +1917,12 @@ export const ProductionModulePage = () => {
             images: [...(p.images || []), url],
           }));
         }}
+      />
+      <SkuBomModal
+        isOpen={skuBomModal.open}
+        initialBom={skuBomModal.initialBom}
+        onClose={() => setSkuBomModal({ open: false, initialBom: null })}
+        onSaved={() => loadAll()}
       />
     </ModuleShell>
   );

@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { X, ArrowUpRight, AlertCircle, Check, Plus, Trash2, Printer } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { printDocument } from '../../utils/printDocument.js';
+import { printAccountingVoucher } from '../../utils/printDocument.js';
+import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 export const SaleModal = ({
   isOpen,
@@ -21,10 +22,16 @@ export const SaleModal = ({
   });
 
   const [rows, setRows] = useState(() => [makeDefaultRow(preselectedItem)]);
+  const [clients, setClients] = useState([]);
+  const [selectedClientId, setSelectedClientId] = useState('');
   const [partyName, setPartyName] = useState('');
   const [partyContact, setPartyContact] = useState('');
+  const [partyGstin, setPartyGstin] = useState('');
   const [invoiceNo, setInvoiceNo] = useState(`INV-${Date.now().toString().slice(-6)}`);
   const [paymentMethod, setPaymentMethod] = useState('UPI');
+  const [supplyType, setSupplyType] = useState('INTRA');
+  const [settlementMode, setSettlementMode] = useState('FULL');
+  const [paidNow, setPaidNow] = useState('');
   const [gstPercent, setGstPercent] = useState('3');
   const [notes, setNotes] = useState('');
 
@@ -35,7 +42,17 @@ export const SaleModal = ({
     if (isOpen) {
       setRows([makeDefaultRow(preselectedItem)]);
       setInvoiceNo(`INV-${Date.now().toString().slice(-6)}`);
+      setSelectedClientId('');
+      setPartyGstin('');
+      setSupplyType('INTRA');
+      setSettlementMode('FULL');
+      setPaidNow('');
       setErrorMsg(null);
+      apiRequest('/shops/current/storefront-customers')
+        .then((res) => {
+          if (res.success && Array.isArray(res.customers)) setClients(res.customers);
+        })
+        .catch(() => {});
     }
   }, [isOpen, preselectedItem]);
 
@@ -92,6 +109,13 @@ export const SaleModal = ({
       }
     }
 
+    const resolvedPaid =
+      settlementMode === 'FULL'
+        ? grandTotal
+        : settlementMode === 'UNPAID'
+        ? 0
+        : Math.max(0, Math.min(grandTotal, parseFloat(paidNow) || 0));
+
     setLoading(true);
     try {
       const res = await apiRequest('/transactions/sale', {
@@ -104,51 +128,67 @@ export const SaleModal = ({
           })),
           party_name: partyName || 'Walk-in Customer',
           party_contact: partyContact,
+          party_gstin: partyGstin,
+          client_id: selectedClientId ? Number(selectedClientId) : null,
           invoice_no: invoiceNo,
-          payment_method: paymentMethod,
+          payment_method: settlementMode === 'UNPAID' ? 'CREDIT' : paymentMethod,
           gst_percent: gstRate,
+          supply_type: supplyType,
+          paid_amount: resolvedPaid,
           notes,
         }),
       });
 
       if (shouldPrint) {
-        printDocument({
+        const cgst = supplyType === 'INTRA' ? gstAmount / 2 : 0;
+        const sgst = supplyType === 'INTRA' ? gstAmount / 2 : 0;
+        const igst = supplyType === 'INTER' ? gstAmount : 0;
+        printAccountingVoucher({
           shop: activeShop || {},
-          docType: gstRate > 0 ? 'TAX INVOICE' : 'SALE INVOICE',
-          title: `Invoice ${invoiceNo}`,
-          docNumber: res.invoice_no || invoiceNo,
-          date: new Date().toLocaleDateString(),
-          party: {
-            name: partyName || 'Walk-in Customer',
+          currency,
+          voucher: {
+            ref: res.invoice_no || invoiceNo,
+            voucher_kind: 'SALE_INVOICE',
+            type_label: 'Sale Invoice',
+            party: partyName || 'Walk-in Customer',
             phone: partyContact,
-            paymentMode: paymentMethod,
+            party_gstin: partyGstin,
+            mode: settlementMode === 'UNPAID' ? 'CREDIT' : paymentMethod,
+            payment_status:
+              grandTotal <= 0
+                ? 'UNVALUED_DRAFT'
+                : resolvedPaid >= grandTotal - 0.01
+                ? 'PAID'
+                : resolvedPaid > 0
+                ? 'PARTIAL'
+                : 'UNPAID',
+            supply_type: supplyType,
+            gst_percent: gstRate,
+            subtotal,
+            gst_amount: gstAmount,
+            cgst_amount: cgst,
+            sgst_amount: sgst,
+            igst_amount: igst,
+            total: grandTotal,
+            paid_amount: resolvedPaid,
+            balance_due: Math.max(0, grandTotal - resolvedPaid),
+            is_zero_draft: grandTotal <= 0,
+            created_at: new Date().toISOString(),
+            lines: rows.map((r) => {
+              const it = items.find((x) => x.id === r.item_id);
+              const q = parseFloat(r.quantity) || 0;
+              const p = parseFloat(r.unit_price) || 0;
+              return {
+                item_name: it?.name || 'Item',
+                sku: it?.sku || '',
+                hsn_code: it?.hsn_code || '7113',
+                quantity: q,
+                unit_price: p,
+                taxable_amount: q * p,
+              };
+            }),
+            notes,
           },
-          columns: [
-            { key: 'name', label: 'Item / Description' },
-            { key: 'sku', label: 'SKU' },
-            { key: 'qty', label: 'Qty', align: 'right' },
-            { key: 'rate', label: 'Rate', align: 'right' },
-            { key: 'amount', label: 'Amount', align: 'right' },
-          ],
-          rows: rows.map((r) => {
-            const it = items.find((x) => x.id === r.item_id);
-            const q = parseFloat(r.quantity) || 0;
-            const p = parseFloat(r.unit_price) || 0;
-            return {
-              name: it?.name || 'Item',
-              sku: it?.sku || '',
-              qty: q,
-              rate: `${currency}${p.toLocaleString()}`,
-              amount: `${currency}${(q * p).toLocaleString()}`,
-            };
-          }),
-          summary: [
-            { label: 'Subtotal', value: `${currency}${subtotal.toLocaleString()}` },
-            ...(gstRate > 0
-              ? [{ label: `GST (${gstRate}%)`, value: `${currency}${gstAmount.toLocaleString()}` }]
-              : []),
-            { label: 'Grand Total', value: `${currency}${grandTotal.toLocaleString()}`, bold: true },
-          ],
         });
       }
 
@@ -259,6 +299,31 @@ export const SaleModal = ({
 
           {/* Customer & Invoice Details */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {clients.length > 0 && (
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-neutral-700 mb-1">Select Existing Client (Optional — Links Purchase to Client Portal)</label>
+                <select
+                  value={selectedClientId}
+                  onChange={(e) => {
+                    const cid = e.target.value;
+                    setSelectedClientId(cid);
+                    const found = clients.find((c) => String(c.id) === cid);
+                    if (found) {
+                      setPartyName(found.full_name || '');
+                      setPartyContact(found.phone || '');
+                    }
+                  }}
+                  className="w-full px-3 py-2 border border-neutral-200 rounded-lg bg-neutral-50"
+                >
+                  <option value="">Walk-in / Enter Customer Details Manually Below...</option>
+                  {clients.map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.client_code ? `[${c.client_code}] ` : ''}{c.full_name} {c.phone ? `(${c.phone})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div>
               <label className="block font-medium text-neutral-700 mb-1">Customer / Party Name</label>
               <input
@@ -291,16 +356,13 @@ export const SaleModal = ({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block font-medium text-neutral-700 mb-1">Payment Mode</label>
-                <select
+                <MasterSelect
+                  moduleKey="accounting"
+                  masterType="payment_mode"
                   value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value)}
-                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-lg bg-white"
-                >
-                  <option value="UPI">UPI</option>
-                  <option value="CASH">Cash</option>
-                  <option value="CARD">Card</option>
-                  <option value="BANK_TRANSFER">Bank Transfer</option>
-                </select>
+                  onChange={(val) => setPaymentMethod(val)}
+                  placeholder="Payment mode..."
+                />
               </div>
               <div>
                 <label className="block font-medium text-neutral-700 mb-1">GST %</label>
@@ -310,22 +372,86 @@ export const SaleModal = ({
                   className="w-full px-2.5 py-2 border border-neutral-200 rounded-lg bg-white"
                 >
                   <option value="3">3% (Jewellery)</option>
-                  <option value="1.5">1.5% (Gems)</option>
+                  <option value="1.5">1.5% (Diamonds)</option>
+                  <option value="0.25">0.25% (Rough Stones)</option>
+                  <option value="18">18% (Tools/Other)</option>
                   <option value="0">0% (No GST)</option>
                 </select>
               </div>
+            </div>
+            <div>
+              <label className="block font-medium text-neutral-700 mb-1">Tax Supply Split</label>
+              <select
+                value={supplyType}
+                onChange={(e) => setSupplyType(e.target.value)}
+                className="w-full px-2.5 py-2 border border-neutral-200 rounded-lg bg-white"
+              >
+                <option value="INTRA">Intra-State (CGST + SGST)</option>
+                <option value="INTER">Inter-State (IGST)</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1">Payment Status</label>
+                <select
+                  value={settlementMode}
+                  onChange={(e) => setSettlementMode(e.target.value)}
+                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-lg bg-white"
+                >
+                  <option value="FULL">Paid in Full</option>
+                  <option value="PARTIAL">Partial Payment</option>
+                  <option value="UNPAID">Unpaid / Credit</option>
+                </select>
+              </div>
+              {settlementMode === 'PARTIAL' ? (
+                <div>
+                  <label className="block font-medium text-neutral-700 mb-1">Paid Now ({currency})</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max={grandTotal}
+                    value={paidNow}
+                    onChange={(e) => setPaidNow(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-2.5 py-2 border border-neutral-200 rounded-lg font-mono"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block font-medium text-neutral-700 mb-1">Party GSTIN (B2B)</label>
+                  <input
+                    type="text"
+                    value={partyGstin}
+                    onChange={(e) => setPartyGstin(e.target.value)}
+                    placeholder="Optional 15-char GSTIN"
+                    className="w-full px-2.5 py-2 border border-neutral-200 rounded-lg font-mono uppercase"
+                  />
+                </div>
+              )}
             </div>
           </div>
 
           {/* Summary */}
           <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-4 space-y-1.5">
             <div className="flex justify-between text-neutral-600">
-              <span>Subtotal</span>
+              <span>Taxable Subtotal</span>
               <span>{currency}{subtotal.toLocaleString()}</span>
             </div>
-            {gstRate > 0 && (
+            {gstRate > 0 && supplyType === 'INTRA' && (
+              <>
+                <div className="flex justify-between text-neutral-600">
+                  <span>CGST ({(gstRate / 2).toFixed(2)}%)</span>
+                  <span>{currency}{(gstAmount / 2).toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between text-neutral-600">
+                  <span>SGST ({(gstRate / 2).toFixed(2)}%)</span>
+                  <span>{currency}{(gstAmount / 2).toLocaleString()}</span>
+                </div>
+              </>
+            )}
+            {gstRate > 0 && supplyType === 'INTER' && (
               <div className="flex justify-between text-neutral-600">
-                <span>GST ({gstRate}%)</span>
+                <span>IGST ({gstRate}%)</span>
                 <span>{currency}{gstAmount.toLocaleString()}</span>
               </div>
             )}
@@ -333,6 +459,11 @@ export const SaleModal = ({
               <span>Grand Total</span>
               <span>{currency}{grandTotal.toLocaleString()}</span>
             </div>
+            {grandTotal <= 0 && (
+              <p className="text-[11px] font-medium text-amber-700">
+                Warning: ₹0 vouchers will be flagged as Unvalued / Draft in Accounting.
+              </p>
+            )}
           </div>
         </div>
 

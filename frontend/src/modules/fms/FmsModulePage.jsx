@@ -21,7 +21,9 @@ import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { apiRequest } from '../../services/api.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useModulePermissions } from '../../hooks/usePermission.js';
 import { JobCardPanel } from './JobCardPanel.jsx';
+import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 const STEP_TYPES = [
   { value: 'INTAKE', label: 'Intake / Import' },
@@ -41,6 +43,12 @@ const OUTCOME_TYPES = [
 
 export const FmsModulePage = () => {
   const { activeShop } = useAuth();
+  const { canTab } = useModulePermissions('fms');
+  const canCreateRun = canTab('runs', 'create');
+  const canUpdateRun = canTab('runs', 'update');
+  const canCreateBuilder = canTab('builder', 'create');
+  const canUpdateBuilder = canTab('builder', 'update');
+  const canDeleteBuilder = canTab('builder', 'delete');
   const [activeTab, setActiveTab] = useState('runs');
   const [flows, setFlows] = useState([]);
   const [runs, setRuns] = useState([]);
@@ -411,26 +419,30 @@ export const FmsModulePage = () => {
           )}
 
           <div className="flex items-center gap-2 ml-auto">
-            <button
-              onClick={() => setIsNewFlowModalOpen(true)}
-              className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 text-neutral-500" />
-              <span>New Flow</span>
-            </button>
+            {canCreateBuilder && (
+              <button
+                onClick={() => setIsNewFlowModalOpen(true)}
+                className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-neutral-500" />
+                <span>New Flow</span>
+              </button>
+            )}
 
-            <button
-              onClick={() => {
-                if (flows.length > 0 && !runForm.flow_id) {
-                  setRunForm((prev) => ({ ...prev, flow_id: flows[0].id }));
-                }
-                setIsStartRunModalOpen(true);
-              }}
-              className="h-9 px-4 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>Start Flow Run</span>
-            </button>
+            {canCreateRun && (
+              <button
+                onClick={() => {
+                  if (flows.length > 0 && !runForm.flow_id) {
+                    setRunForm((prev) => ({ ...prev, flow_id: flows[0].id }));
+                  }
+                  setIsStartRunModalOpen(true);
+                }}
+                className="h-9 px-4 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Start Flow Run</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -459,12 +471,14 @@ export const FmsModulePage = () => {
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
                   Tracked Runs
                 </h2>
-                <button
-                  onClick={() => setIsStartRunModalOpen(true)}
-                  className="text-xs font-medium text-amber-700 hover:text-amber-800 cursor-pointer"
-                >
-                  + New Run
-                </button>
+                {canCreateRun && (
+                  <button
+                    onClick={() => setIsStartRunModalOpen(true)}
+                    className="text-xs font-medium text-amber-700 hover:text-amber-800 cursor-pointer"
+                  >
+                    + New Run
+                  </button>
+                )}
               </div>
 
               {loading ? (
@@ -472,12 +486,14 @@ export const FmsModulePage = () => {
               ) : runs.length === 0 ? (
                 <div className="p-8 text-center space-y-3">
                   <p className="text-xs text-neutral-500">No flow runs started yet.</p>
-                  <button
-                    onClick={() => setIsStartRunModalOpen(true)}
-                    className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl cursor-pointer"
-                  >
-                    Start First QC / Flow Run
-                  </button>
+                  {canCreateRun && (
+                    <button
+                      onClick={() => setIsStartRunModalOpen(true)}
+                      className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl cursor-pointer"
+                    >
+                      Start First QC / Flow Run
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="divide-y divide-neutral-100">
@@ -680,7 +696,7 @@ export const FmsModulePage = () => {
                               <button
                                 key={br.id}
                                 type="button"
-                                disabled={advancing}
+                                disabled={advancing || !canUpdateRun}
                                 onClick={() => handleAdvanceRun(br.id)}
                                 className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50 flex items-start justify-between gap-3 ${
                                   isRework
@@ -773,12 +789,14 @@ export const FmsModulePage = () => {
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
                   Saved Flows
                 </h2>
-                <button
-                  onClick={() => setIsNewFlowModalOpen(true)}
-                  className="text-xs font-medium text-amber-700 hover:text-amber-800 cursor-pointer"
-                >
-                  + Create
-                </button>
+                {canCreateBuilder && (
+                  <button
+                    onClick={() => setIsNewFlowModalOpen(true)}
+                    className="text-xs font-medium text-amber-700 hover:text-amber-800 cursor-pointer"
+                  >
+                    + Create
+                  </button>
+                )}
               </div>
 
               {flows.map((f) => (
@@ -798,7 +816,7 @@ export const FmsModulePage = () => {
                     </div>
                   </div>
 
-                  {flows.length > 1 && (
+                  {flows.length > 1 && canDeleteBuilder && (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -825,15 +843,17 @@ export const FmsModulePage = () => {
                       <h2 className="text-base font-semibold text-neutral-900">
                         Configure Flow & Branching
                       </h2>
-                      <button
-                        type="button"
-                        onClick={handleSaveBuilder}
-                        disabled={savingFlow}
-                        className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50 self-start"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{savingFlow ? 'Saving...' : 'Save Flow'}</span>
-                      </button>
+                      {canUpdateBuilder && (
+                        <button
+                          type="button"
+                          onClick={handleSaveBuilder}
+                          disabled={savingFlow}
+                          className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50 self-start"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{savingFlow ? 'Saving...' : 'Save Flow'}</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
@@ -849,12 +869,12 @@ export const FmsModulePage = () => {
 
                       <div>
                         <label className="block font-medium text-neutral-700 mb-1">Category</label>
-                        <input
-                          type="text"
+                        <MasterSelect
+                          moduleKey="fms"
+                          masterType="fms_category"
                           value={builderForm.category || ''}
-                          onChange={(e) => setBuilderForm({ ...builderForm, category: e.target.value })}
-                          placeholder="e.g. QC Inspection, Custom Client Process"
-                          className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
+                          onChange={(val) => setBuilderForm({ ...builderForm, category: val })}
+                          placeholder="Select workflow category..."
                         />
                       </div>
                     </div>
@@ -1167,12 +1187,12 @@ export const FmsModulePage = () => {
 
               <div>
                 <label className="block font-medium text-neutral-700 mb-1">Category</label>
-                <input
-                  type="text"
+                <MasterSelect
+                  moduleKey="fms"
+                  masterType="fms_category"
                   value={newFlowForm.category}
-                  onChange={(e) => setNewFlowForm({ ...newFlowForm, category: e.target.value })}
-                  placeholder="e.g. QC Inspection, Client Process"
-                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
+                  onChange={(val) => setNewFlowForm({ ...newFlowForm, category: val })}
+                  placeholder="Select workflow category..."
                 />
               </div>
 

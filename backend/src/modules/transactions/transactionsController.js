@@ -1,4 +1,27 @@
 import { getClient, query } from '../../database/db.js';
+import { ensureClientForOfflineSale, ensureStorefrontCustomerTables } from '../storefront/storefrontCustomerController.js';
+import { applyAccountingClientMask, CREDIT_PAYMENT_METHODS, resolveHsnCode } from '../../utils/accountingCalculations.js';
+import { isClientPiiAuthorized } from '../../utils/clientMasking.js';
+
+let txnAccountingColsEnsured = false;
+
+const ensureTxnAccountingCols = async () => {
+  if (txnAccountingColsEnsured) return;
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS gst_percent NUMERIC(5,2) DEFAULT 0`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS client_id INTEGER`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(14,2) DEFAULT NULL`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS hsn_code VARCHAR(20)`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS supply_type VARCHAR(20) DEFAULT 'INTRA'`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS party_gstin VARCHAR(30)`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS origin_type VARCHAR(30)`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS origin_ref VARCHAR(120)`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS origin_job_no VARCHAR(40)`);
+  await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS hsn_code VARCHAR(20)`);
+  await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_type VARCHAR(30) DEFAULT 'OPENING'`);
+  await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_ref VARCHAR(120)`);
+  await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_job_no VARCHAR(40)`);
+  txnAccountingColsEnsured = true;
+};
 
 const toTypeKey = (category) => String(category || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
 
@@ -13,24 +36,30 @@ const hasCategoryPermission = (user, category, action = 'stock') => {
 
 export const getTransactions = async (req, res) => {
   try {
+    await ensureStorefrontCustomerTables();
+    await ensureTxnAccountingCols();
     const shopId = req.shopId;
     const { type, item_id, limit = 50 } = req.query;
+    const canSeeClientNames = isClientPiiAuthorized(req.user);
 
     let sql = `
       SELECT t.*, 
         i.name as item_name, 
         i.sku as item_sku, 
         i.category as item_category,
+        i.hsn_code as item_hsn_code,
+        sc.client_code as client_code,
         u.full_name as performer_name
       FROM stock_transactions t
       JOIN inventory_items i ON i.id = t.item_id
+      LEFT JOIN storefront_customers sc ON sc.id = t.client_id AND sc.shop_id = t.shop_id
       LEFT JOIN users u ON u.id = t.performed_by
       WHERE t.shop_id = $1
     `;
     const params = [shopId];
     let idx = 2;
 
-    if (type && (type === 'PURCHASE' || type === 'SALE' || type === 'ADJUSTMENT')) {
+    if (type && ['PURCHASE', 'SALE', 'ADJUSTMENT', 'PRODUCTION_IN'].includes(type)) {
       sql += ` AND t.transaction_type = $${idx}`;
       params.push(type);
       idx++;
@@ -46,11 +75,34 @@ export const getTransactions = async (req, res) => {
     params.push(parseInt(limit, 10) || 50);
 
     const result = await query(sql, params);
+    const transactions = (result.rows || []).map((row) => {
+      if (row.transaction_type === 'SALE') {
+        const masked = applyAccountingClientMask({
+          partyType: 'CLIENT',
+          clientId: row.client_id,
+          clientCode: row.client_code,
+          partyName: row.party_name,
+          partyContact: row.party_contact,
+          canSeeClientNames,
+        });
+        return {
+          ...row,
+          hsn_code: row.hsn_code || row.item_hsn_code || resolveHsnCode(row.item_category, row.item_name),
+          party_name: masked.party_name,
+          party_contact: masked.party_contact,
+          client_code: masked.client_code,
+        };
+      }
+      return {
+        ...row,
+        hsn_code: row.hsn_code || row.item_hsn_code || resolveHsnCode(row.item_category, row.item_name),
+      };
+    });
 
     res.json({
       success: true,
       count: result.rowCount,
-      transactions: result.rows,
+      transactions,
     });
   } catch (err) {
     console.error('[getTransactions Error]:', err);
@@ -61,6 +113,7 @@ export const getTransactions = async (req, res) => {
 export const recordPurchase = async (req, res) => {
   const client = await getClient();
   try {
+    await ensureTxnAccountingCols();
     const shopId = req.shopId;
     const userId = req.user?.userId;
     const {
@@ -69,8 +122,13 @@ export const recordPurchase = async (req, res) => {
       unit_price,
       party_name,
       party_contact,
+      party_gstin = '',
       invoice_no,
       payment_method = 'Bank Transfer',
+      gst_percent = 0,
+      supply_type = 'INTRA',
+      paid_amount,
+      hsn_code = '',
       notes,
     } = req.body;
 
@@ -87,7 +145,7 @@ export const recordPurchase = async (req, res) => {
     await client.query('BEGIN');
 
     const itemResult = await client.query(
-      `SELECT id, category, current_stock, minimum_stock, cost_price FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      `SELECT id, name, category, hsn_code, current_stock, minimum_stock, cost_price FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
       [item_id, shopId]
     );
     if (itemResult.rowCount > 0 && !hasCategoryPermission(req.user, itemResult.rows[0].category, 'stock')) {
@@ -119,14 +177,33 @@ export const recordPurchase = async (req, res) => {
     );
 
     const totalAmount = qty * price;
+    const parsedGst = isNaN(parseFloat(gst_percent)) ? 0 : Math.max(0, parseFloat(gst_percent));
+    const totalWithGst = totalAmount + (totalAmount * parsedGst) / 100;
+    const resolvedPaid =
+      paid_amount !== undefined && paid_amount !== null && paid_amount !== ''
+        ? Math.max(0, Number(paid_amount))
+        : CREDIT_PAYMENT_METHODS.has(String(payment_method || '').toUpperCase().trim())
+        ? 0
+        : totalWithGst;
+    const finalHsn = String(hsn_code || '').trim() || resolveHsnCode(itemResult.rows[0].category, itemResult.rows[0].name, itemResult.rows[0].hsn_code);
     const txnId = `txn-pur-${Date.now()}`;
     const invoiceReference = invoice_no || `PUR-${Date.now().toString().slice(-6)}`;
+
+    await client.query(
+      `UPDATE inventory_items
+       SET origin_type = 'PURCHASE',
+           origin_ref = $1,
+           updated_at = NOW()
+       WHERE id = $2 AND shop_id = $3`,
+      [invoiceReference, item_id, shopId]
+    );
 
     const txnResult = await client.query(
       `INSERT INTO stock_transactions (
         id, shop_id, item_id, transaction_type, quantity, unit_price, total_amount,
-        party_name, party_contact, invoice_no, payment_method, notes, performed_by
-      ) VALUES ($1, $2, $3, 'PURCHASE', $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        party_name, party_contact, party_gstin, invoice_no, payment_method, gst_percent,
+        supply_type, hsn_code, paid_amount, origin_type, origin_ref, notes, performed_by
+      ) VALUES ($1, $2, $3, 'PURCHASE', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'PURCHASE', $16, $17, $18)
       RETURNING *`,
       [
         txnId,
@@ -137,8 +214,14 @@ export const recordPurchase = async (req, res) => {
         totalAmount,
         party_name || 'Vendor / Supplier',
         party_contact || '',
+        String(party_gstin || '').trim(),
         invoiceReference,
         payment_method,
+        parsedGst,
+        String(supply_type || 'INTRA').toUpperCase() === 'INTER' ? 'INTER' : 'INTRA',
+        finalHsn,
+        resolvedPaid,
+        invoiceReference,
         notes || '',
         userId,
       ]
@@ -174,6 +257,7 @@ export const recordSale = async (req, res) => {
       unit_price,
       party_name,
       party_contact,
+      client_id = null,
       invoice_no,
       payment_method = 'CASH',
       gst_percent = 0,
@@ -199,17 +283,42 @@ export const recordSale = async (req, res) => {
       });
     }
 
-    await client.query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS gst_percent NUMERIC(5,2) DEFAULT 0`);
+    await ensureStorefrontCustomerTables();
+    await ensureTxnAccountingCols();
+    const {
+      party_gstin = '',
+      supply_type = 'INTRA',
+      paid_amount,
+    } = req.body;
     await client.query('BEGIN');
+
+    const resolvedClientId = await ensureClientForOfflineSale({
+      dbQuery: (text, params) => client.query(text, params),
+      shopId,
+      clientId: client_id,
+      partyName: party_name,
+      partyContact: party_contact,
+    });
 
     const invoiceReference = invoice_no || `INV-${Date.now().toString().slice(-6)}`;
     const parsedGst = isNaN(parseFloat(gst_percent)) ? 0 : parseFloat(gst_percent);
+    const resolvedSupply = String(supply_type || 'INTRA').toUpperCase() === 'INTER' ? 'INTER' : 'INTRA';
+    const grossInvoiceTotal = lineItems.reduce((sum, li) => {
+      const sub = li.qty * li.price;
+      return sum + sub + (sub * parsedGst) / 100;
+    }, 0);
+    const totalUpfrontPaid =
+      paid_amount !== undefined && paid_amount !== null && paid_amount !== ''
+        ? Math.max(0, Number(paid_amount))
+        : CREDIT_PAYMENT_METHODS.has(String(payment_method || '').toUpperCase().trim())
+        ? 0
+        : grossInvoiceTotal;
     const createdTxns = [];
 
     for (let idx = 0; idx < lineItems.length; idx++) {
       const li = lineItems[idx];
       const itemResult = await client.query(
-        `SELECT id, name, sku, category, current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+        `SELECT id, name, sku, category, hsn_code, current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
         [li.item_id, shopId]
       );
       if (itemResult.rowCount > 0 && !hasCategoryPermission(req.user, itemResult.rows[0].category, 'stock')) {
@@ -250,13 +359,20 @@ export const recordSale = async (req, res) => {
       );
 
       const totalAmount = li.qty * li.price;
+      const lineWithGst = totalAmount + (totalAmount * parsedGst) / 100;
+      const linePaid =
+        grossInvoiceTotal > 0
+          ? Math.round(((totalUpfrontPaid * (lineWithGst / grossInvoiceTotal)) + Number.EPSILON) * 100) / 100
+          : 0;
+      const lineHsn = resolveHsnCode(itemRow.category, itemRow.name, itemRow.hsn_code);
       const txnId = `txn-sale-${Date.now()}-${idx}`;
 
       const txnResult = await client.query(
         `INSERT INTO stock_transactions (
           id, shop_id, item_id, transaction_type, quantity, unit_price, total_amount,
-          party_name, party_contact, invoice_no, payment_method, gst_percent, notes, performed_by
-        ) VALUES ($1, $2, $3, 'SALE', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          party_name, party_contact, client_id, invoice_no, payment_method, gst_percent,
+          supply_type, hsn_code, party_gstin, paid_amount, notes, performed_by
+        ) VALUES ($1, $2, $3, 'SALE', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
         RETURNING *`,
         [
           txnId,
@@ -267,9 +383,14 @@ export const recordSale = async (req, res) => {
           totalAmount,
           party_name || 'Walk-in Customer',
           party_contact || '',
+          resolvedClientId,
           invoiceReference,
           payment_method,
           parsedGst,
+          resolvedSupply,
+          lineHsn,
+          String(party_gstin || '').trim(),
+          linePaid,
           notes || '',
           userId,
         ]

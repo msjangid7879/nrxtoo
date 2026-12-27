@@ -10,6 +10,7 @@ import {
   advanceRun,
 } from './fmsController.js';
 import { authGuard } from '../../middleware/authGuard.js';
+import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
 import {
   getJobCardByRun,
   updateJobCardMeta,
@@ -26,24 +27,92 @@ const router = Router();
 router.use(authGuard);
 
 // Flows & Step Configuration
-router.get('/flows', getFlows);
-router.post('/flows', createFlow);
-router.put('/flows/:id', updateFlow);
-router.delete('/flows/:id', deleteFlow);
+router.get(
+  '/flows',
+  requireAnyTabPermission([
+    { moduleKey: 'fms', tabKey: 'builder', action: 'read' },
+    { moduleKey: 'fms', tabKey: 'runs', action: 'read' },
+  ]),
+  getFlows
+);
+router.post('/flows', requireTabPermission('fms', 'builder', 'create'), createFlow);
+router.put('/flows/:id', requireTabPermission('fms', 'builder', 'update'), updateFlow);
+router.delete('/flows/:id', requireTabPermission('fms', 'builder', 'delete'), deleteFlow);
 
 // Flow Execution & Runs
-router.get('/runs', getRuns);
-router.get('/runs/:runId', getRunDetail);
-router.post('/runs', startRun);
-router.post('/runs/:runId/advance', advanceRun);
+router.get('/runs', requireTabPermission('fms', 'runs', 'read'), getRuns);
+router.get('/runs/:runId', requireTabPermission('fms', 'runs', 'read'), getRunDetail);
+router.post('/runs', requireTabPermission('fms', 'runs', 'create'), startRun);
+router.post('/runs/:runId/advance', requireTabPermission('fms', 'runs', 'update'), advanceRun);
 
-router.get('/job-cards/by-run/:runId', authGuard, getJobCardByRun);
-router.put('/job-cards/:runId', authGuard, updateJobCardMeta);
-router.post('/job-cards/:runId/issue', authGuard, issueJobCardMaterial);
-router.post('/job-cards/:runId/return', authGuard, returnJobCardMaterial);
-router.post('/job-cards/:runId/qc', authGuard, recordJobCardQc);
-router.post('/job-cards/stone-issue', authGuard, issueStoneToJobCard);
-router.post('/job-cards/stone-return', authGuard, returnStoneFromJobCard);
-router.get('/job-cards/stone-register', authGuard, getJobCardStoneRegister);
+router.get(
+  '/job-cards/by-run/:runId',
+  requireAnyTabPermission([
+    { moduleKey: 'fms', tabKey: 'runs', action: 'read' },
+    { moduleKey: 'production', tabKey: 'floor', action: 'read' },
+    { moduleKey: 'production', tabKey: 'job_status', action: 'read' },
+  ]),
+  getJobCardByRun
+);
+router.put(
+  '/job-cards/:runId',
+  requireAnyTabPermission([
+    { moduleKey: 'fms', tabKey: 'runs', action: 'update' },
+    { moduleKey: 'production', tabKey: 'floor', action: 'update' },
+  ]),
+  updateJobCardMeta
+);
+router.post(
+  '/job-cards/:runId/issue',
+  requireAnyTabPermission([
+    { moduleKey: 'fms', tabKey: 'runs', action: 'create' },
+    { moduleKey: 'production', tabKey: 'floor', action: 'create' },
+  ]),
+  issueJobCardMaterial
+);
+router.post(
+  '/job-cards/:runId/return',
+  requireAnyTabPermission([
+    { moduleKey: 'fms', tabKey: 'runs', action: 'update' },
+    { moduleKey: 'production', tabKey: 'floor', action: 'update' },
+  ]),
+  returnJobCardMaterial
+);
+router.post(
+  '/job-cards/:runId/qc',
+  requireAnyTabPermission([
+    { moduleKey: 'fms', tabKey: 'runs', action: 'update' },
+    { moduleKey: 'production', tabKey: 'floor', action: 'update' },
+  ]),
+  recordJobCardQc
+);
+router.post(
+  '/job-cards/stone-issue',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'STONE_REG', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'METAL_REG', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'Stones', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'Metals & Components', action: 'update' },
+  ]),
+  issueStoneToJobCard
+);
+router.post(
+  '/job-cards/stone-return',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'STONE_REG', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'METAL_REG', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'Stones', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'Metals & Components', action: 'update' },
+  ]),
+  returnStoneFromJobCard
+);
+router.get(
+  '/job-cards/stone-register',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'STONE_REG', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'METAL_REG', action: 'read' },
+  ]),
+  getJobCardStoneRegister
+);
 
 export default router;

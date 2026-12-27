@@ -15,11 +15,15 @@ import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useModulePermissions } from '../../hooks/usePermission.js';
 import { apiRequest } from '../../services/api.js';
+import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 export const ChatsModulePage = () => {
-  const { user, hasRole } = useAuth();
-  const isAdmin = hasRole(['ADMIN']);
+  const { user } = useAuth();
+  const { isAdmin: isPermAdmin, canTab, canAnyTab } = useModulePermissions('chats');
+  const isAdmin = isPermAdmin || canTab('channels', 'update');
+  const canCreateRoom = canAnyTab(['threads', 'channels'], 'create');
 
   const [rooms, setRooms] = useState([]);
   const [permissions, setPermissions] = useState({});
@@ -208,18 +212,20 @@ export const ChatsModulePage = () => {
                 <span>Chat Permissions</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                setCreateError('');
-                setSelectedParticipants([]);
-                setNewChatOpen(true);
-              }}
-              className="h-9 px-3.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>New Chat / Group</span>
-            </button>
+            {canCreateRoom && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateError('');
+                  setSelectedParticipants([]);
+                  setNewChatOpen(true);
+                }}
+                className="h-9 px-3.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Chat / Group</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -367,10 +373,21 @@ export const ChatsModulePage = () => {
                 </div>
 
                 <form onSubmit={handleSendMessage} className="p-3.5 border-t border-neutral-200 bg-white space-y-2">
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2 items-center">
+                    <div className="w-44">
+                      <MasterSelect
+                        moduleKey="chats"
+                        masterType="chat_ref_tag"
+                        allowEmpty
+                        emptyLabel="No Tag"
+                        value={refTag}
+                        onChange={(val) => setRefTag(val)}
+                        placeholder="Quick Ref Tag..."
+                      />
+                    </div>
                     <input
                       type="text"
-                      placeholder="Optional tag (SKU, INV-..., GP-...)"
+                      placeholder="Or custom ref (SKU, INV-...)"
                       value={refTag}
                       onChange={(e) => setRefTag(e.target.value)}
                       className="w-48 px-2.5 py-1.5 text-[11px] border border-neutral-200 rounded-lg font-mono focus:outline-none focus:border-amber-700"
@@ -386,7 +403,10 @@ export const ChatsModulePage = () => {
                     />
                     <button
                       type="submit"
-                      disabled={sending}
+                      disabled={
+                        sending ||
+                        !(selectedRoom?.room_type === 'group' ? canTab('channels', 'create') : canTab('threads', 'create'))
+                      }
                       className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Send className="w-3.5 h-3.5" />

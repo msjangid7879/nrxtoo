@@ -23,6 +23,9 @@ import {
   Award,
   ArrowDownLeft,
   MessageSquare,
+  Factory,
+  FolderOpen,
+  UserCheck,
 } from 'lucide-react';
 import { PublicNavbar } from './PublicNavbar.jsx';
 import { PublicFooter } from './PublicFooter.jsx';
@@ -53,6 +56,14 @@ export const ProductDetailPage = () => {
         return <ShoppingBag className={cls} />;
       case 'GitBranch':
         return <GitBranch className={cls} />;
+      case 'Factory':
+        return <Factory className={cls} />;
+      case 'MessageSquare':
+        return <MessageSquare className={cls} />;
+      case 'UserCheck':
+        return <UserCheck className={cls} />;
+      case 'FolderOpen':
+        return <FolderOpen className={cls} />;
       default:
         return <Gem className={cls} />;
     }

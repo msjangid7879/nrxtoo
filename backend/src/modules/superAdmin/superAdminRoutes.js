@@ -5,6 +5,8 @@ import {
   getSuperAdminOverview,
   updateShopStatus,
   updateShopModules,
+  adjustShopTrialSuperAdmin,
+  getShopPaymentHistorySuperAdmin,
 } from './superAdminController.js';
 
 const router = Router();
@@ -15,5 +17,7 @@ router.use(requireSuperAdmin);
 router.get('/overview', getSuperAdminOverview);
 router.put('/shops/:shopId/status', updateShopStatus);
 router.put('/shops/:shopId/modules', updateShopModules);
+router.put('/shops/:shopId/trial', adjustShopTrialSuperAdmin);
+router.get('/shops/:shopId/payments', getShopPaymentHistorySuperAdmin);
 
 export default router;

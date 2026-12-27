@@ -8,6 +8,12 @@ import {
   ALL_USER_PERMISSIONS,
   ensureShopModules,
 } from '../../config/modulesCatalog.js';
+import {
+  adminAdjustShopTrial,
+  adminGetShopPaymentsAndTrials,
+  enrichShopsWithSubscriptionsAndUsage,
+} from '../payments/paymentsController.js';
+import { DEFAULT_TRIAL_DAYS } from '../../utils/razorpayHelpers.js';
 
 let defaultPlatformAdminEnsured = false;
 
@@ -182,10 +188,41 @@ export const getShops = async (_req, res) => {
        ORDER BY s.created_at DESC`
     );
 
-    res.json({ success: true, shops: shopsResult.rows });
+    const enriched = await enrichShopsWithSubscriptionsAndUsage(shopsResult.rows || []);
+    res.json({ success: true, shops: enriched });
   } catch (err) {
     console.error('[Platform getShops Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to retrieve shops', error: err.message });
+  }
+};
+
+export const adjustShopTrialPlatformAdmin = async (req, res) => {
+  try {
+    const { shopId } = req.params;
+    const { extend_days, trial_ends_at, reason, allowed_user_limit } = req.body || {};
+    const updatedShop = await adminAdjustShopTrial({
+      shopId,
+      extendDays: extend_days,
+      trialEndsAt: trial_ends_at,
+      reason,
+      allowedUserLimit: allowed_user_limit,
+      actor: req.user?.user_id || req.user?.userId || 'platform_admin',
+    });
+    res.json({ success: true, message: 'Trial & subscription settings updated.', shop: updatedShop });
+  } catch (err) {
+    console.error('[Platform adjustShopTrial Error]:', err);
+    res.status(err.statusCode || 500).json({ success: false, message: err.message || 'Failed to adjust trial' });
+  }
+};
+
+export const getShopPaymentHistoryPlatformAdmin = async (req, res) => {
+  try {
+    const { shopId } = req.params;
+    const data = await adminGetShopPaymentsAndTrials(shopId);
+    res.json({ success: true, ...data });
+  } catch (err) {
+    console.error('[Platform getShopPaymentHistory Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to load payment history', error: err.message });
   }
 };
 
@@ -198,11 +235,12 @@ export const createShop = async (req, res) => {
     }
 
     const shopId = `shop-${Date.now()}`;
+    const trialEndsAt = new Date(Date.now() + DEFAULT_TRIAL_DAYS * 86400000);
 
     await query(
-      `INSERT INTO shops (id, name, slug, tagline, logo_url, banner_url, address, phone, email, gstin, currency, currency_symbol, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, TRUE)`,
-      [shopId, name, slug.toLowerCase().trim(), tagline || '', logo_url || '', banner_url || '', address || '', phone || '', email || '', gstin || '', currency || 'INR', currency_symbol || '₹']
+      `INSERT INTO shops (id, name, slug, tagline, logo_url, banner_url, address, phone, email, gstin, currency, currency_symbol, is_active, trial_ends_at, plan_status, subscription_plan, current_period_start)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, TRUE, $13, 'TRIAL', 'free_trial', NOW())`,
+      [shopId, name, slug.toLowerCase().trim(), tagline || '', logo_url || '', banner_url || '', address || '', phone || '', email || '', gstin || '', currency || 'INR', currency_symbol || '₹', trialEndsAt]
     );
 
     for (const mod of DEFAULT_SHOP_MODULES) {
@@ -317,7 +355,7 @@ export const getPlatformStats = async (_req, res) => {
 
 let modulePricingEnsured = false;
 
-const DEFAULT_MODULE_PRICING = [
+export const DEFAULT_MODULE_PRICING = [
   { module_key: 'inventory', module_name: 'Shop & Inventory', monthly_price: 999, yearly_price: 9990, is_included_default: true, description: 'Vault, hallmark gold & gemstone stock' },
   { module_key: 'admin', module_name: 'Admin Panel', monthly_price: 0, yearly_price: 0, is_included_default: true, description: 'Roles, staff access & module visibility' },
   { module_key: 'hr', module_name: 'HR Management', monthly_price: 499, yearly_price: 4990, is_included_default: true, description: 'Attendance, payroll, leave & gatepasses' },

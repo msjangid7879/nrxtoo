@@ -18,6 +18,7 @@ import {
 import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useModulePermissions } from '../../hooks/usePermission.js';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
 import {
   deleteShopFile,
@@ -27,6 +28,7 @@ import {
   updateFilesConfig,
   uploadShopFiles,
 } from '../../utils/filesService.js';
+import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 const formatBytes = (bytes = 0) => {
   const num = Number(bytes) || 0;
@@ -36,10 +38,12 @@ const formatBytes = (bytes = 0) => {
 };
 
 export const FilesModulePage = () => {
-  const { hasRole } = useAuth();
-  const isAdmin = hasRole(['ADMIN']);
-
+  const { canTab } = useModulePermissions('files');
   const [activeTab, setActiveTab] = useState('dashboard');
+  const activeFilePermTab = activeTab === 'dashboard' ? 'all' : activeTab;
+  const canUploadCurrent = canTab(activeFilePermTab, 'create') || canTab('all', 'create');
+  const canDeleteCurrent = canTab(activeFilePermTab, 'delete') || canTab('all', 'delete');
+  const isAdmin = canTab('settings', 'update');
   const [files, setFiles] = useState([]);
   const [stats, setStats] = useState({
     total_count: 0,
@@ -63,6 +67,7 @@ export const FilesModulePage = () => {
     s3_bucket: '',
     s3_region: 'auto',
     s3_public_base_url: '',
+    gcs_bucket: '',
   });
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -98,6 +103,7 @@ export const FilesModulePage = () => {
           s3_bucket: cfgRes.config.s3_bucket || '',
           s3_region: cfgRes.config.s3_region || 'auto',
           s3_public_base_url: cfgRes.config.s3_public_base_url || '',
+          gcs_bucket: cfgRes.config.gcs_bucket || '',
         });
       }
     } catch (err) {
@@ -119,7 +125,7 @@ export const FilesModulePage = () => {
 
   const filteredFiles = files.filter((f) => {
     if (activeTab === 'branding' && f.module !== 'branding') return false;
-    if (activeTab === 'skus_inventory' && f.module !== 'skus' && f.module !== 'inventory') return false;
+    if (activeTab === 'skus_inventory' && f.module !== 'sku' && f.module !== 'skus' && f.module !== 'inventory') return false;
     if (activeTab === 'production' && f.module !== 'production') return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -208,9 +214,11 @@ export const FilesModulePage = () => {
   };
 
   const driverTarget =
-    config?.driver_mode === 'OBJECT_STORAGE'
-      ? `${config?.s3_endpoint || ''}/${config?.s3_bucket || ''}`
-      : config?.media_root_dir || '/uploads';
+    config?.driver_mode === 'GCS'
+      ? `gcs://${config?.gcs_bucket || ''}`
+      : config?.driver_mode === 'OBJECT_STORAGE'
+        ? `${config?.s3_endpoint || ''}/${config?.s3_bucket || ''}`
+        : config?.media_root_dir || '/uploads';
 
   return (
     <ModuleShell
@@ -308,11 +316,13 @@ export const FilesModulePage = () => {
                 >
                   Storage Settings
                 </button>
-                <label className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{uploading ? 'Uploading...' : 'Upload Asset'}</span>
-                  <input type="file" multiple accept="image/*,.pdf" onChange={handleUpload} disabled={uploading} className="hidden" />
-                </label>
+                {canUploadCurrent && (
+                  <label className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploading ? 'Uploading...' : 'Upload Asset'}</span>
+                    <input type="file" multiple accept="image/*,.pdf" onChange={handleUpload} disabled={uploading} className="hidden" />
+                  </label>
+                )}
               </div>
             </div>
 
@@ -373,18 +383,15 @@ export const FilesModulePage = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={uploadModule}
-                    onChange={(e) => setUploadModule(e.target.value)}
-                    className="px-2.5 py-2 rounded-xl border border-neutral-200 bg-neutral-50 text-xs text-neutral-700"
-                  >
-                    <option value="branding">branding</option>
-                    <option value="skus">skus</option>
-                    <option value="inventory">inventory</option>
-                    <option value="production">production</option>
-                    <option value="invoices">invoices</option>
-                    <option value="general">general</option>
-                  </select>
+                  <div className="w-40">
+                    <MasterSelect
+                      moduleKey="files"
+                      masterType="file_folder"
+                      value={uploadModule}
+                      onChange={(val) => setUploadModule(val)}
+                      placeholder="Folder..."
+                    />
+                  </div>
                   <input
                     type="text"
                     value={uploadEntityRef}
@@ -392,11 +399,13 @@ export const FilesModulePage = () => {
                     placeholder="Entity ref (e.g. SKU / logo)"
                     className="px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50 text-xs text-neutral-700 w-40"
                   />
-                  <label className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{uploading ? 'Uploading...' : 'Upload Files'}</span>
-                    <input type="file" multiple accept="image/*,.pdf" onChange={handleUpload} disabled={uploading} className="hidden" />
-                  </label>
+                  {canUploadCurrent && (
+                    <label className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploading ? 'Uploading...' : 'Upload Files'}</span>
+                      <input type="file" multiple accept="image/*,.pdf" onChange={handleUpload} disabled={uploading} className="hidden" />
+                    </label>
+                  )}
                 </div>
               </div>
 
@@ -482,14 +491,16 @@ export const FilesModulePage = () => {
                             {copiedId === f.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                             <span>{copiedId === f.id ? 'Copied' : 'Copy URL'}</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(f)}
-                            className="p-1 text-neutral-400 hover:text-rose-700 cursor-pointer"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteCurrent && (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(f)}
+                              className="p-1 text-neutral-400 hover:text-rose-700 cursor-pointer"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -522,6 +533,7 @@ export const FilesModulePage = () => {
                   className="w-full px-3 py-2 border border-neutral-200 rounded-xl text-xs bg-neutral-50"
                 >
                   <option value="VOLUME">VOLUME (Coolify / Docker Persistent Mount)</option>
+                  <option value="GCS">GCS (Cloud Bucket Storage)</option>
                   <option value="OBJECT_STORAGE">OBJECT_STORAGE (S3 / Cloudflare R2)</option>
                   <option value="LOCAL_DEV">LOCAL_DEV (Local ./uploads folder)</option>
                 </select>
@@ -538,6 +550,25 @@ export const FilesModulePage = () => {
                   className="w-full px-3 py-2 border border-neutral-200 rounded-xl text-xs font-mono bg-neutral-50"
                 />
               </div>
+
+              {configForm.driver_mode === 'GCS' && (
+                <div className="space-y-3 p-3.5 rounded-xl bg-neutral-50 border border-neutral-200">
+                  <p className="text-[11px] text-neutral-600">
+                    Stores tenant assets under structured <code className="font-mono">shops/shop_&lt;id&gt;/...</code> folders in Cloud Storage.
+                  </p>
+                  <div>
+                    <label className="block text-[11px] font-medium text-neutral-600 mb-1">Bucket Name</label>
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={configForm.gcs_bucket}
+                      onChange={(e) => setConfigForm((p) => ({ ...p, gcs_bucket: e.target.value }))}
+                      placeholder="nrxtoo-media"
+                      className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-xs font-mono bg-white"
+                    />
+                  </div>
+                </div>
+              )}
 
               {configForm.driver_mode === 'OBJECT_STORAGE' && (
                 <div className="space-y-3 p-3.5 rounded-xl bg-neutral-50 border border-neutral-200">

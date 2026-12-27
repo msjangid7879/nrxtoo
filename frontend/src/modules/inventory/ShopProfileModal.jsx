@@ -1,52 +1,107 @@
-import React, { useState } from 'react';
-import { X, Building2, Upload, Check, AlertCircle, FolderOpen } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Building2, Upload, Check, AlertCircle, FolderOpen, Palette, RotateCcw, KeyRound } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
 import { uploadShopFile } from '../../utils/filesService.js';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
+import { ErpThemeScope } from '../../components/ErpThemeScope.jsx';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
+import {
+  DEFAULT_SHOP_THEME,
+  THEME_FONT_OPTIONS,
+  THEME_PRESETS,
+  THEME_RADIUS_OPTIONS,
+  THEME_SIDEBAR_OPTIONS,
+  mergeShopTheme,
+} from '../../config/themeConfig.js';
+
+const buildInitialFormState = (shop) => ({
+  name: shop?.name || '',
+  tagline: shop?.tagline || '',
+  logo_url: shop?.logo_url || '',
+  banner_url: shop?.banner_url || '',
+  address: shop?.address || '',
+  phone: shop?.phone || '',
+  email: shop?.email || '',
+  gstin: shop?.gstin || '',
+  state_code: shop?.state_code || '',
+  hallmark_license_no: shop?.hallmark_license_no || '',
+  bank_name: shop?.bank_name || '',
+  bank_account_no: shop?.bank_account_no || '',
+  bank_ifsc: shop?.bank_ifsc || '',
+  bank_branch: shop?.bank_branch || '',
+  invoice_terms: shop?.invoice_terms || '',
+  currency: shop?.currency || 'INR',
+  currency_symbol: shop?.currency_symbol || '₹',
+  is_manufacturing_enabled: Boolean(shop?.is_manufacturing_enabled),
+  inventory_types_config: (() => {
+    const defaults = [
+      { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
+      { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
+      { key: 'metals', label: 'Metals & Components', is_enabled: false, is_online_enabled: false },
+      { key: 'tools', label: 'Tools & Equipment', is_enabled: false, is_online_enabled: false },
+    ];
+    const existing = Array.isArray(shop?.inventory_types_config) ? shop.inventory_types_config : [];
+    if (existing.length === 0) return defaults;
+    const merged = [...existing];
+    defaults.forEach((d) => {
+      if (!merged.some((x) => x.key === d.key)) merged.push(d);
+    });
+    return merged;
+  })(),
+  theme_config: mergeShopTheme(shop?.theme_config),
+});
 
 export const ShopProfileModal = ({ isOpen, onClose }) => {
   const { activeShop, updateActiveShop, hasRole } = useAuth();
 
-  const [formData, setFormData] = useState({
-    name: activeShop?.name || '',
-    tagline: activeShop?.tagline || '',
-    logo_url: activeShop?.logo_url || '',
-    banner_url: activeShop?.banner_url || '',
-    address: activeShop?.address || '',
-    phone: activeShop?.phone || '',
-    email: activeShop?.email || '',
-    gstin: activeShop?.gstin || '',
-    currency: activeShop?.currency || 'INR',
-    currency_symbol: activeShop?.currency_symbol || '₹',
-    is_manufacturing_enabled: Boolean(activeShop?.is_manufacturing_enabled),
-    inventory_types_config: (() => {
-      const defaults = [
-        { key: 'jewellery', label: 'Jewellery', is_enabled: true, is_online_enabled: true },
-        { key: 'stones', label: 'Stones', is_enabled: true, is_online_enabled: true },
-        { key: 'metals', label: 'Metals & Components', is_enabled: false, is_online_enabled: false },
-        { key: 'tools', label: 'Tools & Equipment', is_enabled: false, is_online_enabled: false },
-      ];
-      const existing = Array.isArray(activeShop?.inventory_types_config) ? activeShop.inventory_types_config : [];
-      if (existing.length === 0) return defaults;
-      const merged = [...existing];
-      defaults.forEach((d) => {
-        if (!merged.some((x) => x.key === d.key)) merged.push(d);
-      });
-      return merged;
-    })(),
-  });
+  const [formData, setFormData] = useState(() => buildInitialFormState(activeShop));
   const [customTypeLabel, setCustomTypeLabel] = useState('');
+  const [filePickerTarget, setFilePickerTarget] = useState(null);
+  const [sfPaymentForm, setSfPaymentForm] = useState({
+    key_id: '',
+    key_secret: '',
+    has_key_secret: false,
+    is_enabled: false,
+  });
 
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState(null);
   const [errorMsg, setErrorMsg] = useState(null);
 
+  useEffect(() => {
+    if (isOpen && activeShop) {
+      setFormData(buildInitialFormState(activeShop));
+      setSuccessMsg(null);
+      setErrorMsg(null);
+      apiRequest('/payments/storefront/settings')
+        .then((res) => {
+          if (res.success && res.settings) {
+            setSfPaymentForm({
+              key_id: res.settings.key_id || '',
+              key_secret: '',
+              has_key_secret: Boolean(res.settings.has_key_secret),
+              is_enabled: Boolean(res.settings.is_enabled),
+            });
+          }
+        })
+        .catch(() => {});
+    }
+  }, [isOpen, activeShop]);
+
   if (!isOpen) return null;
 
-  const [filePickerTarget, setFilePickerTarget] = useState(null);
   const canEdit = hasRole(['ADMIN']);
+  const themeCfg = mergeShopTheme(formData.theme_config);
+  const setThemeField = (field, val) => {
+    setFormData((prev) => ({
+      ...prev,
+      theme_config: {
+        ...mergeShopTheme(prev.theme_config),
+        [field]: val,
+      },
+    }));
+  };
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
@@ -72,7 +127,7 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
     if (!file) return;
     setErrorMsg(null);
     try {
-      const saved = await uploadShopFile({ file, module: 'branding', entityRef: 'banner' });
+      const saved = await uploadShopFile({ file, module: 'branding', entityRef: 'banners' });
       if (saved?.public_url) {
         setFormData((prev) => ({ ...prev, banner_url: saved.public_url }));
       }
@@ -97,6 +152,19 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
         method: 'PUT',
         body: JSON.stringify(formData),
       });
+
+      if (sfPaymentForm.is_enabled || sfPaymentForm.key_id || sfPaymentForm.key_secret) {
+        await apiRequest('/payments/storefront/settings', {
+          method: 'PUT',
+          body: JSON.stringify({
+            key_id: sfPaymentForm.key_id,
+            key_secret: sfPaymentForm.key_secret,
+            is_enabled: sfPaymentForm.is_enabled,
+          }),
+        }).catch((payErr) => {
+          throw new Error(payErr.message || 'Shop profile saved, but Razorpay settings failed');
+        });
+      }
 
       if (res.success && res.shop) {
         updateActiveShop(res.shop);
@@ -468,6 +536,348 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
             />
           </div>
 
+          {/* Statutory Billing, Hallmark & Bank Details */}
+          <div className="pt-3 border-t border-slate-100 space-y-3">
+            <div>
+              <h3 className="text-xs font-bold text-slate-800">GST, BIS Hallmark &amp; Bank Print Profile</h3>
+              <p className="text-[11px] text-slate-500">Printed automatically on Tax Invoices, Credit/Debit Notes, and Delivery Challans</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">GST State Code</label>
+                <input
+                  type="text"
+                  name="state_code"
+                  value={formData.state_code}
+                  onChange={handleInputChange}
+                  disabled={!canEdit}
+                  placeholder="e.g. 08 (Rajasthan)"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">BIS Hallmark License No.</label>
+                <input
+                  type="text"
+                  name="hallmark_license_no"
+                  value={formData.hallmark_license_no}
+                  onChange={handleInputChange}
+                  disabled={!canEdit}
+                  placeholder="HM/CML-XXXXXXX"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Bank Name</label>
+                <input
+                  type="text"
+                  name="bank_name"
+                  value={formData.bank_name}
+                  onChange={handleInputChange}
+                  disabled={!canEdit}
+                  placeholder="e.g. HDFC Bank"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Bank Branch</label>
+                <input
+                  type="text"
+                  name="bank_branch"
+                  value={formData.bank_branch}
+                  onChange={handleInputChange}
+                  disabled={!canEdit}
+                  placeholder="e.g. Johari Bazar, Jaipur"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Bank Account Number</label>
+                <input
+                  type="text"
+                  name="bank_account_no"
+                  value={formData.bank_account_no}
+                  onChange={handleInputChange}
+                  disabled={!canEdit}
+                  placeholder="XXXX XXXX XXXX"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">IFSC Code</label>
+                <input
+                  type="text"
+                  name="bank_ifsc"
+                  value={formData.bank_ifsc}
+                  onChange={handleInputChange}
+                  disabled={!canEdit}
+                  placeholder="HDFC0000XXX"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono uppercase text-slate-800"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">Default Invoice Terms &amp; Jurisdiction</label>
+              <input
+                type="text"
+                name="invoice_terms"
+                value={formData.invoice_terms}
+                onChange={handleInputChange}
+                disabled={!canEdit}
+                placeholder="Subject to local jurisdiction. BIS Hallmarked Purity Guaranteed."
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
+              />
+            </div>
+          </div>
+
+          {/* Storefront Online Payment Gateway (Razorpay) */}
+          <div className="pt-4 border-t border-slate-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-amber-700" />
+                <div>
+                  <h3 className="text-xs font-bold text-slate-800">Storefront Online Payments (Razorpay)</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Accept direct customer payments on /shop/{activeShop?.slug}. Secret is AES-256 encrypted at rest.
+                  </p>
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={sfPaymentForm.is_enabled}
+                  onChange={(e) => setSfPaymentForm((p) => ({ ...p, is_enabled: e.target.checked }))}
+                  className="rounded border-slate-300 text-amber-700"
+                />
+                <span>Enabled</span>
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Razorpay Key ID</label>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  value={sfPaymentForm.key_id}
+                  onChange={(e) => setSfPaymentForm((p) => ({ ...p, key_id: e.target.value }))}
+                  placeholder="rzp_live_... or rzp_test_..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Razorpay Key Secret {sfPaymentForm.has_key_secret && <span className="text-emerald-700">(Saved)</span>}
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  disabled={!canEdit}
+                  value={sfPaymentForm.key_secret}
+                  onChange={(e) => setSfPaymentForm((p) => ({ ...p, key_secret: e.target.value }))}
+                  placeholder={sfPaymentForm.has_key_secret ? '•••••••• (leave blank to keep)' : 'Enter Key Secret'}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-800"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Appearance & Brand Theme (ERP Only) */}
+          <div className="pt-4 border-t border-slate-100 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Palette className="w-4 h-4 text-amber-700" />
+                <div>
+                  <h3 className="text-xs font-bold text-slate-800">
+                    Appearance &amp; Brand Theme (ERP Workspace Only)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Applies to internal staff ERP screens only. Public Online Storefront (/shop/*) remains locked to platform defaults.
+                  </p>
+                </div>
+              </div>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setFormData((prev) => ({ ...prev, theme_config: { ...DEFAULT_SHOP_THEME } }))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset to Default</span>
+                </button>
+              )}
+            </div>
+
+            {/* Jewellery-Friendly Presets */}
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-semibold text-slate-600 block">Curated Jewellery Presets</span>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {THEME_PRESETS.map((preset) => {
+                  const selected =
+                    themeCfg.primary_color.toLowerCase() === preset.primary_color &&
+                    themeCfg.secondary_color.toLowerCase() === preset.secondary_color;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          theme_config: {
+                            ...mergeShopTheme(prev.theme_config),
+                            primary_color: preset.primary_color,
+                            secondary_color: preset.secondary_color,
+                          },
+                        }))
+                      }
+                      className={`p-2 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-60 ${
+                        selected ? 'border-slate-900 bg-slate-50' : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <span className="w-4 h-4 rounded-full border border-black/10" style={{ backgroundColor: preset.primary_color }} />
+                        <span className="w-3 h-3 rounded-full border border-black/10" style={{ backgroundColor: preset.secondary_color }} />
+                      </div>
+                      <span className="text-[11px] font-medium text-slate-800 block truncate">{preset.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Custom Color Pickers + Font */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Primary Color</label>
+                <div className="flex items-center gap-2 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl">
+                  <input
+                    type="color"
+                    disabled={!canEdit}
+                    value={themeCfg.primary_color}
+                    onChange={(e) => setThemeField('primary_color', e.target.value)}
+                    className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  <span className="text-xs font-mono text-slate-700">{themeCfg.primary_color}</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Secondary / Accent Color</label>
+                <div className="flex items-center gap-2 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl">
+                  <input
+                    type="color"
+                    disabled={!canEdit}
+                    value={themeCfg.secondary_color}
+                    onChange={(e) => setThemeField('secondary_color', e.target.value)}
+                    className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  <span className="text-xs font-mono text-slate-700">{themeCfg.secondary_color}</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Font Family</label>
+                <select
+                  disabled={!canEdit}
+                  value={themeCfg.font_family}
+                  onChange={(e) => setThemeField('font_family', e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
+                >
+                  {THEME_FONT_OPTIONS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Corner Radius & Sidebar Style */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Corner Radius</label>
+                <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl">
+                  {THEME_RADIUS_OPTIONS.map((rad) => (
+                    <button
+                      key={rad.value}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => setThemeField('border_radius', rad.value)}
+                      className={`py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                        themeCfg.border_radius === rad.value
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {rad.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Sidebar Style</label>
+                <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
+                  {THEME_SIDEBAR_OPTIONS.map((sb) => (
+                    <button
+                      key={sb.value}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => setThemeField('sidebar_style', sb.value)}
+                      className={`py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                        themeCfg.sidebar_style === sb.value
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {sb.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Live Preview Swatch */}
+            <ErpThemeScope themeOverride={themeCfg} className="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50">
+              <div className="flex items-stretch text-xs">
+                <div
+                  className={`w-28 p-2.5 flex flex-col gap-1 border-r ${
+                    themeCfg.sidebar_style === 'dark' ? 'border-white/10 text-neutral-200' : 'bg-white border-slate-200 text-slate-700'
+                  }`}
+                  style={themeCfg.sidebar_style === 'dark' ? { backgroundColor: themeCfg.secondary_color } : undefined}
+                >
+                  <span className="text-[10px] uppercase opacity-60 font-semibold">Sidebar</span>
+                  <div className="px-2 py-1 rounded-xl bg-amber-700 text-white text-[10px] font-medium truncate">
+                    Active Tab
+                  </div>
+                  <div className="px-2 py-1 text-[10px] opacity-80 truncate">Other Tab</div>
+                </div>
+                <div className="flex-1 p-3 flex flex-wrap items-center justify-between gap-2 bg-white">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">
+                      Live ERP Preview • {themeCfg.font_family}
+                    </div>
+                    <div className="text-[11px] text-amber-700 font-medium">
+                      Primary Accent &amp; {themeCfg.border_radius} corners
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="px-2.5 py-1 rounded-xl text-[10px] font-semibold text-white"
+                      style={{ backgroundColor: themeCfg.secondary_color }}
+                    >
+                      Secondary
+                    </span>
+                    <span className="px-3 py-1 rounded-xl bg-amber-700 text-white text-[11px] font-medium">
+                      Primary Action
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </ErpThemeScope>
+          </div>
+
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
             <span className="text-[11px] text-slate-400">
               {!canEdit && '⚠️ Only Admin role can save changes.'}
@@ -500,7 +910,7 @@ export const ShopProfileModal = ({ isOpen, onClose }) => {
         isOpen={Boolean(filePickerTarget)}
         onClose={() => setFilePickerTarget(null)}
         module="branding"
-        entityRef={filePickerTarget || 'shop-profile'}
+        entityRef={filePickerTarget === 'banner' ? 'banners' : 'logo'}
         title={filePickerTarget === 'logo' ? 'Select or Upload Shop Logo' : 'Select or Upload Shop Banner'}
         onSelect={(url) => {
           if (filePickerTarget === 'logo') {

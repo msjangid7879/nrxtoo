@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { QrCode, ArrowLeftRight, Coins, Check, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
+import { useModulePermissions } from '../../hooks/usePermission.js';
 
 export const VAULT_LOCATIONS = [
   { id: 'MAIN_VAULT', label: 'Main Vault' },
@@ -11,6 +12,8 @@ export const VAULT_LOCATIONS = [
 ];
 
 export const StockAuditPanel = ({ items = [], onRefresh }) => {
+  const { canTab } = useModulePermissions('inventory');
+  const canCreateAudit = canTab('STOCK_AUDIT', 'create');
   const [location, setLocation] = useState('ALL');
   const [sessionName, setSessionName] = useState(() => `Audit ${new Date().toLocaleDateString('en-IN')}`);
   const [scanCode, setScanCode] = useState('');
@@ -129,15 +132,17 @@ export const StockAuditPanel = ({ items = [], onRefresh }) => {
                 <option key={l.id} value={l.id}>{l.label}</option>
               ))}
             </select>
-            <button
-              type="button"
-              onClick={handleSaveAudit}
-              disabled={saving}
-              className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>{saving ? 'Saving...' : 'Save Audit Report'}</span>
-            </button>
+            {canCreateAudit && (
+              <button
+                type="button"
+                onClick={handleSaveAudit}
+                disabled={saving}
+                className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{saving ? 'Saving...' : 'Save Audit Report'}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -266,6 +271,8 @@ export const StockAuditPanel = ({ items = [], onRefresh }) => {
 };
 
 export const VaultTransferPanel = ({ items = [], onSuccess }) => {
+  const { canTab } = useModulePermissions('inventory');
+  const canCreateTransfer = canTab('VAULT_TRANSFERS', 'create');
   const [transfers, setTransfers] = useState([]);
   const [itemId, setItemId] = useState(items[0]?.id || '');
   const [fromLoc, setFromLoc] = useState('MAIN_VAULT');
@@ -319,70 +326,72 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
 
   return (
     <div className="space-y-4">
-      <form onSubmit={handleTransfer} className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
-              <ArrowLeftRight className="w-4 h-4 text-amber-700" />
-              <span>Multi-Vault / Location Stock Transfer</span>
-            </h2>
-            <p className="text-xs text-neutral-500 mt-0.5">
-              Move stock between Main Vault, Showroom, Safe, and Exhibition with paired TRANSFER_OUT / TRANSFER_IN entries.
-            </p>
+      {canCreateTransfer && (
+        <form onSubmit={handleTransfer} className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
+                <ArrowLeftRight className="w-4 h-4 text-amber-700" />
+                <span>Multi-Vault / Location Stock Transfer</span>
+              </h2>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Move stock between Main Vault, Showroom, Safe, and Exhibition with paired TRANSFER_OUT / TRANSFER_IN entries.
+              </p>
+            </div>
+            <button type="button" onClick={loadTransfers} className="p-2 text-neutral-400 hover:text-neutral-800 cursor-pointer">
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
           </div>
-          <button type="button" onClick={loadTransfers} className="p-2 text-neutral-400 hover:text-neutral-800 cursor-pointer">
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
 
-        {error && <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">{error}</div>}
+          {error && <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">{error}</div>}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-          <div className="lg:col-span-2">
-            <label className="block font-medium text-neutral-700 mb-1">Inventory Item *</label>
-            <select value={itemId} onChange={(e) => setItemId(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50">
-              {items.map((it) => (
-                <option key={it.id} value={it.id}>
-                  {it.name} ({it.sku}) — {it.vault_location || 'MAIN_VAULT'}
-                </option>
-              ))}
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+            <div className="lg:col-span-2">
+              <label className="block font-medium text-neutral-700 mb-1">Inventory Item *</label>
+              <select value={itemId} onChange={(e) => setItemId(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50">
+                {items.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    {it.name} ({it.sku}) — {it.vault_location || 'MAIN_VAULT'}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium text-neutral-700 mb-1">From *</label>
+              <select value={fromLoc} onChange={(e) => setFromLoc(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50">
+                {VAULT_LOCATIONS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium text-neutral-700 mb-1">To *</label>
+              <select value={toLoc} onChange={(e) => setToLoc(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50">
+                {VAULT_LOCATIONS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium text-neutral-700 mb-1">Qty *</label>
+              <input type="number" min="0.01" step="any" value={qty} onChange={(e) => setQty(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono" />
+            </div>
           </div>
-          <div>
-            <label className="block font-medium text-neutral-700 mb-1">From *</label>
-            <select value={fromLoc} onChange={(e) => setFromLoc(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50">
-              {VAULT_LOCATIONS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block font-medium text-neutral-700 mb-1">To *</label>
-            <select value={toLoc} onChange={(e) => setToLoc(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50">
-              {VAULT_LOCATIONS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block font-medium text-neutral-700 mb-1">Qty *</label>
-            <input type="number" min="0.01" step="any" value={qty} onChange={(e) => setQty(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono" />
-          </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <input
-            type="text"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Transfer notes / custodian..."
-            className="flex-1 min-w-[220px] px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 text-xs"
-          />
-          <button
-            type="submit"
-            disabled={saving || items.length === 0}
-            className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
-          >
-            {saving ? 'Transferring...' : 'Execute Stock Transfer'}
-          </button>
-        </div>
-      </form>
+          <div className="flex flex-wrap items-center gap-3">
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Transfer notes / custodian..."
+              className="flex-1 min-w-[220px] px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 text-xs"
+            />
+            <button
+              type="submit"
+              disabled={saving || items.length === 0}
+              className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'Transferring...' : 'Execute Stock Transfer'}
+            </button>
+          </div>
+        </form>
+      )}
 
       <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
         <div className="overflow-x-auto">
@@ -427,6 +436,9 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
 };
 
 export const OldGoldExchangePanel = ({ currency = '₹' }) => {
+  const { canTab } = useModulePermissions('inventory');
+  const canCreateOldGold = canTab('OLD_GOLD', 'create');
+  const canUpdateOldGold = canTab('OLD_GOLD', 'update');
   const [records, setRecords] = useState([]);
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [form, setForm] = useState({
@@ -525,22 +537,26 @@ export const OldGoldExchangePanel = ({ currency = '₹' }) => {
           </select>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          <input required placeholder="Customer Name *" value={form.customer_name} onChange={(e) => setForm((p) => ({ ...p, customer_name: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50" />
-          <input placeholder="Customer Phone / Ref" value={form.customer_phone} onChange={(e) => setForm((p) => ({ ...p, customer_phone: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50" />
-          <input required placeholder="Old Gold Item Description *" value={form.item_description} onChange={(e) => setForm((p) => ({ ...p, item_description: e.target.value }))} className="sm:col-span-2 px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50" />
-          <input required type="number" step="0.001" placeholder="Gross Wt (g) *" value={form.gross_wt} onChange={(e) => setForm((p) => ({ ...p, gross_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono" />
-          <input required type="number" step="0.01" placeholder="Tested Purity % *" value={form.tested_purity} onChange={(e) => setForm((p) => ({ ...p, tested_purity: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono" />
-          <input type="number" step="0.01" placeholder={`Rate/g (${currency})`} value={form.rate_per_g} onChange={(e) => setForm((p) => ({ ...p, rate_per_g: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono" />
-          <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-mono flex items-center justify-between">
-            <span>Fine: {estFineWt}g</span>
-            <span>{currency}{Number(estValue).toLocaleString()}</span>
-          </div>
-        </div>
+        {canCreateOldGold && (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <input required placeholder="Customer Name *" value={form.customer_name} onChange={(e) => setForm((p) => ({ ...p, customer_name: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50" />
+              <input placeholder="Customer Phone / Ref" value={form.customer_phone} onChange={(e) => setForm((p) => ({ ...p, customer_phone: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50" />
+              <input required placeholder="Old Gold Item Description *" value={form.item_description} onChange={(e) => setForm((p) => ({ ...p, item_description: e.target.value }))} className="sm:col-span-2 px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50" />
+              <input required type="number" step="0.001" placeholder="Gross Wt (g) *" value={form.gross_wt} onChange={(e) => setForm((p) => ({ ...p, gross_wt: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono" />
+              <input required type="number" step="0.01" placeholder="Tested Purity % *" value={form.tested_purity} onChange={(e) => setForm((p) => ({ ...p, tested_purity: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono" />
+              <input type="number" step="0.01" placeholder={`Rate/g (${currency})`} value={form.rate_per_g} onChange={(e) => setForm((p) => ({ ...p, rate_per_g: e.target.value }))} className="px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono" />
+              <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-mono flex items-center justify-between">
+                <span>Fine: {estFineWt}g</span>
+                <span>{currency}{Number(estValue).toLocaleString()}</span>
+              </div>
+            </div>
 
-        <button type="submit" disabled={saving} className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer">
-          {saving ? 'Recording...' : 'Record Old Gold Exchange'}
-        </button>
+            <button type="submit" disabled={saving} className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer">
+              {saving ? 'Recording...' : 'Record Old Gold Exchange'}
+            </button>
+          </>
+        )}
       </form>
 
       <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
@@ -581,12 +597,12 @@ export const OldGoldExchangePanel = ({ currency = '₹' }) => {
                       </span>
                     </td>
                     <td className="py-2.5 px-4 text-right space-x-1">
-                      {r.status !== 'SENT_TO_REFINERY' && (
+                      {canUpdateOldGold && r.status !== 'SENT_TO_REFINERY' && (
                         <button type="button" onClick={() => handleStatusChange(r.id, 'SENT_TO_REFINERY')} className="px-2 py-1 rounded-lg border border-neutral-200 hover:bg-neutral-100 text-[11px] cursor-pointer">
                           Refinery
                         </button>
                       )}
-                      {r.status !== 'CONSUMED' && (
+                      {canUpdateOldGold && r.status !== 'CONSUMED' && (
                         <button type="button" onClick={() => handleStatusChange(r.id, 'CONSUMED')} className="px-2 py-1 rounded-lg border border-neutral-200 hover:bg-neutral-100 text-[11px] cursor-pointer">
                           Consume
                         </button>

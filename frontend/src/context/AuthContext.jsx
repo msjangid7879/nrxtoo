@@ -1,5 +1,9 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { apiRequest } from '../services/api.js';
+import {
+  checkTabPermission,
+  checkClientNameReveal,
+} from '../config/modulePermissionsConfig.js';
 
 const AuthContext = createContext(undefined);
 
@@ -218,6 +222,14 @@ export const AuthProvider = ({ children }) => {
     return enabledModules.includes(key);
   };
 
+  const canTabPermission = (moduleKey, tabKey, action = 'read') => {
+    return checkTabPermission({ user, moduleKey, tabKey, action });
+  };
+
+  const canRevealClientNames = () => {
+    return checkClientNameReveal({ user });
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -239,6 +251,8 @@ export const AuthProvider = ({ children }) => {
         hasRole,
         hasPermission,
         isModuleEnabled,
+        canTabPermission,
+        canRevealClientNames,
       }}
     >
       {children}

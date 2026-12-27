@@ -13,6 +13,9 @@ import {
   Menu,
   X,
   FolderOpen,
+  Factory,
+  MessageSquare,
+  UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { PRODUCTS_DATA } from '../../data/productsData.js';
@@ -77,6 +80,12 @@ export const PublicNavbar = () => {
         return <ShoppingBag className="w-4 h-4" />;
       case 'GitBranch':
         return <GitBranch className="w-4 h-4" />;
+      case 'Factory':
+        return <Factory className="w-4 h-4" />;
+      case 'MessageSquare':
+        return <MessageSquare className="w-4 h-4" />;
+      case 'UserCheck':
+        return <UserCheck className="w-4 h-4" />;
       case 'FolderOpen':
         return <FolderOpen className="w-4 h-4" />;
       default:
@@ -201,11 +210,11 @@ export const PublicNavbar = () => {
                             Register Shop
                           </Link>
                           <Link
-                            to="/launcher"
+                            to={token ? '/dashboard' : '/login'}
                             onClick={() => setIsProductsDropdownOpen(false)}
                             className="block py-1.5 font-medium text-amber-700 hover:text-amber-800"
                           >
-                            Open App Launcher &rarr;
+                            {token ? 'Open Master Dashboard →' : 'Sign In →'}
                           </Link>
                         </div>
                       </div>
@@ -227,10 +236,10 @@ export const PublicNavbar = () => {
           <div className="hidden sm:flex items-center gap-2.5">
             {token ? (
               <Link
-                to="/launcher"
+                to="/dashboard"
                 className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white font-medium text-xs rounded-xl transition-colors"
               >
-                <span>Open App Launcher</span>
+                <span>Open Dashboard</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             ) : (
@@ -295,11 +304,11 @@ export const PublicNavbar = () => {
           <div className="pt-3 border-t border-neutral-100 space-y-2">
             {token ? (
               <Link
-                to="/launcher"
+                to="/dashboard"
                 onClick={() => setIsMobileMenuOpen(false)}
                 className="w-full py-2.5 bg-amber-700 text-white font-medium text-xs rounded-xl flex items-center justify-center gap-1.5"
               >
-                <span>Open App Launcher</span>
+                <span>Open Dashboard</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             ) : (

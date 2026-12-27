@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Phone,
   Lock,
@@ -13,10 +14,12 @@ import {
   Send,
   Plus,
 } from 'lucide-react';
+import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 export const FamilyPortalPage = () => {
+  const navigate = useNavigate();
   const [token, setToken] = useState(() => localStorage.getItem('family_token') || '');
   const [employee, setEmployee] = useState(null);
   const [attendance, setAttendance] = useState([]);
@@ -50,6 +53,7 @@ export const FamilyPortalPage = () => {
     expected_return_time: '',
     reason: '',
   });
+  const [familyMasters, setFamilyMasters] = useState([]);
 
   // My Chats state
   const [chatRooms, setChatRooms] = useState([]);
@@ -114,6 +118,14 @@ export const FamilyPortalPage = () => {
     if (token) {
       fetchDashboard(token);
       fetchChats(token);
+      fetch(`${API_BASE}/family/masters`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          if (data.success && Array.isArray(data.masters)) setFamilyMasters(data.masters);
+        })
+        .catch(() => {});
     }
   }, [token]);
 
@@ -224,6 +236,7 @@ export const FamilyPortalPage = () => {
     setAttendance([]);
     setLeaves([]);
     setGatepasses([]);
+    navigate('/', { replace: true });
   };
 
   const handleCheckIn = async () => {
@@ -525,16 +538,15 @@ export const FamilyPortalPage = () => {
               <h2 className="text-sm font-semibold text-neutral-900">Apply for Leave</h2>
               <div>
                 <label className="block text-xs font-medium text-neutral-700 mb-1">Leave Type</label>
-                <select
+                <MasterSelect
+                  moduleKey="hr"
+                  masterType="leave_type"
+                  forceReadOnly
+                  itemsOverride={familyMasters.filter((m) => m.master_type === 'leave_type')}
                   value={leaveForm.leave_type}
-                  onChange={(e) => setLeaveForm((p) => ({ ...p, leave_type: e.target.value }))}
-                  className="w-full px-3 py-2 text-xs border border-neutral-200 rounded-lg bg-white"
-                >
-                  <option>Casual Leave</option>
-                  <option>Sick Leave</option>
-                  <option>Earned Leave</option>
-                  <option>Half Day</option>
-                </select>
+                  onChange={(val) => setLeaveForm((p) => ({ ...p, leave_type: val }))}
+                  placeholder="Select leave type..."
+                />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -616,16 +628,15 @@ export const FamilyPortalPage = () => {
               <h2 className="text-sm font-semibold text-neutral-900">Request Gatepass</h2>
               <div>
                 <label className="block text-xs font-medium text-neutral-700 mb-1">Purpose</label>
-                <select
+                <MasterSelect
+                  moduleKey="family"
+                  masterType="gatepass_purpose"
+                  forceReadOnly
+                  itemsOverride={familyMasters.filter((m) => m.master_type === 'gatepass_purpose')}
                   value={gatepassForm.purpose}
-                  onChange={(e) => setGatepassForm((p) => ({ ...p, purpose: e.target.value }))}
-                  className="w-full px-3 py-2 text-xs border border-neutral-200 rounded-lg bg-white"
-                >
-                  <option>Parcel / Dispatch</option>
-                  <option>Bank / Hallmarking</option>
-                  <option>Client Visit</option>
-                  <option>Personal</option>
-                </select>
+                  onChange={(val) => setGatepassForm((p) => ({ ...p, purpose: val }))}
+                  placeholder="Select purpose..."
+                />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

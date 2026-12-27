@@ -10,6 +10,10 @@ import {
   GitBranch,
   ArrowUpRight,
   FolderOpen,
+  LayoutDashboard,
+  Factory,
+  MessageSquare,
+  UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 
@@ -105,11 +109,11 @@ export const renderModuleIcon = (key, className = 'w-5 h-5') => {
     case 'fms':
       return <GitBranch className={className} />;
     case 'family':
-      return <Users className={className} />;
+      return <UserCheck className={className} />;
     case 'chats':
-      return <BookOpen className={className} />;
+      return <MessageSquare className={className} />;
     case 'production':
-      return <GitBranch className={className} />;
+      return <Factory className={className} />;
     case 'files':
       return <FolderOpen className={className} />;
     default:
@@ -176,13 +180,13 @@ export const AppLauncherModal = ({ isOpen, onClose }) => {
 
         <button
           onClick={() => {
-            navigate('/launcher');
+            navigate('/dashboard');
             onClose();
           }}
-          className="text-[11px] font-medium text-amber-700 hover:text-amber-800 flex items-center gap-0.5 cursor-pointer flex-shrink-0"
+          className="text-[11px] font-medium text-amber-700 hover:text-amber-800 flex items-center gap-1 cursor-pointer flex-shrink-0"
         >
-          <span>All</span>
-          <ArrowUpRight className="w-3 h-3" />
+          <LayoutDashboard className="w-3 h-3" />
+          <span>Dashboard</span>
         </button>
       </div>
 
@@ -218,6 +222,19 @@ export const AppLauncherModal = ({ isOpen, onClose }) => {
             </button>
           );
         })}
+      </div>
+
+      <div className="mt-2.5 pt-2 border-t border-neutral-100">
+        <button
+          onClick={() => {
+            navigate('/launcher');
+            onClose();
+          }}
+          className="w-full py-1.5 px-2.5 rounded-xl bg-neutral-50 hover:bg-amber-50 text-xs font-medium text-neutral-700 hover:text-amber-800 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+        >
+          <span>All Apps / Launcher</span>
+          <ArrowUpRight className="w-3.5 h-3.5" />
+        </button>
       </div>
     </div>
   );

@@ -1,10 +1,17 @@
+import {
+  checkTabPermission,
+  checkModuleAnyRead,
+  checkMasterPermission,
+  checkAnyMasterPermission,
+} from '../config/modulePermissionsConfig.js';
+
 export const requireRole = (allowedRoles) => {
   return (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
     }
 
-    // Admin & Platform Super Admin have full hierarchy rights
+    // Admin & Platform Super Admin retain full hierarchy rights (prevents owner lockout)
     if (req.user.role === 'ADMIN' || req.user.role === 'PLATFORM_SUPER_ADMIN') {
       return next();
     }
@@ -38,5 +45,160 @@ export const requirePermission = (permission) => {
     }
 
     next();
+  };
+};
+
+/**
+ * Enforces granular per-module, per-tab CRUD permission (`read` | `create` | `update` | `delete`).
+ * Supports static tab key string, '__ANY_READ__', or async resolver(req) => tabKey.
+ */
+export const requireTabPermission = (moduleKey, tabOrResolver = '__ANY_READ__', action = 'read') => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+      }
+
+      if (req.user.role === 'ADMIN' || req.user.role === 'PLATFORM_SUPER_ADMIN') {
+        return next();
+      }
+
+      if (tabOrResolver === '__ANY_READ__' && action === 'read') {
+        if (checkModuleAnyRead({ user: req.user, moduleKey })) {
+          return next();
+        }
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_TAB_PERMISSION',
+          module: moduleKey,
+          action: 'read',
+          message: `Forbidden: No read access to module '${moduleKey}'.`,
+        });
+      }
+
+      const resolvedTab =
+        typeof tabOrResolver === 'function' ? await tabOrResolver(req) : tabOrResolver;
+
+      if (!resolvedTab) {
+        if (action === 'read' && checkModuleAnyRead({ user: req.user, moduleKey })) {
+          return next();
+        }
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_TAB_PERMISSION',
+          module: moduleKey,
+          action,
+          message: `Forbidden: Lacks '${action}' permission in '${moduleKey}'.`,
+        });
+      }
+
+      if (checkTabPermission({ user: req.user, moduleKey, tabKey: resolvedTab, action })) {
+        return next();
+      }
+
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_TAB_PERMISSION',
+        module: moduleKey,
+        tab: resolvedTab,
+        action,
+        message: `Forbidden: Missing '${action}' permission for ${moduleKey} → ${resolvedTab}.`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  };
+};
+
+/**
+ * Succeeds if the user satisfies at least one of the specified { moduleKey, tabKey, action } checks.
+ */
+export const requireAnyTabPermission = (checks = []) => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+      }
+      if (req.user.role === 'ADMIN' || req.user.role === 'PLATFORM_SUPER_ADMIN') {
+        return next();
+      }
+
+      for (const chk of checks) {
+        if (chk.tabKey === '__ANY_READ__' && (chk.action || 'read') === 'read') {
+          if (checkModuleAnyRead({ user: req.user, moduleKey: chk.moduleKey })) return next();
+        } else {
+          const resolvedTab =
+            typeof chk.tabKey === 'function' ? await chk.tabKey(req) : chk.tabKey;
+          if (
+            resolvedTab &&
+            checkTabPermission({
+              user: req.user,
+              moduleKey: chk.moduleKey,
+              tabKey: resolvedTab,
+              action: chk.action || 'read',
+            })
+          ) {
+            return next();
+          }
+        }
+      }
+
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_TAB_PERMISSION',
+        message: 'Forbidden: Missing required module tab permission.',
+      });
+    } catch (err) {
+      next(err);
+    }
+  };
+};
+
+/**
+ * Enforces explicit per-module / per-type Master RBAC ('master_read' | 'master_create' | 'master_update' | 'master_delete').
+ */
+export const requireMasterPermission = (moduleOrResolver, masterTypeOrResolver, action = 'master_read') => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+      }
+      if (req.user.role === 'ADMIN' || req.user.role === 'PLATFORM_SUPER_ADMIN') {
+        return next();
+      }
+
+      const moduleKey =
+        typeof moduleOrResolver === 'function' ? await moduleOrResolver(req) : moduleOrResolver;
+      const masterType =
+        typeof masterTypeOrResolver === 'function'
+          ? await masterTypeOrResolver(req)
+          : masterTypeOrResolver;
+
+      if (!moduleKey) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_MASTER_PERMISSION',
+          message: 'Forbidden: Missing master module context.',
+        });
+      }
+
+      const allowed = masterType
+        ? checkMasterPermission({ user: req.user, moduleKey, masterType, action })
+        : checkAnyMasterPermission({ user: req.user, moduleKey, action });
+
+      if (!allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_MASTER_PERMISSION',
+          module: moduleKey,
+          master_type: masterType || '*',
+          action,
+          message: `Forbidden: Missing '${action}' permission for ${moduleKey}${masterType ? ` → ${masterType}` : ''} masters.`,
+        });
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
   };
 };

@@ -3,14 +3,44 @@ import path from 'path';
 import crypto from 'crypto';
 import { config } from '../../config/index.js';
 
-export const ALLOWED_MODULES = ['branding', 'skus', 'inventory', 'production', 'invoices', 'general'];
+export const ALLOWED_MODULES = [
+  'branding',
+  'sku',
+  'skus',
+  'inventory',
+  'production',
+  'hr',
+  'invoices',
+  'general',
+  'platform',
+];
 export const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'pdf']);
 
 export const getMediaRootDir = () => {
   return path.resolve(process.env.MEDIA_ROOT_DIR || config.uploadDir);
 };
 
+const getGcsServiceAccount = () => {
+  if (process.env.GCS_SERVICE_ACCOUNT_JSON) {
+    try {
+      return JSON.parse(process.env.GCS_SERVICE_ACCOUNT_JSON);
+    } catch (_e) {
+      return null;
+    }
+  }
+  if (process.env.GCS_CLIENT_EMAIL && process.env.GCS_PRIVATE_KEY) {
+    return {
+      client_email: process.env.GCS_CLIENT_EMAIL,
+      private_key: process.env.GCS_PRIVATE_KEY.replace(/\\n/g, '\n'),
+    };
+  }
+  return null;
+};
+
 export const detectDefaultDriverMode = () => {
+  if (process.env.GCS_BUCKET && (process.env.GCS_ACCESS_TOKEN || getGcsServiceAccount())) {
+    return 'GCS';
+  }
   if (
     process.env.S3_BUCKET &&
     process.env.S3_ENDPOINT &&
@@ -23,6 +53,15 @@ export const detectDefaultDriverMode = () => {
     return 'VOLUME';
   }
   return 'LOCAL_DEV';
+};
+
+export const sanitizeSegment = (value, fallback = 'misc') => {
+  const raw = String(value || '').trim();
+  if (!raw || raw.includes('..') || raw.includes('\0')) {
+    return fallback;
+  }
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
 };
 
 export const formatShopFolder = (shopId) => {
@@ -52,21 +91,63 @@ export const getMimeTypeFromExt = (extOrPath = '') => {
   }
 };
 
-export const sanitizeSegment = (value, fallback = 'misc') => {
-  const raw = String(value || '').trim();
-  if (!raw || raw.includes('..') || raw.includes('\0')) {
-    return fallback;
-  }
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
-  return cleaned || fallback;
-};
-
 export const normalizeModuleName = (mod) => {
   const candidate = String(mod || 'general').trim().toLowerCase();
   if (candidate.includes('..') || candidate.includes('/') || candidate.includes('\\')) {
     throw new Error('Invalid module path segment.');
   }
+  if (candidate === 'skus') return 'sku';
   return ALLOWED_MODULES.includes(candidate) ? candidate : 'general';
+};
+
+export const buildTenantObjectKey = ({
+  shopId,
+  module = 'general',
+  entityRef = 'misc',
+  storedName,
+  isPlatformInternal = false,
+}) => {
+  if (isPlatformInternal || String(module).toLowerCase() === 'platform') {
+    const safeInternalRef = sanitizeSegment(entityRef, 'assets');
+    return `platform/internal/${safeInternalRef}/${storedName}`;
+  }
+
+  const shopFolder = formatShopFolder(shopId);
+  const mod = normalizeModuleName(module);
+  const rawEntity = String(entityRef || 'misc').trim().toLowerCase();
+
+  if (mod === 'branding') {
+    const bucket = rawEntity.includes('banner') ? 'banners' : 'logo';
+    return `shops/${shopFolder}/branding/${bucket}/${storedName}`;
+  }
+
+  if (mod === 'sku') {
+    const skuFolder = sanitizeSegment(entityRef, 'unassigned');
+    return `shops/${shopFolder}/sku/${skuFolder}/${storedName}`;
+  }
+
+  if (mod === 'inventory') {
+    let invSub = 'general';
+    if (rawEntity.includes('stone')) invSub = 'stones';
+    else if (rawEntity.includes('metal') || rawEntity.includes('component')) invSub = 'metals';
+    else if (rawEntity.includes('tool') || rawEntity.includes('equipment')) invSub = 'tools';
+    else if (rawEntity.includes('old')) invSub = 'old-gold';
+    else if (rawEntity && rawEntity !== 'misc') invSub = sanitizeSegment(entityRef, 'general');
+    return `shops/${shopFolder}/inventory/${invSub}/${storedName}`;
+  }
+
+  if (mod === 'production') {
+    const prodSub = rawEntity.includes('qc') || rawEntity.includes('defect') ? 'qc' : sanitizeSegment(entityRef, 'qc');
+    return `shops/${shopFolder}/production/${prodSub}/${storedName}`;
+  }
+
+  if (mod === 'hr') {
+    const hrSub = rawEntity === 'misc' || rawEntity.includes('doc') ? 'documents' : sanitizeSegment(entityRef, 'documents');
+    return `shops/${shopFolder}/hr/${hrSub}/${storedName}`;
+  }
+
+  const safeEntityRef = sanitizeSegment(entityRef, 'misc');
+  return `shops/${shopFolder}/${mod}/${safeEntityRef}/${storedName}`;
 };
 
 export const assertSafeRelativePath = (rootDir, relativePath) => {
@@ -81,8 +162,109 @@ export const assertSafeRelativePath = (rootDir, relativePath) => {
   return resolvedTarget;
 };
 
+let cachedGcsToken = null;
+let cachedGcsTokenExpiresAt = 0;
+
+export const getGcsAccessToken = async () => {
+  if (process.env.GCS_ACCESS_TOKEN) {
+    return process.env.GCS_ACCESS_TOKEN;
+  }
+  const sa = getGcsServiceAccount();
+  if (!sa || !sa.client_email || !sa.private_key) {
+    return null;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (cachedGcsToken && nowSec < cachedGcsTokenExpiresAt - 60) {
+    return cachedGcsToken;
+  }
+
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const claims = Buffer.from(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope: 'https://www.googleapis.com/auth/devstorage.read_write',
+      aud: 'https://oauth2.googleapis.com/token',
+      exp: nowSec + 3600,
+      iat: nowSec,
+    })
+  ).toString('base64url');
+
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(`${header}.${claims}`);
+  const signature = signer.sign(sa.private_key, 'base64url');
+  const assertion = `${header}.${claims}.${signature}`;
+
+  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${encodeURIComponent(assertion)}`,
+  });
+  const tokenData = await tokenRes.json().catch(() => ({}));
+  if (!tokenRes.ok || !tokenData.access_token) {
+    throw new Error(tokenData.error_description || 'Failed to obtain GCS access token.');
+  }
+  cachedGcsToken = tokenData.access_token;
+  cachedGcsTokenExpiresAt = nowSec + Number(tokenData.expires_in || 3600);
+  return cachedGcsToken;
+};
+
+const putObjectGcs = async ({ bucket, objectKey, buffer, mimeType }) => {
+  const token = await getGcsAccessToken();
+  if (!token) {
+    throw new Error('GCS selected, but GCS credentials are not configured.');
+  }
+  const uploadUrl = `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(
+    bucket
+  )}/o?uploadType=media&name=${encodeURIComponent(objectKey)}`;
+  const res = await fetch(uploadUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': mimeType || 'application/octet-stream',
+    },
+    body: buffer,
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`GCS upload failed (${res.status}): ${errText.slice(0, 200)}`);
+  }
+};
+
+export const fetchObjectGcs = async ({ bucket, objectKey }) => {
+  const token = await getGcsAccessToken();
+  if (!token) return null;
+  const mediaUrl = `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(
+    bucket
+  )}/o/${encodeURIComponent(objectKey)}?alt=media`;
+  const res = await fetch(mediaUrl, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return null;
+  const arrayBuf = await res.arrayBuffer();
+  return Buffer.from(arrayBuf);
+};
+
 export const checkStorageWritability = async (driverConfig = {}) => {
   const mode = driverConfig.driver_mode || detectDefaultDriverMode();
+
+  if (mode === 'GCS') {
+    const bucket = driverConfig.gcs_bucket || process.env.GCS_BUCKET || '';
+    const hasCreds = Boolean(process.env.GCS_ACCESS_TOKEN || getGcsServiceAccount());
+    if (!bucket || !hasCreds) {
+      return {
+        writable: false,
+        mode,
+        target: bucket ? `gcs://${bucket}` : 'GCS (unconfigured)',
+        error: 'GCS bucket or service account credentials are not configured in server environment.',
+      };
+    }
+    return {
+      writable: true,
+      mode,
+      target: `gcs://${bucket}`,
+    };
+  }
 
   if (mode === 'OBJECT_STORAGE') {
     const endpoint = driverConfig.s3_endpoint || process.env.S3_ENDPOINT || '';
@@ -198,17 +380,14 @@ export const saveFileToStorage = async ({
   mimeType = 'application/octet-stream',
   buffer,
   driverConfig = {},
+  isPlatformInternal = false,
 }) => {
-  if (!shopId) {
+  if (!shopId && !isPlatformInternal) {
     throw new Error('shopId is required for multi-tenant file storage.');
   }
   if (String(originalName).includes('..') || String(entityRef).includes('..')) {
     throw new Error('Invalid path characters detected.');
   }
-
-  const shopFolder = formatShopFolder(shopId);
-  const safeModule = normalizeModuleName(module);
-  const safeEntityRef = sanitizeSegment(entityRef, 'misc');
 
   const parsed = path.parse(path.basename(originalName));
   const rawExt = (parsed.ext || '').replace('.', '').toLowerCase();
@@ -233,8 +412,37 @@ export const saveFileToStorage = async ({
   const uniqueSuffix = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const storedName = `${uniqueSuffix}-${baseName}.${fileExt}`;
 
-  const relativePath = `${shopFolder}/${safeModule}/${safeEntityRef}/${storedName}`;
+  const relativePath = buildTenantObjectKey({
+    shopId,
+    module,
+    entityRef,
+    storedName,
+    isPlatformInternal,
+  });
   const driverMode = driverConfig.driver_mode || detectDefaultDriverMode();
+
+  if (driverMode === 'GCS') {
+    const bucket = driverConfig.gcs_bucket || process.env.GCS_BUCKET;
+    if (!bucket) {
+      throw new Error('GCS selected, but GCS bucket name is missing.');
+    }
+    await putObjectGcs({
+      bucket,
+      objectKey: relativePath,
+      buffer,
+      mimeType,
+    });
+    const publicBase = (driverConfig.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '').replace(/\/+$/, '');
+    const rawRoute = `/api/files/raw?path=${encodeURIComponent(relativePath)}`;
+    return {
+      relativePath,
+      publicUrl: publicBase ? `${publicBase}${rawRoute}` : rawRoute,
+      storedName,
+      fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
+      sizeBytes: buffer.length,
+      storageDriver: 'GCS',
+    };
+  }
 
   if (driverMode === 'OBJECT_STORAGE') {
     const endpoint = driverConfig.s3_endpoint || process.env.S3_ENDPOINT;
@@ -289,7 +497,7 @@ export const saveFileToStorage = async ({
 };
 
 export const deleteFileFromStorage = async ({ relativePath, storageDriver }) => {
-  if (!relativePath || storageDriver === 'OBJECT_STORAGE') {
+  if (!relativePath || storageDriver === 'OBJECT_STORAGE' || storageDriver === 'GCS') {
     return;
   }
   const rootDir = getMediaRootDir();

@@ -90,7 +90,7 @@ export const SignupPage = () => {
         selected_storage_tier: selectedStorageTier,
         selected_modules: initialModulesParam ? initialModulesParam.split(',').filter(Boolean) : undefined,
       });
-      navigate('/launcher', { replace: true });
+      navigate('/dashboard', { replace: true });
     } catch (err) {
       setError(err.message || 'Registration failed. Please check your information.');
     } finally {

@@ -16,6 +16,24 @@ export const ensureInventoryOpsTables = async () => {
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS carat_balance NUMERIC(12, 3) DEFAULT 0;`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS avg_rate_per_ct NUMERIC(12, 2) DEFAULT 0;`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS cost_breakdown_snapshot JSONB;`);
+  await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_type VARCHAR(30) DEFAULT 'OPENING';`);
+  await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_ref VARCHAR(120);`);
+  await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_job_no VARCHAR(40);`);
+
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS origin_type VARCHAR(30);`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS origin_ref VARCHAR(120);`);
+  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS origin_job_no VARCHAR(40);`);
+
+  await query(`
+    UPDATE stock_transactions
+    SET origin_type = 'PURCHASE', origin_ref = COALESCE(NULLIF(TRIM(invoice_no), ''), id)
+    WHERE transaction_type = 'PURCHASE' AND origin_type IS NULL
+  `);
+  await query(`
+    UPDATE inventory_items
+    SET origin_type = 'OPENING'
+    WHERE origin_type IS NULL OR TRIM(origin_type) = ''
+  `);
 
   await query(`
     CREATE TABLE IF NOT EXISTS stock_audit_sessions (

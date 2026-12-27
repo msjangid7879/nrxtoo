@@ -1,4 +1,9 @@
 import { query } from '../../database/db.js';
+import {
+  adminAdjustShopTrial,
+  adminGetShopPaymentsAndTrials,
+  enrichShopsWithSubscriptionsAndUsage,
+} from '../payments/paymentsController.js';
 
 let superAdminEnsured = false;
 
@@ -45,6 +50,9 @@ export const getSuperAdminOverview = async (req, res) => {
 
     const shopsRes = await query(`
       SELECT s.id, s.name, s.slug, s.is_active, s.created_at, s.phone, s.email,
+             s.subscription_plan, s.billing_cycle, s.plan_status, s.trial_ends_at,
+             s.current_period_start, s.current_period_end, s.selected_bundle,
+             s.selected_user_tier, s.selected_storage_tier, s.allowed_user_limit,
              u.full_name AS owner_name, u.email AS owner_email
       FROM shops s
       LEFT JOIN users u ON u.shop_id = s.id AND u.role = 'ADMIN'
@@ -84,19 +92,51 @@ export const getSuperAdminOverview = async (req, res) => {
       });
     });
 
+    const enrichedShops = await enrichShopsWithSubscriptionsAndUsage(shops);
+
     res.json({
       success: true,
       kpis: {
-        total_shops: shops.length,
-        active_shops: shops.filter((s) => s.is_active).length,
+        total_shops: enrichedShops.length,
+        active_shops: enrichedShops.filter((s) => s.is_active).length,
         total_inventory_items: invRes.rows[0]?.total || 0,
         total_storefront_customers: custTotal,
       },
-      shops,
+      shops: enrichedShops,
     });
   } catch (err) {
     console.error('[getSuperAdminOverview Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to load super admin overview', error: err.message });
+  }
+};
+
+export const adjustShopTrialSuperAdmin = async (req, res) => {
+  try {
+    const { shopId } = req.params;
+    const { extend_days, trial_ends_at, reason, allowed_user_limit } = req.body || {};
+    const updatedShop = await adminAdjustShopTrial({
+      shopId,
+      extendDays: extend_days,
+      trialEndsAt: trial_ends_at,
+      reason,
+      allowedUserLimit: allowed_user_limit,
+      actor: req.user?.user_id || req.userId || 'super_admin',
+    });
+    res.json({ success: true, message: 'Trial & subscription settings updated.', shop: updatedShop });
+  } catch (err) {
+    console.error('[SuperAdmin adjustShopTrial Error]:', err);
+    res.status(err.statusCode || 500).json({ success: false, message: err.message || 'Failed to adjust trial' });
+  }
+};
+
+export const getShopPaymentHistorySuperAdmin = async (req, res) => {
+  try {
+    const { shopId } = req.params;
+    const data = await adminGetShopPaymentsAndTrials(shopId);
+    res.json({ success: true, ...data });
+  } catch (err) {
+    console.error('[SuperAdmin getShopPaymentHistory Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to load payment history', error: err.message });
   }
 };
 

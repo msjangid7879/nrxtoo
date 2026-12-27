@@ -8,6 +8,8 @@ import { PlatformAdminRoute } from './components/PlatformAdminRoute';
 import { HomePage } from './modules/public/HomePage';
 import { ProductDetailPage } from './modules/public/ProductDetailPage';
 import { PublicStorefrontPage } from './modules/public/PublicStorefrontPage';
+import { CustomerAccountPage } from './modules/public/CustomerAccountPage.jsx';
+import { PublicCataloguePage } from './modules/public/PublicCataloguePage.jsx';
 import { FamilyPortalPage } from './modules/family/FamilyPortalPage.jsx';
 import { SuperAdminPage } from './modules/superAdmin/SuperAdminPage.jsx';
 import { ChatsModulePage } from './modules/chats/ChatsModulePage.jsx';
@@ -20,6 +22,7 @@ import { SignupPage } from './modules/auth/SignupPage';
 import { PlatformAdminLoginPage } from './modules/auth/PlatformAdminLoginPage';
 
 // Suite Workspace & App Launcher
+import { MasterDashboardPage } from './modules/dashboard/MasterDashboardPage';
 import { LauncherHubPage } from './modules/launcher/LauncherHubPage';
 import { PlatformAdminDashboard } from './modules/platformAdmin/PlatformAdminDashboard';
 import { InventoryDashboard } from './modules/inventory/InventoryDashboard';
@@ -40,7 +43,9 @@ export const App = () => {
           <Route path="/products" element={<HomePage scrollTo="products" />} />
           <Route path="/products/:moduleSlug" element={<ProductDetailPage />} />
           <Route path="/shop/:slug" element={<PublicStorefrontPage />} />
+        <Route path="/shop/:slug/account" element={<CustomerAccountPage />} />
         <Route path="/shop/:slug/product/:itemId" element={<PublicStorefrontPage />} />
+        <Route path="/catalogue/:token" element={<PublicCataloguePage />} />
         <Route path="/family" element={<FamilyPortalPage />} />
         <Route path="/super-admin" element={<SuperAdminPage />} />
         <Route path="/chats" element={<ChatsModulePage />} />
@@ -58,6 +63,16 @@ export const App = () => {
               <PlatformAdminRoute>
                 <PlatformAdminDashboard />
               </PlatformAdminRoute>
+            }
+          />
+
+          {/* Master Dashboard (Default post-login workspace) */}
+          <Route
+            path="/dashboard"
+            element={
+              <ProtectedRoute>
+                <MasterDashboardPage />
+              </ProtectedRoute>
             }
           />
 

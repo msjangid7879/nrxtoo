@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { ShopValidityUsageStrip, SuperAdminBillingDrawer } from '../../components/SuperAdminBillingDrawer.jsx';
 
 export const SuperAdminPage = () => {
   const navigate = useNavigate();
@@ -26,6 +27,8 @@ export const SuperAdminPage = () => {
   });
   const [shops, setShops] = useState([]);
   const [search, setSearch] = useState('');
+  const [drawerShop, setDrawerShop] = useState(null);
+  const [drawerMode, setDrawerMode] = useState('trial');
 
   useEffect(() => {
     apiRequest('/super-admin/overview')
@@ -252,6 +255,19 @@ export const SuperAdminPage = () => {
                   </div>
                 </div>
 
+                {/* Subscription Validity, Users & Storage Strip */}
+                <ShopValidityUsageStrip
+                  shop={shop}
+                  onOpenTrial={(target) => {
+                    setDrawerMode('trial');
+                    setDrawerShop(target);
+                  }}
+                  onOpenHistory={(target) => {
+                    setDrawerMode('history');
+                    setDrawerShop(target);
+                  }}
+                />
+
                 {/* Module Access Toggles */}
                 <div className="flex flex-wrap gap-2">
                   {(shop.modules || []).map((mod) => (
@@ -274,6 +290,17 @@ export const SuperAdminPage = () => {
           </div>
         </div>
       </main>
+
+      <SuperAdminBillingDrawer
+        shop={drawerShop}
+        initialMode={drawerMode}
+        usePlatformToken={false}
+        onClose={() => setDrawerShop(null)}
+        onShopUpdated={(updatedShop) => {
+          setDrawerShop(updatedShop);
+          setShops((prev) => prev.map((s) => (s.id === updatedShop.id ? { ...s, ...updatedShop } : s)));
+        }}
+      />
     </div>
   );
 };

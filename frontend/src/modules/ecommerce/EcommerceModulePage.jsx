@@ -12,6 +12,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useModulePermissions } from '../../hooks/usePermission.js';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
@@ -27,7 +28,8 @@ const toUrlSlug = (val) =>
     .replace(/^-+|-+$/g, '');
 
 export const EcommerceModulePage = () => {
-  const { activeShop, updateActiveShop, hasRole } = useAuth();
+  const { activeShop, updateActiveShop } = useAuth();
+  const { canTab } = useModulePermissions('ecommerce');
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -52,7 +54,7 @@ export const EcommerceModulePage = () => {
   const currentSlug = activeShop?.slug || 'royal-jewellers';
   const storefrontPath = `/shop/${currentSlug}`;
   const storefrontUrl = `${window.location.origin}${storefrontPath}`;
-  const canEditShop = hasRole(['ADMIN']);
+  const canEditShop = canTab('catalog', 'update') || canTab('dashboard', 'update');
 
   const handleCopyUrl = () => {
     navigator.clipboard?.writeText(storefrontUrl).catch(() => {});

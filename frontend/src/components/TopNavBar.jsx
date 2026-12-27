@@ -7,6 +7,7 @@ import {
   Store,
   Shield,
   LayoutGrid,
+  LayoutDashboard,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { AppLauncherModal } from './AppLauncherModal.jsx';
@@ -71,9 +72,9 @@ export const TopNavBar = ({ currentModuleName, onOpenShopProfile }) => {
       {/* Left: Shop Logo, Shop Name, and Current Module */}
       <div className="flex items-center gap-4 min-w-0">
         <button
-          onClick={() => navigate('/launcher')}
+          onClick={() => navigate('/dashboard')}
           className="flex items-center gap-3 text-left focus:outline-none cursor-pointer group min-w-0"
-          title="Return to App Launcher"
+          title="Return to Master Dashboard"
         >
           {activeShop?.logo_url && !logoError ? (
             <img
@@ -171,6 +172,17 @@ export const TopNavBar = ({ currentModuleName, onOpenShopProfile }) => {
               <div className="py-1.5 space-y-0.5">
                 <button
                   onClick={() => {
+                    navigate('/dashboard');
+                    setIsUserMenuOpen(false);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50 rounded-lg flex items-center gap-2 cursor-pointer"
+                >
+                  <LayoutDashboard className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Master Dashboard</span>
+                </button>
+
+                <button
+                  onClick={() => {
                     navigate('/launcher');
                     setIsUserMenuOpen(false);
                   }}
@@ -219,8 +231,8 @@ export const TopNavBar = ({ currentModuleName, onOpenShopProfile }) => {
               <div className="pt-1.5 border-t border-neutral-100">
                 <button
                   onClick={() => {
+                    navigate('/', { replace: true });
                     logout();
-                    navigate('/login');
                   }}
                   className="w-full text-left px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
                 >

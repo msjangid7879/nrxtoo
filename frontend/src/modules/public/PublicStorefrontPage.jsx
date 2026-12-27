@@ -24,7 +24,6 @@ import {
   Plus,
   Minus,
   Trash2,
-  LogOut,
   ChevronLeft,
   ChevronRight,
   ZoomIn,
@@ -118,10 +117,16 @@ export const PublicStorefrontPage = () => {
   const [authForm, setAuthForm] = useState({ full_name: '', email: '', phone: '', password: '' });
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
-  const [cart, setCart] = useState([]);
+  const [cart, setCart] = useState(() => {
+    try {
+      const raw = localStorage.getItem(`sf_cart_${slug}`);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const [customerInquiries, setCustomerInquiries] = useState([]);
-  const [accountModalOpen, setAccountModalOpen] = useState(false);
   const catalogRef = useRef(null);
   const reviewsSectionRef = useRef(null);
 
@@ -366,7 +371,19 @@ export const PublicStorefrontPage = () => {
   };
 
   const syncCartToServer = async (nextCart, tokenOverride = customerToken) => {
-    if (!tokenOverride) return;
+    if (!tokenOverride) {
+      try {
+        localStorage.setItem(`sf_cart_${slug}`, JSON.stringify(nextCart));
+      } catch {
+        // ignore storage quota errors
+      }
+      return;
+    }
+    try {
+      localStorage.removeItem(`sf_cart_${slug}`);
+    } catch {
+      // ignore
+    }
     try {
       await fetch(`${API_BASE}/public/shop/${encodeURIComponent(slug)}/customers/cart`, {
         method: 'PUT',
@@ -437,7 +454,11 @@ export const PublicStorefrontPage = () => {
       const res = await fetch(`${API_BASE}/public/shop/${encodeURIComponent(slug)}/customers/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(authForm),
+        body: JSON.stringify(
+          authMode === 'login'
+            ? { identifier: authForm.email, email: authForm.email, password: authForm.password }
+            : authForm
+        ),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -459,15 +480,6 @@ export const PublicStorefrontPage = () => {
     } finally {
       setAuthLoading(false);
     }
-  };
-
-  const handleCustomerLogout = () => {
-    localStorage.removeItem(`sf_token_${slug}`);
-    setCustomerToken('');
-    setCustomer(null);
-    setCart([]);
-    setCustomerInquiries([]);
-    setAccountModalOpen(false);
   };
 
   const repliedCount = customerInquiries.filter((inq) => inq.status === 'REPLIED' || inq.owner_reply).length;
@@ -701,14 +713,11 @@ export const PublicStorefrontPage = () => {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    refreshCustomerProfile();
-                    setAccountModalOpen(true);
-                  }}
+                  onClick={() => navigate(`/shop/${slug}/account`)}
                   className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-700 bg-white border border-neutral-200 rounded-lg hover:bg-neutral-50 cursor-pointer"
                 >
                   <User className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Hi, {customer.full_name?.split(' ')[0]}</span>
+                  <span>My Account ({customer.full_name?.split(' ')[0]})</span>
                   {repliedCount > 0 && (
                     <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-600 text-white rounded-full leading-none">
                       {repliedCount}
@@ -719,14 +728,11 @@ export const PublicStorefrontPage = () => {
             ) : (
               <button
                 type="button"
-                onClick={() => {
-                  setAuthError('');
-                  setAuthModalOpen(true);
-                }}
+                onClick={() => navigate(`/shop/${slug}/account`)}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-700 bg-white border border-neutral-200 rounded-lg hover:bg-neutral-50 cursor-pointer"
               >
                 <User className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Account</span>
+                <span className="hidden md:inline">My Account</span>
               </button>
             )}
 
@@ -1718,9 +1724,11 @@ export const PublicStorefrontPage = () => {
                 </>
               )}
               <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">Email *</label>
+                <label className="block text-xs font-medium text-neutral-700 mb-1">
+                  {authMode === 'login' ? 'User ID or Email *' : 'Email *'}
+                </label>
                 <input
-                  type="email"
+                  type={authMode === 'login' ? 'text' : 'email'}
                   required
                   value={authForm.email}
                   onChange={(e) => setAuthForm((p) => ({ ...p, email: e.target.value }))}
@@ -1757,77 +1765,6 @@ export const PublicStorefrontPage = () => {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* My Account & Inquiries Modal */}
-      {accountModalOpen && customer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="bg-white border border-neutral-200 rounded-2xl max-w-lg w-full overflow-hidden max-h-[85vh] flex flex-col">
-            <div className="px-5 py-3.5 border-b border-neutral-200 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-neutral-900">My Account &amp; Inquiries</h3>
-                <p className="text-[11px] text-neutral-500">{customer.full_name} • {customer.email}</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCustomerLogout}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-neutral-600 border border-neutral-200 rounded-lg hover:bg-neutral-50 cursor-pointer"
-                >
-                  <LogOut className="w-3 h-3" />
-                  Sign Out
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAccountModalOpen(false)}
-                  className="p-1 rounded-lg text-neutral-500 hover:bg-neutral-100 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <div className="p-5 overflow-y-auto space-y-3 flex-1">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
-                My Inquiries &amp; Replies ({customerInquiries.length})
-              </h4>
-              {customerInquiries.length === 0 ? (
-                <div className="text-center py-8 text-xs text-neutral-500 border border-dashed border-neutral-200 rounded-xl">
-                  You haven&apos;t submitted any inquiries yet.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {customerInquiries.map((inq) => {
-                    const isReplied = inq.status === 'REPLIED' || Boolean(inq.owner_reply);
-                    return (
-                      <div key={inq.id} className="border border-neutral-200 rounded-xl p-3.5 space-y-2 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-neutral-900">{inq.subject || 'Inquiry'}</span>
-                          <span
-                            className={`px-2 py-0.5 text-[10px] font-medium rounded-full ${
-                              isReplied ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-neutral-100 text-neutral-600'
-                            }`}
-                          >
-                            {isReplied ? 'Replied' : 'Pending'}
-                          </span>
-                        </div>
-                        <p className="text-neutral-600">{inq.message}</p>
-                        {inq.owner_reply && (
-                          <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-2.5 text-neutral-800">
-                            <span className="font-semibold text-amber-900">Shop Reply: </span>
-                            {inq.owner_reply}
-                          </div>
-                        )}
-                        <div className="text-[10px] text-neutral-400">
-                          {new Date(inq.created_at).toLocaleString()}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
           </div>
         </div>
       )}
@@ -1906,6 +1843,22 @@ export const PublicStorefrontPage = () => {
                   <p className="text-[11px] text-neutral-500">
                     Sign in to save your bag across devices.
                   </p>
+                )}
+                {shop?.online_payment_enabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCartDrawerOpen(false);
+                      if (customer) {
+                        navigate(`/shop/${shop.slug}/account?tab=cart`);
+                      } else {
+                        setAuthModalOpen(true);
+                      }
+                    }}
+                    className="w-full py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                  >
+                    {customer ? 'Proceed to Razorpay Checkout' : 'Sign In & Pay Online'}
+                  </button>
                 )}
                 <button
                   type="button"

@@ -9,6 +9,7 @@ import {
   checkStorageWritability,
   deleteFileFromStorage,
   detectDefaultDriverMode,
+  fetchObjectGcs,
   formatShopFolder,
   getMediaRootDir,
   getMimeTypeFromExt,
@@ -48,6 +49,7 @@ export const ensureFilesTables = async () => {
       shop_id VARCHAR(36) PRIMARY KEY,
       driver_mode VARCHAR(30),
       public_base_url TEXT,
+      gcs_bucket TEXT,
       s3_endpoint TEXT,
       s3_bucket TEXT,
       s3_region VARCHAR(60),
@@ -55,6 +57,7 @@ export const ensureFilesTables = async () => {
       updated_at TIMESTAMP DEFAULT NOW()
     );
   `);
+  await query(`ALTER TABLE shop_storage_configs ADD COLUMN IF NOT EXISTS gcs_bucket TEXT;`);
   tablesEnsured = true;
 };
 
@@ -65,6 +68,7 @@ const getShopDriverConfig = async (shopId) => {
   return {
     driver_mode: row.driver_mode || detectDefaultDriverMode(),
     public_base_url: row.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '',
+    gcs_bucket: row.gcs_bucket || process.env.GCS_BUCKET || '',
     s3_endpoint: row.s3_endpoint || process.env.S3_ENDPOINT || '',
     s3_bucket: row.s3_bucket || process.env.S3_BUCKET || '',
     s3_region: row.s3_region || process.env.S3_REGION || 'auto',
@@ -92,6 +96,11 @@ export const uploadShopFiles = async (req, res, next) => {
 
     if (String(rawModule).includes('..') || String(rawEntityRef).includes('..')) {
       return res.status(400).json({ success: false, message: 'Invalid path segment.' });
+    }
+
+    const isPlatformInternal = String(rawModule).toLowerCase() === 'platform';
+    if (isPlatformInternal && req.user?.role !== 'PLATFORM_SUPER_ADMIN') {
+      return res.status(403).json({ success: false, message: 'Forbidden: platform/internal storage is restricted.' });
     }
 
     const moduleName = normalizeModuleName(rawModule);
@@ -131,6 +140,7 @@ export const uploadShopFiles = async (req, res, next) => {
         mimeType: item.mimetype,
         buffer: item.buffer,
         driverConfig,
+        isPlatformInternal,
       });
 
       const id = crypto.randomUUID();
@@ -307,6 +317,12 @@ export const getFilesConfig = async (req, res, next) => {
         detected_env_driver: detectDefaultDriverMode(),
         media_root_dir: getMediaRootDir(),
         public_base_url: driverConfig.public_base_url,
+        gcs_bucket: driverConfig.gcs_bucket,
+        gcs_credentials_configured: Boolean(
+          process.env.GCS_ACCESS_TOKEN ||
+          process.env.GCS_SERVICE_ACCOUNT_JSON ||
+          (process.env.GCS_CLIENT_EMAIL && process.env.GCS_PRIVATE_KEY)
+        ),
         s3_endpoint: driverConfig.s3_endpoint,
         s3_bucket: driverConfig.s3_bucket,
         s3_region: driverConfig.s3_region,
@@ -329,17 +345,19 @@ export const updateFilesConfig = async (req, res, next) => {
     const {
       driver_mode,
       public_base_url = '',
+      gcs_bucket = '',
       s3_endpoint = '',
       s3_bucket = '',
       s3_region = 'auto',
       s3_public_base_url = '',
     } = req.body || {};
 
-    const validDrivers = ['VOLUME', 'OBJECT_STORAGE', 'LOCAL_DEV'];
+    const validDrivers = ['GCS', 'VOLUME', 'OBJECT_STORAGE', 'LOCAL_DEV'];
     const nextDriver = validDrivers.includes(driver_mode) ? driver_mode : detectDefaultDriverMode();
 
     const writability = await checkStorageWritability({
       driver_mode: nextDriver,
+      gcs_bucket,
       s3_endpoint,
       s3_bucket,
     });
@@ -354,17 +372,18 @@ export const updateFilesConfig = async (req, res, next) => {
 
     await query(
       `INSERT INTO shop_storage_configs (
-        shop_id, driver_mode, public_base_url, s3_endpoint, s3_bucket, s3_region, s3_public_base_url, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+        shop_id, driver_mode, public_base_url, gcs_bucket, s3_endpoint, s3_bucket, s3_region, s3_public_base_url, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
       ON CONFLICT (shop_id) DO UPDATE SET
         driver_mode = EXCLUDED.driver_mode,
         public_base_url = EXCLUDED.public_base_url,
+        gcs_bucket = EXCLUDED.gcs_bucket,
         s3_endpoint = EXCLUDED.s3_endpoint,
         s3_bucket = EXCLUDED.s3_bucket,
         s3_region = EXCLUDED.s3_region,
         s3_public_base_url = EXCLUDED.s3_public_base_url,
         updated_at = NOW()`,
-      [shopId, nextDriver, public_base_url, s3_endpoint, s3_bucket, s3_region, s3_public_base_url]
+      [shopId, nextDriver, public_base_url, gcs_bucket, s3_endpoint, s3_bucket, s3_region, s3_public_base_url]
     );
 
     res.json({
@@ -423,36 +442,66 @@ export const serveRawFile = async (req, res, next) => {
     relativePath = relativePath.replace(/^uploads\//, '');
 
     const segments = relativePath.split('/');
-    if (segments.length < 3 || !segments[0].startsWith('shop_') || !ALLOWED_MODULES.includes(segments[1])) {
-      return res.status(400).json({ success: false, message: 'Invalid shop media path structure.' });
-    }
-
-    // Optional token-based cross-tenant check when Authorization header or token query is supplied
     const authHeader = req.headers.authorization;
     const token = authHeader?.startsWith('Bearer ') ? authHeader.split(' ')[1] : req.query.token ? String(req.query.token) : '';
-    if (token) {
+
+    // Restricted platform/internal assets require PLATFORM_SUPER_ADMIN token
+    if (segments[0] === 'platform' && segments[1] === 'internal') {
+      if (!token) {
+        return res.status(401).json({ success: false, message: 'Platform authorization required.' });
+      }
       try {
         const decoded = jwt.verify(token, config.jwtSecret);
-        const expectedFolder = formatShopFolder(decoded.shopId);
-        const legacyFolder = `shop_${sanitizeSegment(decoded.shopId, 'unknown')}`;
-        if (segments[0] !== expectedFolder && segments[0] !== legacyFolder) {
-          return res.status(403).json({ success: false, message: 'Forbidden: cross-shop file access denied.' });
+        if (decoded.role !== 'PLATFORM_SUPER_ADMIN') {
+          return res.status(403).json({ success: false, message: 'Forbidden: restricted platform asset.' });
         }
       } catch (_jwtErr) {
         return res.status(401).json({ success: false, message: 'Invalid token.' });
+      }
+    } else {
+      // Support both new shops/shop_<id>/<module>/... and legacy shop_<id>/<module>/...
+      const isNewLayout = segments[0] === 'shops' && segments[1]?.startsWith('shop_');
+      const shopFolder = isNewLayout ? segments[1] : segments[0];
+      const modSeg = isNewLayout ? segments[2] : segments[1];
+
+      if (!shopFolder?.startsWith('shop_') || !ALLOWED_MODULES.includes(modSeg)) {
+        return res.status(400).json({ success: false, message: 'Invalid shop media path structure.' });
+      }
+
+      if (token) {
+        try {
+          const decoded = jwt.verify(token, config.jwtSecret);
+          const expectedFolder = formatShopFolder(decoded.shopId);
+          const legacyFolder = `shop_${sanitizeSegment(decoded.shopId, 'unknown')}`;
+          if (shopFolder !== expectedFolder && shopFolder !== legacyFolder && decoded.role !== 'PLATFORM_SUPER_ADMIN') {
+            return res.status(403).json({ success: false, message: 'Forbidden: cross-shop file access denied.' });
+          }
+        } catch (_jwtErr) {
+          return res.status(401).json({ success: false, message: 'Invalid token.' });
+        }
       }
     }
 
     const rootDir = getMediaRootDir();
     const targetPath = assertSafeRelativePath(rootDir, relativePath);
 
-    if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
-      return res.status(404).json({ success: false, message: 'Media file not found on storage volume.' });
+    if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
+      res.setHeader('Content-Type', getMimeTypeFromExt(targetPath));
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.sendFile(targetPath);
     }
 
-    res.setHeader('Content-Type', getMimeTypeFromExt(targetPath));
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    return res.sendFile(targetPath);
+    // Fallback to GCS object stream when stored via GCS driver
+    if (process.env.GCS_BUCKET) {
+      const buf = await fetchObjectGcs({ bucket: process.env.GCS_BUCKET, objectKey: relativePath });
+      if (buf) {
+        res.setHeader('Content-Type', getMimeTypeFromExt(relativePath));
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.send(buf);
+      }
+    }
+
+    return res.status(404).json({ success: false, message: 'Media file not found on storage.' });
   } catch (err) {
     if (err.message && err.message.includes('Invalid file path')) {
       return res.status(400).json({ success: false, message: err.message });

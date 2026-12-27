@@ -23,11 +23,13 @@ export const ensureJobCardTables = async () => {
       qc_status VARCHAR(30) DEFAULT 'PENDING',
       qc_by VARCHAR(120),
       qc_remarks TEXT,
+      qc_photo_url TEXT,
       qc_at TIMESTAMP,
       created_at TIMESTAMP DEFAULT NOW(),
       UNIQUE(shop_id, flow_run_id)
     )
   `);
+  await query(`ALTER TABLE job_cards ADD COLUMN IF NOT EXISTS qc_photo_url TEXT`);
   await query(`
     CREATE TABLE IF NOT EXISTS job_card_vouchers (
       id VARCHAR(36) PRIMARY KEY,
@@ -357,6 +359,28 @@ export const returnJobCardMaterial = async (req, res) => {
       ]
     );
 
+    // Keep the job card pinned to its defined stage so re-issuing targets that defined process automatically
+    if (stage_name) {
+      try {
+        const jobRes = await client.query(
+          `SELECT id, process_sequence FROM production_jobs WHERE id = $1 AND shop_id = $2`,
+          [runId, shopId]
+        );
+        if (jobRes.rowCount > 0) {
+          const seq = Array.isArray(jobRes.rows[0].process_sequence) ? jobRes.rows[0].process_sequence : [];
+          const stageIdx = seq.findIndex((c) => String(c).toUpperCase() === String(stage_name).toUpperCase());
+          if (stageIdx >= 0) {
+            await client.query(
+              `UPDATE production_jobs SET current_process_idx = $1, status = 'IN_PROGRESS', stage_updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+              [stageIdx, runId, shopId]
+            );
+          }
+        }
+      } catch (_syncErr) {
+        // Ignore if run is an FMS flow_run rather than production_jobs
+      }
+    }
+
     await client.query('COMMIT');
     res.status(201).json({ success: true, voucher_no: voucherNo });
   } catch (err) {
@@ -372,13 +396,13 @@ export const recordJobCardQc = async (req, res) => {
   try {
     await ensureJobCardTables();
     const { runId } = req.params;
-    const { qc_status = 'PASS', qc_remarks = '' } = req.body || {};
+    const { qc_status = 'PASS', qc_remarks = '', qc_photo_url = '' } = req.body || {};
     const updated = await query(
       `UPDATE job_cards
-       SET qc_status = $1, qc_by = $2, qc_remarks = $3, qc_at = NOW()
-       WHERE shop_id = $4 AND flow_run_id = $5
+       SET qc_status = $1, qc_by = $2, qc_remarks = $3, qc_photo_url = COALESCE(NULLIF($4, ''), qc_photo_url), qc_at = NOW()
+       WHERE shop_id = $5 AND flow_run_id = $6
        RETURNING *`,
-      [String(qc_status), req.user?.full_name || 'QC Staff', String(qc_remarks), req.shopId, runId]
+      [String(qc_status), req.user?.full_name || 'QC Staff', String(qc_remarks), String(qc_photo_url || ''), req.shopId, runId]
     );
     res.json({ success: true, job_card: updated.rows[0] });
   } catch (err) {

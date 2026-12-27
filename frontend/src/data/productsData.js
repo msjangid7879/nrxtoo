@@ -499,8 +499,8 @@ export const PRODUCTS_DATA = [
     tagline: 'Employee mobile login for attendance, leaves & gatepasses.',
     description:
       'Dedicated self-service portal (/family) where each shop’s staff members sign in with their mobile number and PIN to punch daily attendance, apply for leave, and request gatepasses synced live with HR Management.',
-    iconName: 'Users',
-    icon: 'Users',
+    iconName: 'UserCheck',
+    icon: 'UserCheck',
     stats: [
       { label: 'Auth Method', value: 'Mobile + PIN' },
       { label: 'Isolation', value: 'Per-Shop' },
@@ -540,8 +540,8 @@ export const PRODUCTS_DATA = [
     tagline: 'Role-based team messaging, groups & client escalations.',
     description:
       'Internal team channels, direct messages, and policy-controlled client escalations with SKU/Order reference tags and Admin permission controls.',
-    iconName: 'BookOpen',
-    icon: 'BookOpen',
+    iconName: 'MessageSquare',
+    icon: 'MessageSquare',
     stats: [
       { label: 'Channels', value: 'DM & Groups' },
       { label: 'Permissions', value: 'Role-Based' },
@@ -580,8 +580,8 @@ export const PRODUCTS_DATA = [
     tagline: 'CAD/WAX to Hallmarking WIP Routing, BOM Cost Snapshots, Metal Loss & Refinery Recovery.',
     description:
       'Track custom and stock manufacturing end-to-end across CAD/WAX → Casting → Filing → Setting → Polishing → QC → Hallmarking with karigar routing, Weighing Scale input, BOM costing snapshots, and atomic refinery recovery.',
-    iconName: 'GitBranch',
-    icon: 'GitBranch',
+    iconName: 'Factory',
+    icon: 'Factory',
     stats: [
       { label: 'WIP Stages', value: 'CAD/WAX → Hallmarking' },
       { label: 'BOM Costing', value: 'Read-Only SKU Snapshot' },

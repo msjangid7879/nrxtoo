@@ -1,7 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import { authGuard } from '../../middleware/authGuard.js';
-import { requireRole } from '../../middleware/roleGuard.js';
+import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
 import {
   deleteShopFile,
   getExportManifest,
@@ -26,18 +26,37 @@ router.get('/raw', serveRawFile);
 
 router.use(authGuard);
 
-router.get('/', listShopFiles);
+router.get(
+  '/',
+  requireAnyTabPermission([
+    { moduleKey: 'files', tabKey: '__ANY_READ__', action: 'read' },
+    { moduleKey: 'inventory', tabKey: '__ANY_READ__', action: 'read' },
+    { moduleKey: 'production', tabKey: 'bom', action: 'read' },
+  ]),
+  listShopFiles
+);
 router.post(
   '/upload',
+  requireAnyTabPermission([
+    { moduleKey: 'files', tabKey: 'all', action: 'create' },
+    { moduleKey: 'files', tabKey: 'branding', action: 'create' },
+    { moduleKey: 'files', tabKey: 'skus_inventory', action: 'create' },
+    { moduleKey: 'files', tabKey: 'production', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'Jewellery', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'Stones', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'Tools & Equipment', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'Metals & Components', action: 'create' },
+    { moduleKey: 'production', tabKey: 'bom', action: 'create' },
+  ]),
   upload.fields([
     { name: 'file', maxCount: 1 },
     { name: 'files', maxCount: 10 },
   ]),
   uploadShopFiles
 );
-router.get('/config', getFilesConfig);
-router.put('/config', requireRole(['ADMIN']), updateFilesConfig);
-router.get('/export-manifest', getExportManifest);
-router.delete('/:id', deleteShopFile);
+router.get('/config', requireTabPermission('files', '__ANY_READ__', 'read'), getFilesConfig);
+router.put('/config', requireTabPermission('files', 'settings', 'update'), updateFilesConfig);
+router.get('/export-manifest', requireTabPermission('files', 'settings', 'read'), getExportManifest);
+router.delete('/:id', requireTabPermission('files', 'all', 'delete'), deleteShopFile);
 
 export default router;
