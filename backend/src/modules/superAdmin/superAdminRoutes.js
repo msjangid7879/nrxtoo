@@ -8,6 +8,11 @@ import {
   adjustShopTrialSuperAdmin,
   getShopPaymentHistorySuperAdmin,
 } from './superAdminController.js';
+import {
+  getAdminStorageOverview,
+  saveAdminStorageConfig,
+  testGcsAdminHandler,
+} from '../files/filesController.js';
 
 const router = Router();
 
@@ -19,5 +24,8 @@ router.put('/shops/:shopId/status', updateShopStatus);
 router.put('/shops/:shopId/modules', updateShopModules);
 router.put('/shops/:shopId/trial', adjustShopTrialSuperAdmin);
 router.get('/shops/:shopId/payments', getShopPaymentHistorySuperAdmin);
+router.get('/storage-config', getAdminStorageOverview);
+router.put('/storage-config', saveAdminStorageConfig);
+router.post('/storage-config/test-gcs', testGcsAdminHandler);
 
 export default router;

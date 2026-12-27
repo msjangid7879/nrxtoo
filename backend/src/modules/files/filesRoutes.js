@@ -8,6 +8,7 @@ import {
   getFilesConfig,
   listShopFiles,
   serveRawFile,
+  testGcsConnectionHandler,
   updateFilesConfig,
   uploadShopFiles,
 } from './filesController.js';
@@ -58,6 +59,7 @@ router.post(
 );
 router.get('/config', requireTabPermission('files', '__ANY_READ__', 'read'), getFilesConfig);
 router.put('/config', requireTabPermission('files', 'settings', 'update'), updateFilesConfig);
+router.post('/test-gcs', requireTabPermission('files', 'settings', 'update'), testGcsConnectionHandler);
 router.get('/export-manifest', requireTabPermission('files', 'settings', 'read'), getExportManifest);
 router.delete('/:id', requireTabPermission('files', 'all', 'delete'), deleteShopFile);
 

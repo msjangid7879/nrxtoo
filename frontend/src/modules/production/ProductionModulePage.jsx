@@ -12,8 +12,6 @@ import {
   Play,
   X,
   LayoutDashboard,
-  Eye,
-  EyeOff,
 } from 'lucide-react';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
@@ -54,8 +52,7 @@ export const ProductionModulePage = () => {
     user?.role === 'ADMIN' ||
     user?.role === 'PLATFORM_SUPER_ADMIN' ||
     user?.hr_level === 'DIRECTOR';
-  const [showClientNames, setShowClientNames] = useState(false);
-  const canShowNames = Boolean(canRevealClientNames && showClientNames);
+  const canShowNames = Boolean(canRevealClientNames);
   const canCreateOrder = canTab('orders', 'create');
   const canCreateJob = canTab('jobs', 'create');
   const canUpdateJob = canTab('jobs', 'update');
@@ -577,23 +574,7 @@ export const ProductionModulePage = () => {
       activeTab={activeTab}
       onTabChange={setActiveTab}
     >
-      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
-        {canRevealClientNames && (
-          <div className="flex items-center justify-end">
-            <button
-              type="button"
-              onClick={() => setShowClientNames((v) => !v)}
-              className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                showClientNames
-                  ? 'bg-amber-50 border-amber-300 text-amber-900'
-                  : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
-              }`}
-            >
-              {showClientNames ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              <span>{showClientNames ? 'Client Names Visible' : 'Show Client Names'}</span>
-            </button>
-          </div>
-        )}
+      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-3 sm:py-4 space-y-4">
         {/* TAB 0: PRODUCTION DASHBOARD */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6">
@@ -639,7 +620,7 @@ export const ProductionModulePage = () => {
 
         {/* TAB 1: FLOOR EXECUTION */}
         {activeTab === 'floor' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-4 bg-white border border-neutral-200 rounded-2xl p-4 space-y-2 h-fit">
               <h2 className="text-xs font-semibold uppercase text-neutral-500 px-1">Active Job Cards</h2>
               {jobs.length === 0 ? (
@@ -1217,7 +1198,7 @@ export const ProductionModulePage = () => {
 
         {/* TAB 2: JOB DEFINITION & REGISTER */}
         {activeTab === 'jobs' && (
-          <div className="space-y-6">
+          <div className="space-y-4">
             {pendingOrderItems.length > 0 && (
               <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">

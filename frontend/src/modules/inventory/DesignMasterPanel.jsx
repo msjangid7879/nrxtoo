@@ -14,7 +14,6 @@ import {
   Trash2,
   Clock,
   Eye,
-  EyeOff,
   Filter,
   GitBranch,
 } from 'lucide-react';
@@ -47,8 +46,7 @@ export const DesignMasterPanel = ({
     user?.role === 'ADMIN' ||
     user?.role === 'PLATFORM_SUPER_ADMIN' ||
     user?.hr_level === 'DIRECTOR';
-  const [showClientNames, setShowClientNames] = useState(false);
-  const canShowNames = Boolean(canRevealClientNames && showClientNames);
+  const canShowNames = Boolean(canRevealClientNames);
   const canCreateBom = Boolean(canTab('DESIGN_MASTER', 'create') || canCreate);
   const canEditBom = canTab('DESIGN_MASTER', 'update');
   const canStoneIssue = Boolean(canEditBom || canTab('Stones', 'update') || canTab('STONE_REG', 'create'));
@@ -331,9 +329,9 @@ export const DesignMasterPanel = ({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Header Bar */}
-      <div className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white rounded-2xl border border-neutral-200 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-4">
           <div>
             <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
@@ -374,20 +372,6 @@ export const DesignMasterPanel = ({
             <span className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium">
               {toast}
             </span>
-          )}
-          {canRevealClientNames && (
-            <button
-              type="button"
-              onClick={() => setShowClientNames((v) => !v)}
-              className={`px-3 py-2 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                showClientNames
-                  ? 'bg-amber-50 border-amber-300 text-amber-900'
-                  : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
-              }`}
-            >
-              {showClientNames ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              <span>{showClientNames ? 'Names Visible' : 'Show Client Names'}</span>
-            </button>
           )}
           {(canCreateBom || canEditBom) && (
             <button

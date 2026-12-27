@@ -71,6 +71,7 @@ export const ALL_AUDIT_DOMAIN_TABLES = [
   // Files
   'shop_files',
   'shop_storage_configs',
+  'platform_storage_configs',
   // Admin & Users
   'users',
   'shop_role_permission_templates',

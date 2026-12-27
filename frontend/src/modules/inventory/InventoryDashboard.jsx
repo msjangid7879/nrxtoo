@@ -13,7 +13,6 @@ import {
   RefreshCw,
   AlertTriangle,
   Eye,
-  EyeOff,
   Printer,
   X,
   FileCheck2,
@@ -160,8 +159,7 @@ export const InventoryDashboard = () => {
     user?.role === 'ADMIN' ||
     user?.role === 'PLATFORM_SUPER_ADMIN' ||
     user?.hr_level === 'DIRECTOR';
-  const [showClientNames, setShowClientNames] = useState(false);
-  const canShowNames = Boolean(canRevealClientNames && showClientNames);
+  const canShowNames = Boolean(canRevealClientNames);
 
   const [isItemModalOpen, setIsItemModalOpen] = useState(false);
   const [isSkuBomModalOpen, setIsSkuBomModalOpen] = useState(false);
@@ -359,29 +357,7 @@ export const InventoryDashboard = () => {
       onOpenShopProfile={canManageShop ? () => setIsProfileModalOpen(true) : undefined}
     >
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
-        {/* Compact Info Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 text-xs text-neutral-500">
-            {activeShop?.gstin && <span>GSTIN: {activeShop.gstin}</span>}
-            <span>Currency: {currency} ({activeShop?.currency || 'INR'})</span>
-          </div>
-          {canRevealClientNames && (
-            <button
-              type="button"
-              onClick={() => setShowClientNames((v) => !v)}
-              className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                showClientNames
-                  ? 'bg-amber-50 border-amber-300 text-amber-900'
-                  : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
-              }`}
-            >
-              {showClientNames ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              <span>{showClientNames ? 'Names Visible' : 'Show Client Names'}</span>
-            </button>
-          )}
-        </div>
-
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-3 sm:py-4 space-y-4">
         {activeCategoryTab === 'DASHBOARD' ? (
           <>
             {/* Dashboard KPI Metric Strip */}

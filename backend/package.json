@@ -12,6 +12,7 @@
     "db:seed": "node src/database/init-db.js --seed"
   },
   "dependencies": {
+    "@google-cloud/storage": "^9.1.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",

@@ -60,6 +60,13 @@ export async function updateFilesConfig(payload) {
   });
 }
 
+export async function testGcsConnection(payload) {
+  return apiRequest('/files/test-gcs', {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
 export async function getFilesExportManifest() {
   return apiRequest('/files/export-manifest');
 }

@@ -9,6 +9,10 @@ import {
   Eye,
   X,
   HardDrive,
+  Cloud,
+  PlugZap,
+  CheckCircle2,
+  AlertTriangle,
   RefreshCw,
   Download,
   FileText,
@@ -25,6 +29,7 @@ import {
   getFilesConfig,
   getFilesExportManifest,
   listShopFiles,
+  testGcsConnection,
   updateFilesConfig,
   uploadShopFiles,
 } from '../../utils/filesService.js';
@@ -69,10 +74,15 @@ export const FilesModulePage = () => {
     s3_region: 'auto',
     s3_public_base_url: '',
     gcs_bucket: '',
+    gcs_project_id: '',
+    gcs_credentials_json: '',
+    clear_gcs_credentials: false,
   });
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [testingGcs, setTestingGcs] = useState(false);
+  const [gcsProbe, setGcsProbe] = useState(null);
   const [extFilter, setExtFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [uploadModule, setUploadModule] = useState('general');
@@ -105,6 +115,9 @@ export const FilesModulePage = () => {
           s3_region: cfgRes.config.s3_region || 'auto',
           s3_public_base_url: cfgRes.config.s3_public_base_url || '',
           gcs_bucket: cfgRes.config.gcs_bucket || '',
+          gcs_project_id: cfgRes.config.gcs_project_id || '',
+          gcs_credentials_json: '',
+          clear_gcs_credentials: false,
         });
       }
     } catch (err) {
@@ -187,14 +200,37 @@ export const FilesModulePage = () => {
     e.preventDefault();
     setSavingConfig(true);
     setFeedback(null);
+    setGcsProbe(null);
     try {
       const res = await updateFilesConfig(configForm);
+      if (res.probe) setGcsProbe(res.probe);
       setFeedback({ type: 'success', text: res.message || 'Storage configuration updated.' });
       await loadData();
     } catch (err) {
+      if (err?.data?.probe) setGcsProbe(err.data.probe);
       setFeedback({ type: 'error', text: err.message || 'Failed to update storage config.' });
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleTestGcsConnection = async () => {
+    setTestingGcs(true);
+    setFeedback(null);
+    setGcsProbe(null);
+    try {
+      const res = await testGcsConnection({
+        gcs_bucket: configForm.gcs_bucket,
+        gcs_project_id: configForm.gcs_project_id,
+        gcs_credentials_json: configForm.gcs_credentials_json,
+      });
+      setGcsProbe(res.probe || { ok: true, message: res.message });
+      setFeedback({ type: 'success', text: res.message || 'GCS connection verified.' });
+    } catch (err) {
+      setGcsProbe(err?.data?.probe || { ok: false, error: err.message });
+      setFeedback({ type: 'error', text: err.message || 'GCS connection check failed.' });
+    } finally {
+      setTestingGcs(false);
     }
   };
 
@@ -216,7 +252,7 @@ export const FilesModulePage = () => {
 
   const driverTarget =
     config?.driver_mode === 'GCS'
-      ? `gcs://${config?.gcs_bucket || ''}`
+      ? config?.gcs_bucket || 'Bucket not set'
       : config?.driver_mode === 'OBJECT_STORAGE'
         ? `${config?.s3_endpoint || ''}/${config?.s3_bucket || ''}`
         : config?.media_root_dir || '/uploads';
@@ -476,9 +512,21 @@ export const FilesModulePage = () => {
                       </div>
                       <div className="p-3 space-y-2 flex-1 flex flex-col justify-between">
                         <div>
-                          <p className="text-xs font-medium text-neutral-900 truncate" title={f.original_name}>
-                            {f.original_name}
-                          </p>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <p className="text-xs font-medium text-neutral-900 truncate" title={f.original_name}>
+                              {f.original_name}
+                            </p>
+                            <span
+                              title={f.bucket_name ? `${f.storage_driver} (${f.bucket_name})` : f.storage_driver}
+                              className={`shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded uppercase ${
+                                f.storage_driver === 'GCS'
+                                  ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                  : 'bg-white text-neutral-600 border border-neutral-200'
+                              }`}
+                            >
+                              {f.storage_driver || 'VOLUME'}
+                            </span>
+                          </div>
                           <p className="text-[11px] text-neutral-500 truncate">
                             {f.module}/{f.entity_ref} • {formatBytes(f.size_bytes)}
                           </p>
@@ -554,21 +602,133 @@ export const FilesModulePage = () => {
               </div>
 
               {configForm.driver_mode === 'GCS' && (
-                <div className="space-y-3 p-3.5 rounded-xl bg-neutral-50 border border-neutral-200">
-                  <p className="text-[11px] text-neutral-600">
-                    Stores tenant assets under structured <code className="font-mono">shops/shop_&lt;id&gt;/...</code> folders in Cloud Storage.
-                  </p>
-                  <div>
-                    <label className="block text-[11px] font-medium text-neutral-600 mb-1">Bucket Name</label>
-                    <input
-                      type="text"
-                      disabled={!isAdmin}
-                      value={configForm.gcs_bucket}
-                      onChange={(e) => setConfigForm((p) => ({ ...p, gcs_bucket: e.target.value }))}
-                      placeholder="nrxtoo-media"
-                      className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-xs font-mono bg-white"
-                    />
+                <div className="space-y-3 p-3.5 rounded-xl bg-sky-50/50 border border-sky-200/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-900">
+                      <Cloud className="w-3.5 h-3.5 text-sky-700" />
+                      Google Cloud Storage (GCS)
+                    </span>
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white border border-sky-200 text-sky-800">
+                      {config?.gcs_shop_credentials_saved
+                        ? 'Shop SA Saved (Encrypted)'
+                        : config?.gcs_platform_credentials_saved
+                          ? 'Using Platform SA'
+                          : config?.gcs_credentials_configured
+                            ? `Env: ${config?.gcs_credential_source || 'Configured'}`
+                            : 'No Credentials'}
+                    </span>
                   </div>
+                  <p className="text-[11px] text-neutral-600">
+                    Stores new assets under <code className="font-mono">shops/shop_&lt;id&gt;/...</code> while keeping existing <code className="font-mono">VOLUME</code> files accessible.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-neutral-600 mb-1">Bucket Name</label>
+                      <input
+                        type="text"
+                        disabled={!isAdmin}
+                        value={configForm.gcs_bucket}
+                        onChange={(e) => setConfigForm((p) => ({ ...p, gcs_bucket: e.target.value }))}
+                        placeholder="nrxtoo-media"
+                        className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-xs font-mono bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-neutral-600 mb-1">GCP Project ID (optional)</label>
+                      <input
+                        type="text"
+                        disabled={!isAdmin}
+                        value={configForm.gcs_project_id}
+                        onChange={(e) => setConfigForm((p) => ({ ...p, gcs_project_id: e.target.value }))}
+                        placeholder="nrxtoo-prod"
+                        className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-xs font-mono bg-white"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-medium text-neutral-600">
+                        Service Account JSON (Encrypted Write-Only Override)
+                      </label>
+                      {config?.gcs_service_account_email && (
+                        <span className="text-[10px] font-mono text-neutral-500 truncate max-w-[200px]">
+                          {config.gcs_service_account_email}
+                        </span>
+                      )}
+                    </div>
+                    <textarea
+                      rows={3}
+                      disabled={!isAdmin}
+                      value={configForm.gcs_credentials_json}
+                      onChange={(e) =>
+                        setConfigForm((p) => ({ ...p, gcs_credentials_json: e.target.value, clear_gcs_credentials: false }))
+                      }
+                      placeholder='Paste GCS Service Account JSON ({"type":"service_account",...}) to encrypt; leave blank to keep active key'
+                      className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-[11px] font-mono bg-white"
+                    />
+                    {config?.gcs_shop_credentials_saved && isAdmin && (
+                      <label className="inline-flex items-center gap-1.5 mt-1 text-[11px] text-rose-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={configForm.clear_gcs_credentials}
+                          onChange={(e) =>
+                            setConfigForm((p) => ({
+                              ...p,
+                              clear_gcs_credentials: e.target.checked,
+                              gcs_credentials_json: '',
+                            }))
+                          }
+                        />
+                        <span>Clear saved shop credentials on save</span>
+                      </label>
+                    )}
+                  </div>
+                  {isAdmin && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleTestGcsConnection}
+                        disabled={testingGcs}
+                        className="px-3 py-1.5 rounded-lg border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <PlugZap className="w-3.5 h-3.5" />
+                        <span>{testingGcs ? 'Testing GCS...' : 'Test GCS Connection'}</span>
+                      </button>
+                      <span className="text-[11px] text-neutral-500">
+                        Verifies bucket access + temporary write/delete probe for this shop.
+                      </span>
+                    </div>
+                  )}
+                  {gcsProbe && (
+                    <div
+                      className={`p-3 rounded-lg border text-[11px] space-y-1 ${
+                        gcsProbe.ok
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-rose-50 border-rose-200 text-rose-900'
+                      }`}
+                    >
+                      <div className="font-semibold flex items-center gap-1.5">
+                        {gcsProbe.ok ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-700" />
+                        )}
+                        <span>{gcsProbe.ok ? 'GCS Connection Verified' : 'GCS Connection Failed'}</span>
+                      </div>
+                      {gcsProbe.checks && (
+                        <div className="flex flex-wrap gap-2.5 font-mono text-[10px]">
+                          <span>Creds: {gcsProbe.checks.credentials ? 'OK' : 'FAIL'}</span>
+                          <span>Bucket: {gcsProbe.checks.bucket_access ? 'OK' : 'FAIL'}</span>
+                          <span>Write: {gcsProbe.checks.write_probe ? 'OK' : 'FAIL'}</span>
+                          <span>Cleanup: {gcsProbe.checks.delete_probe ? 'OK' : 'FAIL'}</span>
+                        </div>
+                      )}
+                      {gcsProbe.service_account_email && (
+                        <div className="text-[10px] font-mono">SA: {gcsProbe.service_account_email}</div>
+                      )}
+                      {gcsProbe.error && <div className="text-rose-800">{gcsProbe.error}</div>}
+                    </div>
+                  )}
                 </div>
               )}
 

@@ -14,6 +14,7 @@ import {
 import { apiRequest } from '../../services/api.js';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ShopValidityUsageStrip, SuperAdminBillingDrawer } from '../../components/SuperAdminBillingDrawer.jsx';
+import { SuperAdminStoragePanel } from '../../components/SuperAdminStoragePanel.jsx';
 
 export const SuperAdminPage = () => {
   const navigate = useNavigate();
@@ -29,6 +30,7 @@ export const SuperAdminPage = () => {
   const [search, setSearch] = useState('');
   const [drawerShop, setDrawerShop] = useState(null);
   const [drawerMode, setDrawerMode] = useState('trial');
+  const [activeTab, setActiveTab] = useState('shops');
 
   useEffect(() => {
     apiRequest('/super-admin/overview')
@@ -189,7 +191,30 @@ export const SuperAdminPage = () => {
           </div>
         </div>
 
-        {/* Search & Shops List */}
+        <div className="flex items-center gap-2 border-b border-neutral-200 pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('shops')}
+            className={`px-4 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+              activeTab === 'shops' ? 'bg-amber-700 text-white' : 'bg-white border border-neutral-200 text-neutral-700'
+            }`}
+          >
+            Client Shops ({shops.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('storage')}
+            className={`px-4 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+              activeTab === 'storage' ? 'bg-amber-700 text-white' : 'bg-white border border-neutral-200 text-neutral-700'
+            }`}
+          >
+            Storage &amp; GCS
+          </button>
+        </div>
+
+        {activeTab === 'storage' && <SuperAdminStoragePanel mode="super-admin" />}
+
+        {activeTab === 'shops' && (
         <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
           <div className="px-6 py-4 border-b border-neutral-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-neutral-900">All Client Shops ({filteredShops.length})</h2>
@@ -289,6 +314,7 @@ export const SuperAdminPage = () => {
             ))}
           </div>
         </div>
+        )}
       </main>
 
       <SuperAdminBillingDrawer

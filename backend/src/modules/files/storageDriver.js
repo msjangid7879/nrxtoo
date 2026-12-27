@@ -1,7 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { Storage } from '@google-cloud/storage';
 import { config } from '../../config/index.js';
+import { decryptSecret } from '../../utils/razorpayHelpers.js';
 
 export const ALLOWED_MODULES = [
   'branding',
@@ -20,25 +22,152 @@ export const getMediaRootDir = () => {
   return path.resolve(process.env.MEDIA_ROOT_DIR || config.uploadDir);
 };
 
-const getGcsServiceAccount = () => {
-  if (process.env.GCS_SERVICE_ACCOUNT_JSON) {
-    try {
-      return JSON.parse(process.env.GCS_SERVICE_ACCOUNT_JSON);
-    } catch (_e) {
-      return null;
-    }
+const parseServiceAccountJson = (rawInput) => {
+  if (!rawInput) return null;
+  const parsed = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Service account JSON must be a valid JSON object.');
   }
-  if (process.env.GCS_CLIENT_EMAIL && process.env.GCS_PRIVATE_KEY) {
+  const clientEmail = String(parsed.client_email || '').trim();
+  const privateKey = String(parsed.private_key || '').replace(/\\n/g, '\n').trim();
+  const projectId = String(parsed.project_id || '').trim();
+  if (!clientEmail || !privateKey) {
+    throw new Error('Service account JSON must include client_email and private_key.');
+  }
+  return {
+    ...parsed,
+    client_email: clientEmail,
+    private_key: privateKey,
+    project_id: projectId,
+  };
+};
+
+export const resolveGcsCredentials = ({
+  credentialsJson = '',
+  encryptedShopCredentials = '',
+  encryptedPlatformCredentials = '',
+  projectIdOverride = '',
+} = {}) => {
+  const overrideProject = String(projectIdOverride || '').trim();
+
+  if (credentialsJson && String(credentialsJson).trim()) {
+    const sa = parseServiceAccountJson(String(credentialsJson).trim());
     return {
-      client_email: process.env.GCS_CLIENT_EMAIL,
-      private_key: process.env.GCS_PRIVATE_KEY.replace(/\\n/g, '\n'),
+      source: 'provided_json',
+      credentials: sa,
+      keyFilename: null,
+      projectId: overrideProject || sa.project_id || process.env.GCS_PROJECT_ID || '',
+      clientEmail: sa.client_email,
     };
   }
+
+  if (encryptedShopCredentials) {
+    const dec = decryptSecret(encryptedShopCredentials);
+    if (dec) {
+      try {
+        const sa = parseServiceAccountJson(dec);
+        return {
+          source: 'shop_config',
+          credentials: sa,
+          keyFilename: null,
+          projectId: overrideProject || sa.project_id || process.env.GCS_PROJECT_ID || '',
+          clientEmail: sa.client_email,
+        };
+      } catch {
+        // fallback cleanly
+      }
+    }
+  }
+
+  if (encryptedPlatformCredentials) {
+    const dec = decryptSecret(encryptedPlatformCredentials);
+    if (dec) {
+      try {
+        const sa = parseServiceAccountJson(dec);
+        return {
+          source: 'platform_config',
+          credentials: sa,
+          keyFilename: null,
+          projectId: overrideProject || sa.project_id || process.env.GCS_PROJECT_ID || '',
+          clientEmail: sa.client_email,
+        };
+      } catch {
+        // fallback cleanly
+      }
+    }
+  }
+
+  if (process.env.GCS_SERVICE_ACCOUNT_JSON) {
+    try {
+      const sa = parseServiceAccountJson(process.env.GCS_SERVICE_ACCOUNT_JSON);
+      return {
+        source: 'env_json',
+        credentials: sa,
+        keyFilename: null,
+        projectId: overrideProject || sa.project_id || process.env.GCS_PROJECT_ID || '',
+        clientEmail: sa.client_email,
+      };
+    } catch {
+      // ignore invalid env json
+    }
+  }
+
+  if (process.env.GCS_CLIENT_EMAIL && process.env.GCS_PRIVATE_KEY) {
+    const clientEmail = String(process.env.GCS_CLIENT_EMAIL).trim();
+    const privateKey = String(process.env.GCS_PRIVATE_KEY).replace(/\\n/g, '\n').trim();
+    const proj = overrideProject || String(process.env.GCS_PROJECT_ID || '').trim();
+    return {
+      source: 'env_vars',
+      credentials: {
+        client_email: clientEmail,
+        private_key: privateKey,
+        ...(proj ? { project_id: proj } : {}),
+      },
+      keyFilename: null,
+      projectId: proj,
+      clientEmail,
+    };
+  }
+
+  const keyFile = String(process.env.GCS_KEYFILE_PATH || process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
+  if (keyFile && fs.existsSync(keyFile)) {
+    let clientEmail = '';
+    let detectedProject = overrideProject || String(process.env.GCS_PROJECT_ID || '').trim();
+    try {
+      const fileSa = parseServiceAccountJson(fs.readFileSync(keyFile, 'utf8'));
+      clientEmail = fileSa.client_email || '';
+      detectedProject = detectedProject || fileSa.project_id || '';
+    } catch {
+      // keyfile might still be handled by SDK directly
+    }
+    return {
+      source: 'env_keyfile',
+      credentials: null,
+      keyFilename: keyFile,
+      projectId: detectedProject,
+      clientEmail,
+    };
+  }
+
   return null;
 };
 
+export const createGcsStorageClient = (resolvedCreds) => {
+  if (!resolvedCreds) {
+    throw new Error('GCS service account credentials are not configured.');
+  }
+  const opts = {};
+  if (resolvedCreds.projectId) opts.projectId = resolvedCreds.projectId;
+  if (resolvedCreds.credentials) {
+    opts.credentials = resolvedCreds.credentials;
+  } else if (resolvedCreds.keyFilename) {
+    opts.keyFilename = resolvedCreds.keyFilename;
+  }
+  return new Storage(opts);
+};
+
 export const detectDefaultDriverMode = () => {
-  if (process.env.GCS_BUCKET && (process.env.GCS_ACCESS_TOKEN || getGcsServiceAccount())) {
+  if (process.env.GCS_BUCKET && resolveGcsCredentials()) {
     return 'GCS';
   }
   if (
@@ -168,87 +297,172 @@ export const assertSafeRelativePath = (rootDir, relativePath) => {
   return resolvedTarget;
 };
 
-let cachedGcsToken = null;
-let cachedGcsTokenExpiresAt = 0;
-
-export const getGcsAccessToken = async () => {
-  if (process.env.GCS_ACCESS_TOKEN) {
-    return process.env.GCS_ACCESS_TOKEN;
-  }
-  const sa = getGcsServiceAccount();
-  if (!sa || !sa.client_email || !sa.private_key) {
-    return null;
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (cachedGcsToken && nowSec < cachedGcsTokenExpiresAt - 60) {
-    return cachedGcsToken;
-  }
-
-  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
-  const claims = Buffer.from(
-    JSON.stringify({
-      iss: sa.client_email,
-      scope: 'https://www.googleapis.com/auth/devstorage.read_write',
-      aud: 'https://oauth2.googleapis.com/token',
-      exp: nowSec + 3600,
-      iat: nowSec,
-    })
-  ).toString('base64url');
-
-  const signer = crypto.createSign('RSA-SHA256');
-  signer.update(`${header}.${claims}`);
-  const signature = signer.sign(sa.private_key, 'base64url');
-  const assertion = `${header}.${claims}.${signature}`;
-
-  const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${encodeURIComponent(assertion)}`,
-  });
-  const tokenData = await tokenRes.json().catch(() => ({}));
-  if (!tokenRes.ok || !tokenData.access_token) {
-    throw new Error(tokenData.error_description || 'Failed to obtain GCS access token.');
-  }
-  cachedGcsToken = tokenData.access_token;
-  cachedGcsTokenExpiresAt = nowSec + Number(tokenData.expires_in || 3600);
-  return cachedGcsToken;
-};
-
-const putObjectGcs = async ({ bucket, objectKey, buffer, mimeType }) => {
-  const token = await getGcsAccessToken();
-  if (!token) {
-    throw new Error('GCS selected, but GCS credentials are not configured.');
-  }
-  const uploadUrl = `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(
-    bucket
-  )}/o?uploadType=media&name=${encodeURIComponent(objectKey)}`;
-  const res = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': mimeType || 'application/octet-stream',
+const putObjectGcs = async ({ bucket, objectKey, buffer, mimeType, gcsCreds, storageClient = null }) => {
+  const storage = storageClient || createGcsStorageClient(gcsCreds);
+  const fileRef = storage.bucket(bucket).file(objectKey);
+  await fileRef.save(buffer, {
+    resumable: false,
+    contentType: mimeType || 'application/octet-stream',
+    metadata: {
+      cacheControl: 'public, max-age=86400',
     },
-    body: buffer,
   });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`GCS upload failed (${res.status}): ${errText.slice(0, 200)}`);
-  }
 };
 
-export const fetchObjectGcs = async ({ bucket, objectKey }) => {
-  const token = await getGcsAccessToken();
-  if (!token) return null;
-  const mediaUrl = `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(
-    bucket
-  )}/o/${encodeURIComponent(objectKey)}?alt=media`;
-  const res = await fetch(mediaUrl, {
-    headers: { Authorization: `Bearer ${token}` },
+export const fetchObjectGcs = async ({ bucket, objectKey, driverConfig = {}, storageClient = null }) => {
+  if (!bucket || !objectKey) return null;
+  const gcsCreds = resolveGcsCredentials({
+    credentialsJson: driverConfig.gcs_credentials_json || '',
+    encryptedShopCredentials: driverConfig.gcs_credentials_encrypted || driverConfig.encryptedShopCredentials || '',
+    encryptedPlatformCredentials:
+      driverConfig.platform_gcs_credentials_encrypted || driverConfig.encryptedPlatformCredentials || '',
+    projectIdOverride: driverConfig.gcs_project_id || '',
   });
-  if (!res.ok) return null;
-  const arrayBuf = await res.arrayBuffer();
-  return Buffer.from(arrayBuf);
+  if (!gcsCreds && !storageClient) return null;
+  const storage = storageClient || createGcsStorageClient(gcsCreds);
+  const fileRef = storage.bucket(bucket).file(objectKey);
+  const [exists] = await fileRef.exists();
+  if (!exists) return null;
+  const [contents] = await fileRef.download();
+  return contents;
+};
+
+export const deleteObjectGcs = async ({ bucket, objectKey, driverConfig = {}, storageClient = null }) => {
+  if (!bucket || !objectKey) return;
+  const gcsCreds = resolveGcsCredentials({
+    credentialsJson: driverConfig.gcs_credentials_json || '',
+    encryptedShopCredentials: driverConfig.gcs_credentials_encrypted || driverConfig.encryptedShopCredentials || '',
+    encryptedPlatformCredentials:
+      driverConfig.platform_gcs_credentials_encrypted || driverConfig.encryptedPlatformCredentials || '',
+    projectIdOverride: driverConfig.gcs_project_id || '',
+  });
+  if (!gcsCreds && !storageClient) return;
+  const storage = storageClient || createGcsStorageClient(gcsCreds);
+  await storage.bucket(bucket).file(objectKey).delete({ ignoreNotFound: true });
+};
+
+export const probeGcsConnection = async ({
+  shopId = '',
+  bucket = '',
+  projectId = '',
+  credentialsJson = '',
+  encryptedShopCredentials = '',
+  encryptedPlatformCredentials = '',
+  isPlatform = false,
+  storageClient = null,
+} = {}) => {
+  const cleanBucket = String(bucket || process.env.GCS_BUCKET || '').trim();
+  if (!cleanBucket) {
+    return {
+      ok: false,
+      writable: false,
+      mode: 'GCS',
+      bucket: '',
+      target: 'GCS (unconfigured)',
+      checks: { credentials: false, bucket_access: false, write_probe: false, delete_probe: false },
+      error: 'GCS Bucket Name is required.',
+    };
+  }
+
+  let resolvedCreds = null;
+  try {
+    resolvedCreds = resolveGcsCredentials({
+      credentialsJson,
+      encryptedShopCredentials,
+      encryptedPlatformCredentials,
+      projectIdOverride: projectId,
+    });
+  } catch (parseErr) {
+    return {
+      ok: false,
+      writable: false,
+      mode: 'GCS',
+      bucket: cleanBucket,
+      target: `gcs://${cleanBucket}`,
+      checks: { credentials: false, bucket_access: false, write_probe: false, delete_probe: false },
+      error: parseErr.message || 'Invalid GCS Service Account JSON.',
+    };
+  }
+
+  if (!resolvedCreds) {
+    return {
+      ok: false,
+      writable: false,
+      mode: 'GCS',
+      bucket: cleanBucket,
+      target: `gcs://${cleanBucket}`,
+      checks: { credentials: false, bucket_access: false, write_probe: false, delete_probe: false },
+      error:
+        'GCS credentials not configured. Paste Service Account JSON or configure GCS_SERVICE_ACCOUNT_JSON / GOOGLE_APPLICATION_CREDENTIALS.',
+    };
+  }
+
+  const probeKey = isPlatform
+    ? `platform/internal/probes/.nrxtoo-gcs-probe-${Date.now()}.tmp`
+    : `shops/${formatShopFolder(shopId)}/general/probes/.nrxtoo-gcs-probe-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.tmp`;
+
+  const checks = {
+    credentials: true,
+    bucket_access: false,
+    write_probe: false,
+    delete_probe: false,
+  };
+
+  try {
+    const storage = storageClient || createGcsStorageClient(resolvedCreds);
+    const bucketRef = storage.bucket(cleanBucket);
+    const [exists] = await bucketRef.exists();
+    if (!exists) {
+      return {
+        ok: false,
+        writable: false,
+        mode: 'GCS',
+        bucket: cleanBucket,
+        target: `gcs://${cleanBucket}`,
+        service_account_email: resolvedCreds.clientEmail || '',
+        credential_source: resolvedCreds.source,
+        checks,
+        error: `GCS bucket "${cleanBucket}" does not exist or service account lacks storage.buckets.get permission.`,
+      };
+    }
+    checks.bucket_access = true;
+
+    const probeFile = bucketRef.file(probeKey);
+    await probeFile.save(Buffer.from('nrxtoo-gcs-probe-ok'), {
+      resumable: false,
+      contentType: 'text/plain',
+    });
+    checks.write_probe = true;
+
+    await probeFile.delete({ ignoreNotFound: true });
+    checks.delete_probe = true;
+
+    return {
+      ok: true,
+      writable: true,
+      mode: 'GCS',
+      bucket: cleanBucket,
+      target: `gcs://${cleanBucket}`,
+      probe_key: probeKey,
+      service_account_email: resolvedCreds.clientEmail || '',
+      credential_source: resolvedCreds.source,
+      checks,
+      message: `GCS connection verified for bucket "${cleanBucket}" (bucket access, write & delete probes passed).`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      writable: false,
+      mode: 'GCS',
+      bucket: cleanBucket,
+      target: `gcs://${cleanBucket}`,
+      probe_key: probeKey,
+      service_account_email: resolvedCreds.clientEmail || '',
+      credential_source: resolvedCreds.source,
+      checks,
+      error: err.message || 'GCS connection check failed.',
+    };
+  }
 };
 
 export const checkStorageWritability = async (driverConfig = {}) => {
@@ -256,13 +470,22 @@ export const checkStorageWritability = async (driverConfig = {}) => {
 
   if (mode === 'GCS') {
     const bucket = driverConfig.gcs_bucket || process.env.GCS_BUCKET || '';
-    const hasCreds = Boolean(process.env.GCS_ACCESS_TOKEN || getGcsServiceAccount());
+    const hasCreds = Boolean(
+      resolveGcsCredentials({
+        credentialsJson: driverConfig.gcs_credentials_json || '',
+        encryptedShopCredentials:
+          driverConfig.gcs_credentials_encrypted || driverConfig.encryptedShopCredentials || '',
+        encryptedPlatformCredentials:
+          driverConfig.platform_gcs_credentials_encrypted || driverConfig.encryptedPlatformCredentials || '',
+        projectIdOverride: driverConfig.gcs_project_id || '',
+      })
+    );
     if (!bucket || !hasCreds) {
       return {
         writable: false,
         mode,
         target: bucket ? `gcs://${bucket}` : 'GCS (unconfigured)',
-        error: 'GCS bucket or service account credentials are not configured in server environment.',
+        error: 'GCS bucket name or service account credentials are not configured.',
       };
     }
     return {
@@ -432,16 +655,28 @@ export const saveFileToStorage = async ({
     if (!bucket) {
       throw new Error('GCS selected, but GCS bucket name is missing.');
     }
+    const gcsCreds = resolveGcsCredentials({
+      credentialsJson: driverConfig.gcs_credentials_json || '',
+      encryptedShopCredentials:
+        driverConfig.gcs_credentials_encrypted || driverConfig.encryptedShopCredentials || '',
+      encryptedPlatformCredentials:
+        driverConfig.platform_gcs_credentials_encrypted || driverConfig.encryptedPlatformCredentials || '',
+      projectIdOverride: driverConfig.gcs_project_id || '',
+    });
     await putObjectGcs({
       bucket,
       objectKey: relativePath,
       buffer,
       mimeType,
+      gcsCreds,
+      storageClient: driverConfig.storageClient || null,
     });
     const publicBase = (driverConfig.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '').replace(/\/+$/, '');
     const rawRoute = `/api/files/raw?path=${encodeURIComponent(relativePath)}`;
     return {
       relativePath,
+      objectKey: relativePath,
+      bucketName: bucket,
       publicUrl: publicBase ? `${publicBase}${rawRoute}` : rawRoute,
       storedName,
       fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
@@ -475,6 +710,8 @@ export const saveFileToStorage = async ({
     const publicBase = (driverConfig.s3_public_base_url || process.env.S3_PUBLIC_BASE_URL || `${endpoint.replace(/\/+$/, '')}/${bucket}`).replace(/\/+$/, '');
     return {
       relativePath,
+      objectKey: relativePath,
+      bucketName: bucket,
       publicUrl: `${publicBase}/${relativePath}`,
       storedName,
       fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
@@ -494,6 +731,8 @@ export const saveFileToStorage = async ({
 
   return {
     relativePath,
+    objectKey: relativePath,
+    bucketName: '',
     publicUrl,
     storedName,
     fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
@@ -502,8 +741,26 @@ export const saveFileToStorage = async ({
   };
 };
 
-export const deleteFileFromStorage = async ({ relativePath, storageDriver }) => {
-  if (!relativePath || storageDriver === 'OBJECT_STORAGE' || storageDriver === 'GCS') {
+export const deleteFileFromStorage = async ({
+  relativePath,
+  objectKey = '',
+  storageDriver,
+  bucketName = '',
+  driverConfig = {},
+}) => {
+  const key = objectKey || relativePath;
+  if (!key) return;
+  if (storageDriver === 'GCS') {
+    const bucket = bucketName || driverConfig.gcs_bucket || process.env.GCS_BUCKET || '';
+    await deleteObjectGcs({
+      bucket,
+      objectKey: key,
+      driverConfig,
+      storageClient: driverConfig.storageClient || null,
+    });
+    return;
+  }
+  if (storageDriver === 'OBJECT_STORAGE') {
     return;
   }
   const rootDir = getMediaRootDir();

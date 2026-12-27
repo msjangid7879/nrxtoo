@@ -13,6 +13,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
 import { ALL_MODULE_DEFS, renderModuleIcon } from '../../components/AppLauncherModal.jsx';
 import { ShopValidityUsageStrip, SuperAdminBillingDrawer } from '../../components/SuperAdminBillingDrawer.jsx';
+import { SuperAdminStoragePanel } from '../../components/SuperAdminStoragePanel.jsx';
 
 export const PlatformAdminDashboard = () => {
   const { platformUser, platformLogout } = useAuth();
@@ -21,7 +22,7 @@ export const PlatformAdminDashboard = () => {
   const [credForm, setCredForm] = useState({ user_id: platformUser?.user_id || 'admin', new_password: '' });
   const [credMsg, setCredMsg] = useState('');
   const [credSaving, setCredSaving] = useState(false);
-  const [adminTab, setAdminTab] = useState('shops'); // 'shops' | 'tickets' | 'pricing'
+  const [adminTab, setAdminTab] = useState('shops'); // 'shops' | 'tickets' | 'pricing' | 'storage'
   const [helpTickets, setHelpTickets] = useState([]);
   const [ticketReplies, setTicketReplies] = useState({});
   const [ticketStatuses, setTicketStatuses] = useState({});
@@ -302,7 +303,18 @@ export const PlatformAdminDashboard = () => {
           >
             Module Pricing
           </button>
+          <button
+            type="button"
+            onClick={() => setAdminTab('storage')}
+            className={`px-4 py-2 rounded-xl text-xs font-medium cursor-pointer ${
+              adminTab === 'storage' ? 'bg-amber-700 text-white' : 'bg-white border border-neutral-200 text-neutral-700'
+            }`}
+          >
+            Storage &amp; GCS
+          </button>
         </div>
+
+        {adminTab === 'storage' && <SuperAdminStoragePanel mode="platform-admin" />}
 
         {adminTab === 'pricing' && (
           <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
