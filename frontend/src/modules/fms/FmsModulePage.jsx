@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   GitBranch,
   Plus,
@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   RotateCcw,
   PauseCircle,
+  ShieldAlert,
 } from 'lucide-react';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
@@ -24,6 +25,10 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
 import { JobCardPanel } from './JobCardPanel.jsx';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
+import { FmsTriggersPanel } from './FmsTriggersPanel.jsx';
+import { FmsApprovalsPanel } from './FmsApprovalsPanel.jsx';
+import { WORKSPACE_ALERTS_REFRESH_EVENT } from '../../components/NotificationBellMenu.jsx';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 const STEP_TYPES = [
   { value: 'INTAKE', label: 'Intake / Import' },
@@ -43,13 +48,20 @@ const OUTCOME_TYPES = [
 
 export const FmsModulePage = () => {
   const { activeShop } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { canTab } = useModulePermissions('fms');
   const canCreateRun = canTab('runs', 'create');
   const canUpdateRun = canTab('runs', 'update');
   const canCreateBuilder = canTab('builder', 'create');
   const canUpdateBuilder = canTab('builder', 'update');
   const canDeleteBuilder = canTab('builder', 'delete');
-  const [activeTab, setActiveTab] = useState('runs');
+  const canCreateTriggers = canTab('triggers', 'create');
+  const canUpdateTriggers = canTab('triggers', 'update');
+  const canDeleteTriggers = canTab('triggers', 'delete');
+  const urlTabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState(
+    ['runs', 'builder', 'triggers', 'approvals'].includes(urlTabParam) ? urlTabParam : 'runs'
+  );
   const [flows, setFlows] = useState([]);
   const [runs, setRuns] = useState([]);
   const [inventoryItems, setInventoryItems] = useState([]);
@@ -117,7 +129,7 @@ export const FmsModulePage = () => {
       if (runsRes.success) {
         const loadedRuns = runsRes.runs || [];
         setRuns(loadedRuns);
-        const targetRunId = preserveRunId || loadedRuns[0]?.id;
+        const targetRunId = preserveRunId || searchParams.get('run') || loadedRuns[0]?.id;
         if (targetRunId) {
           await loadRunDetail(targetRunId);
         } else {
@@ -153,6 +165,19 @@ export const FmsModulePage = () => {
   useEffect(() => {
     loadAll();
   }, []);
+
+  useEffect(() => {
+    const nextTab = searchParams.get('tab');
+    if (nextTab === 'dashboard') {
+      setActiveTab('runs');
+    } else if (nextTab && ['runs', 'builder', 'triggers', 'approvals'].includes(nextTab)) {
+      setActiveTab(nextTab);
+    }
+    const nextRunId = searchParams.get('run');
+    if (nextRunId && String(nextRunId) !== String(activeRunDetail?.run?.id || '')) {
+      loadRunDetail(nextRunId);
+    }
+  }, [searchParams]);
 
   // Select flow in Builder
   const handleSelectFlow = (flow) => {
@@ -367,7 +392,12 @@ export const FmsModulePage = () => {
       if (res.success) {
         setAdvanceNotes('');
         setAdvanceDefects(0);
-        showFeedback(res.message);
+        if (res.approval_required) {
+          showFeedback(res.message || 'Stage advance paused pending confirmation gate.', 'warning');
+        } else {
+          showFeedback(res.message);
+        }
+        window.dispatchEvent(new Event(WORKSPACE_ALERTS_REFRESH_EVENT));
         await loadAll(selectedFlowId, activeRunDetail.run.id);
       }
     } catch (err) {
@@ -381,6 +411,8 @@ export const FmsModulePage = () => {
     switch (status) {
       case 'COMPLETED':
         return 'text-emerald-700';
+      case 'PENDING_APPROVAL':
+        return 'text-amber-800';
       case 'REWORK':
         return 'text-amber-700';
       case 'ON_HOLD':
@@ -400,7 +432,11 @@ export const FmsModulePage = () => {
       moduleName="Flow Chart Management"
       navItems={MODULE_NAV_CONFIG.fms}
       activeTab={activeTab}
-      onTabChange={(t) => setActiveTab(t === 'dashboard' ? 'runs' : t)}
+      onTabChange={(t) => {
+        const normalized = t === 'dashboard' ? 'runs' : t;
+        setActiveTab(normalized);
+        setSearchParams({ tab: normalized });
+      }}
     >
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
@@ -452,6 +488,8 @@ export const FmsModulePage = () => {
             className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
               feedback.type === 'error'
                 ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : feedback.type === 'warning'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-800'
             }`}
           >
@@ -556,6 +594,7 @@ export const FmsModulePage = () => {
                         <h2 className="text-lg font-bold text-neutral-900 font-serif mt-1">
                           {currentRun.record_title}
                         </h2>
+                        <AuditBadge variant="inline" record={currentRun} className="mt-1" />
                       </div>
 
                       <span
@@ -643,6 +682,24 @@ export const FmsModulePage = () => {
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                        {currentRun.status === 'PENDING_APPROVAL' && (
+                          <div className="sm:col-span-4 px-3.5 py-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                              <ShieldAlert className="w-4 h-4 text-amber-700" />
+                              This run is awaiting confirmation gate approval before moving forward.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveTab('approvals');
+                                setSearchParams({ tab: 'approvals' });
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer"
+                            >
+                              Open Approvals &amp; Alerts
+                            </button>
+                          </div>
+                        )}
                         <div className="sm:col-span-3">
                           <label className="block font-medium text-neutral-700 mb-1">
                             Inspection / Stage Notes
@@ -814,6 +871,7 @@ export const FmsModulePage = () => {
                     <div className="text-[11px] text-neutral-500 mt-0.5">
                       {f.category} • {(f.steps || []).length} steps
                     </div>
+                    <AuditBadge variant="table" record={f} className="mt-1" />
                   </div>
 
                   {flows.length > 1 && canDeleteBuilder && (
@@ -840,9 +898,12 @@ export const FmsModulePage = () => {
                   {/* Flow Metadata */}
                   <div className="bg-white rounded-2xl border border-neutral-200 p-6 space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-neutral-100">
-                      <h2 className="text-base font-semibold text-neutral-900">
-                        Configure Flow & Branching
-                      </h2>
+                      <div>
+                        <h2 className="text-base font-semibold text-neutral-900">
+                          Configure Flow & Branching
+                        </h2>
+                        <AuditBadge variant="inline" record={builderForm} className="mt-1" />
+                      </div>
                       {canUpdateBuilder && (
                         <button
                           type="button"
@@ -1147,6 +1208,26 @@ export const FmsModulePage = () => {
               )}
             </div>
           </div>
+        )}
+
+        {/* TAB 3: TRIGGERS & ACTIONS BUILDER */}
+        {activeTab === 'triggers' && (
+          <FmsTriggersPanel
+            canCreate={canCreateTriggers}
+            canUpdate={canUpdateTriggers}
+            canDelete={canDeleteTriggers}
+            onNotify={showFeedback}
+          />
+        )}
+
+        {/* TAB 4: APPROVALS & ALERTS */}
+        {activeTab === 'approvals' && (
+          <FmsApprovalsPanel
+            onNotify={showFeedback}
+            onDecisionApplied={async () => {
+              await loadAll(selectedFlowId, activeRunDetail?.run?.id);
+            }}
+          />
         )}
       </main>
 

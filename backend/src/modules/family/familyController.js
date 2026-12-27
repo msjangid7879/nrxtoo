@@ -18,6 +18,25 @@ import {
   normalizeMobile,
   summarizeMonthlyAttendance,
 } from '../../utils/hrCalculations.js';
+import { emitFmsDomainEvent, resolveGatesForEntity } from '../fms/fmsAutomationService.js';
+import {
+  ensureAuditColumnsForTables,
+  getAuditActor,
+  resolveSessionActor,
+} from '../../utils/auditTrail.js';
+
+const HR_AUDIT_TABLES = [
+  'family_employees',
+  'family_attendance',
+  'family_leaves',
+  'family_gatepasses',
+  'hr_shift_configs',
+  'hr_attendance_entries',
+  'hr_payroll_settings',
+  'hr_staff_salary_structures',
+  'hr_payroll',
+  'accounting_expenses',
+];
 
 const JWT_SECRET = process.env.JWT_SECRET || 'nrxtoo_dev_secret_key_change_me';
 
@@ -79,6 +98,7 @@ export const ensureFamilyTables = async () => {
       created_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await ensureAuditColumnsForTables(HR_AUDIT_TABLES);
   familyTablesEnsured = true;
 };
 
@@ -239,6 +259,7 @@ const ensurePayrollTables = async () => {
       created_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await ensureAuditColumnsForTables(HR_AUDIT_TABLES);
   payrollTablesEnsured = true;
 };
 
@@ -271,14 +292,16 @@ const loadShopRoster = async (shopId) => {
   await ensureHrExtendedTables();
   const [famRes, usersRes, structRes, shiftRes] = await Promise.all([
     query(
-      `SELECT id, full_name, mobile_number, designation, department, is_active, created_at
+      `SELECT id, full_name, mobile_number, designation, department, is_active,
+              created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at
        FROM family_employees
        WHERE shop_id = $1
        ORDER BY full_name ASC`,
       [shopId]
     ),
     query(
-      `SELECT id, full_name, user_id, phone, role, hr_level, designation, department, is_active
+      `SELECT id, full_name, user_id, phone, role, hr_level, designation, department, is_active,
+              created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at
        FROM users
        WHERE shop_id = $1
        ORDER BY full_name ASC`,
@@ -402,7 +425,8 @@ const loadMergedAttendanceEntries = async ({ shopId, fromDate, toDate, shopShift
   return Array.from(byKeyDate.values());
 };
 
-const syncPayrollToAccounting = async (shopId, payrollRow) => {
+const syncPayrollToAccounting = async (shopId, payrollRow, actorInput = null) => {
+  const actor = resolveSessionActor(actorInput || {});
   const sourceRef = `hr_payroll_${payrollRow.id}`;
   const st = String(payrollRow.status || 'draft').toLowerCase();
   const isBooked = st === 'approved' || st === 'paid';
@@ -417,15 +441,41 @@ const syncPayrollToAccounting = async (shopId, payrollRow) => {
     if (existingExp.rowCount > 0) {
       await query(
         `UPDATE accounting_expenses
-         SET amount = $1, payment_method = $2, title = $3, status = $4
-         WHERE id = $5`,
-        [amount, String(payrollRow.payment_method || 'BANK_TRANSFER'), title, st, existingExp.rows[0].id]
+         SET amount = $1, payment_method = $2, title = $3, status = $4,
+             updated_by_id = COALESCE($5, updated_by_id),
+             updated_by_name = COALESCE($6, updated_by_name),
+             updated_at = NOW()
+         WHERE id = $7`,
+        [
+          amount,
+          String(payrollRow.payment_method || 'BANK_TRANSFER'),
+          title,
+          st,
+          actor.id,
+          actor.name,
+          existingExp.rows[0].id,
+        ]
       );
     } else {
       await query(
-        `INSERT INTO accounting_expenses (shop_id, expense_type, title, amount, period, payment_method, status, source_ref)
-         VALUES ($1, 'Salary Expense', $2, $3, $4, $5, $6, $7)`,
-        [shopId, title, amount, String(payrollRow.period), String(payrollRow.payment_method || 'BANK_TRANSFER'), st, sourceRef]
+        `INSERT INTO accounting_expenses (
+           shop_id, expense_type, title, amount, period, payment_method, status, source_ref,
+           created_by_id, created_by_name, updated_by_id, updated_by_name
+         )
+         VALUES ($1, 'Salary Expense', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [
+          shopId,
+          title,
+          amount,
+          String(payrollRow.period),
+          String(payrollRow.payment_method || 'BANK_TRANSFER'),
+          st,
+          sourceRef,
+          actor.id,
+          actor.name,
+          actor.id,
+          actor.name,
+        ]
       );
     }
   } else {
@@ -440,7 +490,7 @@ const syncPayrollToAccounting = async (shopId, payrollRow) => {
 // FAMILY SELF-SERVICE PORTAL ENDPOINTS (PRESERVED + SYNCED)
 // =========================================================================
 
-export const familyAuthGuard = (req, res, next) => {
+export const familyAuthGuard = async (req, res, next) => {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
   if (!token) {
@@ -453,6 +503,17 @@ export const familyAuthGuard = (req, res, next) => {
     }
     req.familyEmployeeId = decoded.employeeId;
     req.familyShopId = decoded.shopId;
+    const empRes = await query(
+      `SELECT id, full_name FROM family_employees WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+      [decoded.employeeId, decoded.shopId]
+    );
+    const empRow = empRes.rows[0];
+    req.familyActor = {
+      userId: `fam-${decoded.employeeId}`,
+      full_name: empRow?.full_name || `Staff #${decoded.employeeId}`,
+      role: 'EMPLOYEE',
+    };
+    req.auditActor = resolveSessionActor(req);
     next();
   } catch {
     return res.status(401).json({ success: false, message: 'Session expired. Please sign in again.' });
@@ -537,7 +598,8 @@ export const getFamilyDashboard = async (req, res) => {
     }
 
     const attRes = await query(
-      `SELECT id, att_date, check_in, check_out, status
+      `SELECT id, att_date, check_in, check_out, status,
+              created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at
        FROM family_attendance
        WHERE employee_id = $1 AND shop_id = $2
        ORDER BY att_date DESC
@@ -546,7 +608,8 @@ export const getFamilyDashboard = async (req, res) => {
     );
 
     const leaveRes = await query(
-      `SELECT id, leave_type, from_date, to_date, reason, status, hr_remarks, created_at
+      `SELECT id, leave_type, from_date, to_date, reason, status, hr_remarks,
+              created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at
        FROM family_leaves
        WHERE employee_id = $1 AND shop_id = $2
        ORDER BY created_at DESC`,
@@ -554,7 +617,8 @@ export const getFamilyDashboard = async (req, res) => {
     );
 
     const gateRes = await query(
-      `SELECT id, purpose, out_time, expected_return_time, reason, status, hr_remarks, created_at
+      `SELECT id, purpose, out_time, expected_return_time, reason, status, hr_remarks,
+              created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at
        FROM family_gatepasses
        WHERE employee_id = $1 AND shop_id = $2
        ORDER BY created_at DESC`,
@@ -577,13 +641,21 @@ export const getFamilyDashboard = async (req, res) => {
 export const checkInFamilyAttendance = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const resRow = await query(
-      `INSERT INTO family_attendance (shop_id, employee_id, att_date, check_in, status)
-       VALUES ($1, $2, CURRENT_DATE, NOW(), 'Present')
+      `INSERT INTO family_attendance (
+         shop_id, employee_id, att_date, check_in, status,
+         created_by_id, created_by_name, updated_by_id, updated_by_name
+       )
+       VALUES ($1, $2, CURRENT_DATE, NOW(), 'Present', $3, $4, $3, $4)
        ON CONFLICT (employee_id, att_date)
-       DO UPDATE SET check_in = COALESCE(family_attendance.check_in, NOW())
+       DO UPDATE SET
+         check_in = COALESCE(family_attendance.check_in, NOW()),
+         updated_by_id = COALESCE(EXCLUDED.updated_by_id, family_attendance.updated_by_id),
+         updated_by_name = COALESCE(EXCLUDED.updated_by_name, family_attendance.updated_by_name),
+         updated_at = NOW()
        RETURNING *`,
-      [req.familyShopId, req.familyEmployeeId]
+      [req.familyShopId, req.familyEmployeeId, actor.id, actor.name]
     );
     const rec = resRow.rows[0];
     const staffKey = `fam-${req.familyEmployeeId}`;
@@ -603,14 +675,17 @@ export const checkInFamilyAttendance = async (req, res) => {
     await query(
       `INSERT INTO hr_attendance_entries (
          shop_id, staff_key, family_employee_id, att_date, check_in_time, check_out_time,
-         check_in_ts, check_out_ts, status, late_minutes, early_exit_minutes, working_hours, overtime_hours, updated_at
-       ) VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+         check_in_ts, check_out_ts, status, late_minutes, early_exit_minutes, working_hours, overtime_hours,
+         created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
+       ) VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14, $15, NOW())
        ON CONFLICT (shop_id, staff_key, att_date)
        DO UPDATE SET
          check_in_time = CASE WHEN hr_attendance_entries.check_in_time = '' THEN EXCLUDED.check_in_time ELSE hr_attendance_entries.check_in_time END,
          check_in_ts = COALESCE(hr_attendance_entries.check_in_ts, EXCLUDED.check_in_ts),
          late_minutes = EXCLUDED.late_minutes,
          status = CASE WHEN hr_attendance_entries.status IN ('Absent', '') THEN EXCLUDED.status ELSE hr_attendance_entries.status END,
+         updated_by_id = COALESCE(EXCLUDED.updated_by_id, hr_attendance_entries.updated_by_id),
+         updated_by_name = COALESCE(EXCLUDED.updated_by_name, hr_attendance_entries.updated_by_name),
          updated_at = NOW()`,
       [
         req.familyShopId,
@@ -626,6 +701,8 @@ export const checkInFamilyAttendance = async (req, res) => {
         metrics.early_exit_minutes,
         metrics.working_hours,
         metrics.overtime_hours,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -639,12 +716,16 @@ export const checkInFamilyAttendance = async (req, res) => {
 export const checkOutFamilyAttendance = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const resRow = await query(
       `UPDATE family_attendance
-       SET check_out = NOW()
+       SET check_out = NOW(),
+           updated_by_id = COALESCE($3, updated_by_id),
+           updated_by_name = COALESCE($4, updated_by_name),
+           updated_at = NOW()
        WHERE employee_id = $1 AND shop_id = $2 AND att_date = CURRENT_DATE
        RETURNING *`,
-      [req.familyEmployeeId, req.familyShopId]
+      [req.familyEmployeeId, req.familyShopId, actor.id, actor.name]
     );
     if (resRow.rowCount === 0) {
       return res.status(400).json({ success: false, message: 'Please check in first today.' });
@@ -667,8 +748,9 @@ export const checkOutFamilyAttendance = async (req, res) => {
     await query(
       `INSERT INTO hr_attendance_entries (
          shop_id, staff_key, family_employee_id, att_date, check_in_time, check_out_time,
-         check_in_ts, check_out_ts, status, late_minutes, early_exit_minutes, working_hours, overtime_hours, updated_at
-       ) VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+         check_in_ts, check_out_ts, status, late_minutes, early_exit_minutes, working_hours, overtime_hours,
+         created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
+       ) VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14, $15, NOW())
        ON CONFLICT (shop_id, staff_key, att_date)
        DO UPDATE SET
          check_out_time = EXCLUDED.check_out_time,
@@ -678,6 +760,8 @@ export const checkOutFamilyAttendance = async (req, res) => {
          working_hours = EXCLUDED.working_hours,
          overtime_hours = EXCLUDED.overtime_hours,
          status = EXCLUDED.status,
+         updated_by_id = COALESCE(EXCLUDED.updated_by_id, hr_attendance_entries.updated_by_id),
+         updated_by_name = COALESCE(EXCLUDED.updated_by_name, hr_attendance_entries.updated_by_name),
          updated_at = NOW()`,
       [
         req.familyShopId,
@@ -693,6 +777,8 @@ export const checkOutFamilyAttendance = async (req, res) => {
         metrics.early_exit_minutes,
         metrics.working_hours,
         metrics.overtime_hours,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -706,16 +792,48 @@ export const checkOutFamilyAttendance = async (req, res) => {
 export const createFamilyLeave = async (req, res) => {
   try {
     await ensureFamilyTables();
+    const actor = getAuditActor(req);
     const { leave_type, from_date, to_date, reason = '' } = req.body || {};
     if (!leave_type || !from_date || !to_date) {
       return res.status(400).json({ success: false, message: 'Leave type, from date, and to date are required.' });
     }
     const insertRes = await query(
-      `INSERT INTO family_leaves (shop_id, employee_id, leave_type, from_date, to_date, reason)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO family_leaves (
+         shop_id, employee_id, leave_type, from_date, to_date, reason,
+         created_by_id, created_by_name, updated_by_id, updated_by_name
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $7, $8)
        RETURNING *`,
-      [req.familyShopId, req.familyEmployeeId, String(leave_type).trim(), from_date, to_date, String(reason || '').trim()]
+      [
+        req.familyShopId,
+        req.familyEmployeeId,
+        String(leave_type).trim(),
+        from_date,
+        to_date,
+        String(reason || '').trim(),
+        actor.id,
+        actor.name,
+      ]
     );
+    const empInfo = await query(`SELECT full_name FROM family_employees WHERE id = $1`, [req.familyEmployeeId]);
+    const empName = empInfo.rows[0]?.full_name || `Staff #${req.familyEmployeeId}`;
+    await emitFmsDomainEvent({
+      shopId: req.familyShopId,
+      eventKey: `hr-leave-req-${insertRes.rows[0].id}`,
+      eventType: 'LEAVE_GATEPASS_REQUESTED',
+      payload: {
+        module_key: 'hr',
+        entity_type: 'LEAVE',
+        entity_id: String(insertRes.rows[0].id),
+        entity_ref: `LV-${insertRes.rows[0].id}`,
+        category: String(leave_type).trim(),
+        origin_type: 'HR',
+        title: `Leave Request (${leave_type}): ${empName}`,
+        summary: `${from_date} to ${to_date}${reason ? ` • ${String(reason).trim()}` : ''}`,
+        deep_link: '/hr?tab=leave',
+      },
+      actor: { userId: `fam-${req.familyEmployeeId}`, full_name: empName },
+    }).catch(() => {});
     res.status(201).json({ success: true, leave: insertRes.rows[0] });
   } catch (err) {
     console.error('[createFamilyLeave Error]:', err);
@@ -726,13 +844,17 @@ export const createFamilyLeave = async (req, res) => {
 export const createFamilyGatepass = async (req, res) => {
   try {
     await ensureFamilyTables();
+    const actor = getAuditActor(req);
     const { purpose, out_time, expected_return_time, reason = '' } = req.body || {};
     if (!purpose || !out_time || !expected_return_time) {
       return res.status(400).json({ success: false, message: 'Purpose, out time, and expected return time are required.' });
     }
     const insertRes = await query(
-      `INSERT INTO family_gatepasses (shop_id, employee_id, purpose, out_time, expected_return_time, reason)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO family_gatepasses (
+         shop_id, employee_id, purpose, out_time, expected_return_time, reason,
+         created_by_id, created_by_name, updated_by_id, updated_by_name
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $7, $8)
        RETURNING *`,
       [
         req.familyShopId,
@@ -741,8 +863,29 @@ export const createFamilyGatepass = async (req, res) => {
         String(out_time).trim(),
         String(expected_return_time).trim(),
         String(reason || '').trim(),
+        actor.id,
+        actor.name,
       ]
     );
+    const empInfo = await query(`SELECT full_name FROM family_employees WHERE id = $1`, [req.familyEmployeeId]);
+    const empName = empInfo.rows[0]?.full_name || `Staff #${req.familyEmployeeId}`;
+    await emitFmsDomainEvent({
+      shopId: req.familyShopId,
+      eventKey: `hr-gp-req-${insertRes.rows[0].id}`,
+      eventType: 'LEAVE_GATEPASS_REQUESTED',
+      payload: {
+        module_key: 'hr',
+        entity_type: 'GATEPASS',
+        entity_id: String(insertRes.rows[0].id),
+        entity_ref: `GP-${insertRes.rows[0].id}`,
+        category: String(purpose).trim(),
+        origin_type: 'HR',
+        title: `Gate-Pass Request (${purpose}): ${empName}`,
+        summary: `Out ${out_time} • Return ${expected_return_time}${reason ? ` • ${String(reason).trim()}` : ''}`,
+        deep_link: '/hr?tab=gatepass',
+      },
+      actor: { userId: `fam-${req.familyEmployeeId}`, full_name: empName },
+    }).catch(() => {});
     res.status(201).json({ success: true, gatepass: insertRes.rows[0] });
   } catch (err) {
     console.error('[createFamilyGatepass Error]:', err);
@@ -844,23 +987,51 @@ export const upsertShopFamilyEmployee = async (req, res) => {
       (r) => String(r.mobile_number).trim() === cleanMobile || (normNew && normalizeMobile(r.mobile_number) === normNew)
     );
 
+    const actor = getAuditActor(req);
     const pinHash = hashPin(pin);
     let savedRow;
     if (existingMatch) {
       const upd = await query(
         `UPDATE family_employees
-         SET full_name = $1, mobile_number = $2, designation = $3, department = $4, pin_hash = $5, is_active = TRUE
-         WHERE id = $6 AND shop_id = $7
-         RETURNING id, full_name, mobile_number, designation, department, is_active, created_at`,
-        [String(full_name).trim(), cleanMobile, String(designation || 'Staff').trim(), cleanDept, pinHash, existingMatch.id, req.shopId]
+         SET full_name = $1, mobile_number = $2, designation = $3, department = $4, pin_hash = $5, is_active = TRUE,
+             updated_by_id = COALESCE($6, updated_by_id),
+             updated_by_name = COALESCE($7, updated_by_name),
+             updated_at = NOW()
+         WHERE id = $8 AND shop_id = $9
+         RETURNING id, full_name, mobile_number, designation, department, is_active,
+                   created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at`,
+        [
+          String(full_name).trim(),
+          cleanMobile,
+          String(designation || 'Staff').trim(),
+          cleanDept,
+          pinHash,
+          actor.id,
+          actor.name,
+          existingMatch.id,
+          req.shopId,
+        ]
       );
       savedRow = upd.rows[0];
     } else {
       const ins = await query(
-        `INSERT INTO family_employees (shop_id, full_name, mobile_number, designation, department, pin_hash)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, full_name, mobile_number, designation, department, is_active, created_at`,
-        [req.shopId, String(full_name).trim(), cleanMobile, String(designation || 'Staff').trim(), cleanDept, pinHash]
+        `INSERT INTO family_employees (
+           shop_id, full_name, mobile_number, designation, department, pin_hash,
+           created_by_id, created_by_name, updated_by_id, updated_by_name
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $7, $8)
+         RETURNING id, full_name, mobile_number, designation, department, is_active,
+                   created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at`,
+        [
+          req.shopId,
+          String(full_name).trim(),
+          cleanMobile,
+          String(designation || 'Staff').trim(),
+          cleanDept,
+          pinHash,
+          actor.id,
+          actor.name,
+        ]
       );
       savedRow = ins.rows[0];
     }
@@ -882,12 +1053,19 @@ export const upsertShopFamilyEmployee = async (req, res) => {
 export const updateShopFamilyEmployeeStatus = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const { id } = req.params;
     const nextActive = req.body?.is_active !== undefined ? Boolean(req.body.is_active) : false;
     const updated = await query(
-      `UPDATE family_employees SET is_active = $1 WHERE id = $2 AND shop_id = $3
-       RETURNING id, full_name, mobile_number, designation, department, is_active`,
-      [nextActive, Number(id), req.shopId]
+      `UPDATE family_employees
+       SET is_active = $1,
+           updated_by_id = COALESCE($2, updated_by_id),
+           updated_by_name = COALESCE($3, updated_by_name),
+           updated_at = NOW()
+       WHERE id = $4 AND shop_id = $5
+       RETURNING id, full_name, mobile_number, designation, department, is_active,
+                 created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at`,
+      [nextActive, actor.id, actor.name, Number(id), req.shopId]
     );
     if (updated.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Employee record not found' });
@@ -905,7 +1083,8 @@ export const getShopHrOverview = async (req, res) => {
     const shopId = req.shopId;
 
     const leavesRes = await query(
-      `SELECT l.id, l.employee_id, l.leave_type, l.from_date, l.to_date, l.reason, l.status, l.hr_remarks, l.created_at,
+      `SELECT l.id, l.employee_id, l.leave_type, l.from_date, l.to_date, l.reason, l.status, l.hr_remarks,
+              l.created_by_id, l.created_by_name, l.created_at, l.updated_by_id, l.updated_by_name, l.updated_at,
               e.full_name, e.mobile_number, e.designation
        FROM family_leaves l
        JOIN family_employees e ON e.id = l.employee_id
@@ -915,7 +1094,8 @@ export const getShopHrOverview = async (req, res) => {
     );
 
     const gateRes = await query(
-      `SELECT g.id, g.employee_id, g.purpose, g.out_time, g.expected_return_time, g.reason, g.status, g.hr_remarks, g.created_at,
+      `SELECT g.id, g.employee_id, g.purpose, g.out_time, g.expected_return_time, g.reason, g.status, g.hr_remarks,
+              g.created_by_id, g.created_by_name, g.created_at, g.updated_by_id, g.updated_by_name, g.updated_at,
               e.full_name, e.mobile_number, e.designation
        FROM family_gatepasses g
        JOIN family_employees e ON e.id = g.employee_id
@@ -926,6 +1106,7 @@ export const getShopHrOverview = async (req, res) => {
 
     const attRes = await query(
       `SELECT a.id, a.employee_id, a.att_date, a.check_in, a.check_out, a.status,
+              a.created_by_id, a.created_by_name, a.created_at, a.updated_by_id, a.updated_by_name, a.updated_at,
               e.full_name, e.mobile_number, e.designation
        FROM family_attendance a
        JOIN family_employees e ON e.id = a.employee_id
@@ -951,17 +1132,32 @@ export { getShopHrOverview as getShopFamilyHrOverview };
 export const updateShopFamilyLeaveStatus = async (req, res) => {
   try {
     await ensureFamilyTables();
+    const actor = getAuditActor(req);
     const { id } = req.params;
     const { status, hr_remarks = '' } = req.body || {};
     const updated = await query(
       `UPDATE family_leaves
-       SET status = $1, hr_remarks = $2
+       SET status = $1, hr_remarks = $2,
+           updated_by_id = COALESCE($5, updated_by_id),
+           updated_by_name = COALESCE($6, updated_by_name),
+           updated_at = NOW()
        WHERE id = $3 AND shop_id = $4
        RETURNING *`,
-      [String(status || 'Pending').trim(), String(hr_remarks || '').trim(), Number(id), req.shopId]
+      [String(status || 'Pending').trim(), String(hr_remarks || '').trim(), Number(id), req.shopId, actor.id, actor.name]
     );
     if (updated.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Leave request not found' });
+    }
+    const normStatus = String(status || '').toUpperCase();
+    if (normStatus === 'APPROVED' || normStatus === 'REJECTED') {
+      await resolveGatesForEntity({
+        shopId: req.shopId,
+        entityType: 'LEAVE',
+        entityId: String(id),
+        status: normStatus,
+        remarks: hr_remarks,
+        user: req.user,
+      }).catch(() => {});
     }
     res.json({ success: true, leave: updated.rows[0] });
   } catch (err) {
@@ -973,17 +1169,32 @@ export const updateShopFamilyLeaveStatus = async (req, res) => {
 export const updateShopFamilyGatepassStatus = async (req, res) => {
   try {
     await ensureFamilyTables();
+    const actor = getAuditActor(req);
     const { id } = req.params;
     const { status, hr_remarks = '' } = req.body || {};
     const updated = await query(
       `UPDATE family_gatepasses
-       SET status = $1, hr_remarks = $2
+       SET status = $1, hr_remarks = $2,
+           updated_by_id = COALESCE($5, updated_by_id),
+           updated_by_name = COALESCE($6, updated_by_name),
+           updated_at = NOW()
        WHERE id = $3 AND shop_id = $4
        RETURNING *`,
-      [String(status || 'Pending').trim(), String(hr_remarks || '').trim(), Number(id), req.shopId]
+      [String(status || 'Pending').trim(), String(hr_remarks || '').trim(), Number(id), req.shopId, actor.id, actor.name]
     );
     if (updated.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Gatepass not found' });
+    }
+    const normStatus = String(status || '').toUpperCase();
+    if (normStatus === 'APPROVED' || normStatus === 'REJECTED') {
+      await resolveGatesForEntity({
+        shopId: req.shopId,
+        entityType: 'GATEPASS',
+        entityId: String(id),
+        status: normStatus,
+        remarks: hr_remarks,
+        user: req.user,
+      }).catch(() => {});
     }
     res.json({ success: true, gatepass: updated.rows[0] });
   } catch (err) {
@@ -995,14 +1206,18 @@ export const updateShopFamilyGatepassStatus = async (req, res) => {
 export const updateShopFamilyAttendanceStatus = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const { id } = req.params;
     const status = canonicalizeAttendanceStatus(req.body?.status || 'Present');
     const updated = await query(
       `UPDATE family_attendance
-       SET status = $1
+       SET status = $1,
+           updated_by_id = COALESCE($4, updated_by_id),
+           updated_by_name = COALESCE($5, updated_by_name),
+           updated_at = NOW()
        WHERE id = $2 AND shop_id = $3
        RETURNING *`,
-      [status, Number(id), req.shopId]
+      [status, Number(id), req.shopId, actor.id, actor.name]
     );
     if (updated.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Attendance record not found' });
@@ -1010,9 +1225,13 @@ export const updateShopFamilyAttendanceStatus = async (req, res) => {
     const rec = updated.rows[0];
     const attDate = new Date(rec.att_date).toISOString().slice(0, 10);
     await query(
-      `UPDATE hr_attendance_entries SET status = $1, updated_at = NOW()
+      `UPDATE hr_attendance_entries
+       SET status = $1,
+           updated_by_id = COALESCE($5, updated_by_id),
+           updated_by_name = COALESCE($6, updated_by_name),
+           updated_at = NOW()
        WHERE shop_id = $2 AND staff_key = $3 AND att_date = $4::date`,
-      [status, req.shopId, `fam-${rec.employee_id}`, attDate]
+      [status, req.shopId, `fam-${rec.employee_id}`, attDate, actor.id, actor.name]
     );
     res.json({ success: true, record: rec });
   } catch (err) {
@@ -1062,9 +1281,13 @@ export const updateShopHrShiftConfig = async (req, res) => {
     const halfDayHours = Math.max(0.5, Math.min(12, Number(body.half_day_hours ?? DEFAULT_SHIFT_CONFIG.half_day_hours) || 4.5));
     const weeklyOffDay = Math.max(0, Math.min(6, Number(body.weekly_off_day ?? DEFAULT_SHIFT_CONFIG.weekly_off_day) || 0));
 
+    const actor = getAuditActor(req);
     const saved = await query(
-      `INSERT INTO hr_shift_configs (shop_id, staff_key, shift_start, shift_end, grace_minutes, half_day_hours, weekly_off_day, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+      `INSERT INTO hr_shift_configs (
+         shop_id, staff_key, shift_start, shift_end, grace_minutes, half_day_hours, weekly_off_day,
+         created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $8, $9, NOW())
        ON CONFLICT (shop_id, staff_key)
        DO UPDATE SET
          shift_start = EXCLUDED.shift_start,
@@ -1072,9 +1295,11 @@ export const updateShopHrShiftConfig = async (req, res) => {
          grace_minutes = EXCLUDED.grace_minutes,
          half_day_hours = EXCLUDED.half_day_hours,
          weekly_off_day = EXCLUDED.weekly_off_day,
+         updated_by_id = COALESCE(EXCLUDED.updated_by_id, hr_shift_configs.updated_by_id),
+         updated_by_name = COALESCE(EXCLUDED.updated_by_name, hr_shift_configs.updated_by_name),
          updated_at = NOW()
        RETURNING *`,
-      [req.shopId, staffKey, shiftStart, shiftEnd, graceMinutes, halfDayHours, weeklyOffDay]
+      [req.shopId, staffKey, shiftStart, shiftEnd, graceMinutes, halfDayHours, weeklyOffDay, actor.id, actor.name]
     );
     res.json({ success: true, shift_config: saved.rows[0] });
   } catch (err) {
@@ -1122,6 +1347,12 @@ export const getShopHrDailyAttendance = async (req, res) => {
         overtime_hours: Number(existing?.overtime_hours || 0),
         remarks: existing?.remarks || '',
         is_marked: Boolean(existing),
+        created_by_id: existing?.created_by_id || null,
+        created_by_name: existing?.created_by_name || null,
+        created_at: existing?.created_at || null,
+        updated_by_id: existing?.updated_by_id || null,
+        updated_by_name: existing?.updated_by_name || null,
+        updated_at: existing?.updated_at || null,
         shift,
       };
     });
@@ -1158,6 +1389,7 @@ export const getShopHrDailyAttendance = async (req, res) => {
 export const upsertShopHrDailyAttendance = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const shopId = req.shopId;
     const {
       staff_key,
@@ -1192,8 +1424,9 @@ export const upsertShopHrDailyAttendance = async (req, res) => {
     const saved = await query(
       `INSERT INTO hr_attendance_entries (
          shop_id, staff_key, family_employee_id, att_date, check_in_time, check_out_time,
-         status, late_minutes, early_exit_minutes, working_hours, overtime_hours, remarks, updated_at
-       ) VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+         status, late_minutes, early_exit_minutes, working_hours, overtime_hours, remarks,
+         created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
+       ) VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $13, $14, NOW())
        ON CONFLICT (shop_id, staff_key, att_date)
        DO UPDATE SET
          check_in_time = EXCLUDED.check_in_time,
@@ -1204,6 +1437,8 @@ export const upsertShopHrDailyAttendance = async (req, res) => {
          working_hours = EXCLUDED.working_hours,
          overtime_hours = EXCLUDED.overtime_hours,
          remarks = EXCLUDED.remarks,
+         updated_by_id = COALESCE(EXCLUDED.updated_by_id, hr_attendance_entries.updated_by_id),
+         updated_by_name = COALESCE(EXCLUDED.updated_by_name, hr_attendance_entries.updated_by_name),
          updated_at = NOW()
        RETURNING *`,
       [
@@ -1219,13 +1454,20 @@ export const upsertShopHrDailyAttendance = async (req, res) => {
         metrics.working_hours,
         metrics.overtime_hours,
         String(remarks || '').trim(),
+        actor.id,
+        actor.name,
       ]
     );
 
     if (staff.family_employee_id) {
       await query(
-        `UPDATE family_attendance SET status = $1 WHERE shop_id = $2 AND employee_id = $3 AND att_date = $4::date`,
-        [metrics.status, shopId, staff.family_employee_id, cleanDate]
+        `UPDATE family_attendance
+         SET status = $1,
+             updated_by_id = COALESCE($5, updated_by_id),
+             updated_by_name = COALESCE($6, updated_by_name),
+             updated_at = NOW()
+         WHERE shop_id = $2 AND employee_id = $3 AND att_date = $4::date`,
+        [metrics.status, shopId, staff.family_employee_id, cleanDate, actor.id, actor.name]
       );
     }
 
@@ -1239,6 +1481,7 @@ export const upsertShopHrDailyAttendance = async (req, res) => {
 export const markAllShopAttendancePresent = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const shopId = req.shopId;
     const cleanDate = String(req.body?.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
     const { roster, shiftByKey, shopShift } = await loadShopRoster(shopId);
@@ -1255,16 +1498,29 @@ export const markAllShopAttendancePresent = async (req, res) => {
       await query(
         `INSERT INTO hr_attendance_entries (
            shop_id, staff_key, family_employee_id, att_date, check_in_time, check_out_time,
-           status, late_minutes, early_exit_minutes, working_hours, overtime_hours, remarks, updated_at
-         ) VALUES ($1, $2, $3, $4::date, $5, $6, 'Present', 0, 0, $7, 0, 'Bulk Marked Present', NOW())
+           status, late_minutes, early_exit_minutes, working_hours, overtime_hours, remarks,
+           created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
+         ) VALUES ($1, $2, $3, $4::date, $5, $6, 'Present', 0, 0, $7, 0, 'Bulk Marked Present', $8, $9, $8, $9, NOW())
          ON CONFLICT (shop_id, staff_key, att_date)
          DO UPDATE SET
            status = 'Present',
            check_in_time = CASE WHEN hr_attendance_entries.check_in_time = '' THEN EXCLUDED.check_in_time ELSE hr_attendance_entries.check_in_time END,
            check_out_time = CASE WHEN hr_attendance_entries.check_out_time = '' THEN EXCLUDED.check_out_time ELSE hr_attendance_entries.check_out_time END,
            working_hours = GREATEST(hr_attendance_entries.working_hours, EXCLUDED.working_hours),
+           updated_by_id = COALESCE(EXCLUDED.updated_by_id, hr_attendance_entries.updated_by_id),
+           updated_by_name = COALESCE(EXCLUDED.updated_by_name, hr_attendance_entries.updated_by_name),
            updated_at = NOW()`,
-        [shopId, staff.staff_key, staff.family_employee_id || null, cleanDate, shift.shift_start, shift.shift_end, metrics.working_hours]
+        [
+          shopId,
+          staff.staff_key,
+          staff.family_employee_id || null,
+          cleanDate,
+          shift.shift_start,
+          shift.shift_end,
+          metrics.working_hours,
+          actor.id,
+          actor.name,
+        ]
       );
       updatedCount += 1;
     }
@@ -1279,6 +1535,7 @@ export const markAllShopAttendancePresent = async (req, res) => {
 export const copyPreviousDayAttendance = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const shopId = req.shopId;
     const targetDate = String(req.body?.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
     const dObj = new Date(`${targetDate}T00:00:00Z`);
@@ -1307,8 +1564,9 @@ export const copyPreviousDayAttendance = async (req, res) => {
       await query(
         `INSERT INTO hr_attendance_entries (
            shop_id, staff_key, family_employee_id, att_date, check_in_time, check_out_time,
-           status, late_minutes, early_exit_minutes, working_hours, overtime_hours, remarks, updated_at
-         ) VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+           status, late_minutes, early_exit_minutes, working_hours, overtime_hours, remarks,
+           created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
+         ) VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $13, $14, NOW())
          ON CONFLICT (shop_id, staff_key, att_date)
          DO NOTHING`,
         [
@@ -1324,6 +1582,8 @@ export const copyPreviousDayAttendance = async (req, res) => {
           Number(prev.working_hours || 0),
           Number(prev.overtime_hours || 0),
           `Copied from ${prevDate}`,
+          actor.id,
+          actor.name,
         ]
       );
       copied += 1;
@@ -1439,6 +1699,7 @@ export const getShopHrPayrollSettings = async (req, res) => {
 export const updateShopHrPayrollSettings = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const b = req.body || {};
     const basis = ['CALENDAR_DAYS', 'FIXED_30', 'FIXED_26'].includes(b.working_days_basis)
       ? b.working_days_basis
@@ -1448,8 +1709,9 @@ export const updateShopHrPayrollSettings = async (req, res) => {
       `INSERT INTO hr_payroll_settings (
          shop_id, pf_enabled_default, pf_employee_rate, pf_employer_rate, pf_cap_enabled, pf_wage_ceiling,
          esi_enabled_default, esi_employee_rate, esi_employer_rate, esi_wage_ceiling,
-         pt_enabled_default, pt_default_amount, working_days_basis, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+         pt_enabled_default, pt_default_amount, working_days_basis,
+         created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14, $15, NOW())
        ON CONFLICT (shop_id)
        DO UPDATE SET
          pf_enabled_default = EXCLUDED.pf_enabled_default,
@@ -1464,6 +1726,8 @@ export const updateShopHrPayrollSettings = async (req, res) => {
          pt_enabled_default = EXCLUDED.pt_enabled_default,
          pt_default_amount = EXCLUDED.pt_default_amount,
          working_days_basis = EXCLUDED.working_days_basis,
+         updated_by_id = COALESCE(EXCLUDED.updated_by_id, hr_payroll_settings.updated_by_id),
+         updated_by_name = COALESCE(EXCLUDED.updated_by_name, hr_payroll_settings.updated_by_name),
          updated_at = NOW()
        RETURNING *`,
       [
@@ -1480,6 +1744,8 @@ export const updateShopHrPayrollSettings = async (req, res) => {
         b.pt_enabled_default !== undefined ? Boolean(b.pt_enabled_default) : true,
         Number(b.pt_default_amount ?? 200),
         basis,
+        actor.id,
+        actor.name,
       ]
     );
     res.json({ success: true, settings: saved.rows[0] });
@@ -1492,6 +1758,7 @@ export const updateShopHrPayrollSettings = async (req, res) => {
 export const upsertShopStaffSalaryStructure = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const shopId = req.shopId;
     const staffKey = String(req.params.staffKey || req.body?.staff_key || '').trim();
     if (!staffKey) {
@@ -1503,8 +1770,9 @@ export const upsertShopStaffSalaryStructure = async (req, res) => {
       `INSERT INTO hr_staff_salary_structures (
          shop_id, staff_key, basic_pay, hra, special_allowance, overtime_rate,
          pf_enabled, pf_cap_applied, esi_enabled, pt_enabled, pt_amount,
-         tds_monthly, advance_emi_default, uan_number, esi_number, pan_number, bank_account, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, NOW())
+         tds_monthly, advance_emi_default, uan_number, esi_number, pan_number, bank_account,
+         created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $18, $19, NOW())
        ON CONFLICT (shop_id, staff_key)
        DO UPDATE SET
          basic_pay = EXCLUDED.basic_pay,
@@ -1522,6 +1790,8 @@ export const upsertShopStaffSalaryStructure = async (req, res) => {
          esi_number = EXCLUDED.esi_number,
          pan_number = EXCLUDED.pan_number,
          bank_account = EXCLUDED.bank_account,
+         updated_by_id = COALESCE(EXCLUDED.updated_by_id, hr_staff_salary_structures.updated_by_id),
+         updated_by_name = COALESCE(EXCLUDED.updated_by_name, hr_staff_salary_structures.updated_by_name),
          updated_at = NOW()
        RETURNING *`,
       [
@@ -1542,6 +1812,8 @@ export const upsertShopStaffSalaryStructure = async (req, res) => {
         String(b.esi_number || '').trim(),
         String(b.pan_number || '').trim().toUpperCase(),
         String(b.bank_account || '').trim(),
+        actor.id,
+        actor.name,
       ]
     );
     res.json({ success: true, structure: saved.rows[0] });
@@ -1554,6 +1826,7 @@ export const upsertShopStaffSalaryStructure = async (req, res) => {
 export const generateShopMonthlyPayroll = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const shopId = req.shopId;
     const period = String(req.body?.period || new Date().toISOString().slice(0, 7)).slice(0, 7);
     if (!/^\d{4}-\d{2}$/.test(period)) {
@@ -1619,14 +1892,16 @@ export const generateShopMonthlyPayroll = async (req, res) => {
            basis_days, paid_days, lop_days, fixed_gross, earned_basic, earned_hra,
            earned_special_allowance, earned_gross, lop_deduction_info,
            overtime_hours, overtime_pay, pf_employee, pf_employer, esi_employee, esi_employer,
-           professional_tax, tds, advance_emi, late_deduction, total_deductions, updated_at
+           professional_tax, tds, advance_emi, late_deduction, total_deductions,
+           created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
          ) VALUES (
            $1, $2, $3, $4, $5,
            $6, $7, $8, $9, 'draft', COALESCE($10, 'BANK_TRANSFER'),
            $11, $12, $13, $14, $15, $16,
            $17, $18, $19,
            $20, $21, $22, $23, $24, $25,
-           $26, $27, $28, $29, $30, NOW()
+           $26, $27, $28, $29, $30,
+           $31, $32, $31, $32, NOW()
          )
          ON CONFLICT (shop_id, employee_key, period)
          DO UPDATE SET
@@ -1656,6 +1931,8 @@ export const generateShopMonthlyPayroll = async (req, res) => {
            late_deduction = EXCLUDED.late_deduction,
            total_deductions = EXCLUDED.total_deductions,
            status = 'draft',
+           updated_by_id = COALESCE(EXCLUDED.updated_by_id, hr_payroll.updated_by_id),
+           updated_by_name = COALESCE(EXCLUDED.updated_by_name, hr_payroll.updated_by_name),
            updated_at = NOW()`,
         [
           shopId,
@@ -1688,6 +1965,8 @@ export const generateShopMonthlyPayroll = async (req, res) => {
           calc.advance_emi,
           calc.late_deduction,
           calc.total_deductions,
+          actor.id,
+          actor.name,
         ]
       );
       generatedCount += 1;
@@ -1771,6 +2050,7 @@ export const getShopHrPayroll = async (req, res) => {
 export const upsertShopHrPayroll = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const shopId = req.shopId;
     const b = req.body || {};
     const {
@@ -1821,7 +2101,8 @@ export const upsertShopHrPayroll = async (req, res) => {
          basis_days, paid_days, lop_days, fixed_gross, earned_basic, earned_hra,
          earned_special_allowance, earned_gross, lop_deduction_info,
          overtime_hours, overtime_pay, pf_employee, pf_employer, esi_employee, esi_employer,
-         professional_tax, tds, advance_emi, late_deduction, total_deductions, remarks, updated_at
+         professional_tax, tds, advance_emi, late_deduction, total_deductions, remarks,
+         created_by_id, created_by_name, updated_by_id, updated_by_name, updated_at
        ) VALUES (
          $1, $2, $3, $4, $5,
          $6, $7, $8, $9, $10, $11,
@@ -1829,7 +2110,8 @@ export const upsertShopHrPayroll = async (req, res) => {
          $14, $15, $16, $17, $18, $19,
          $20, $21, $22,
          $23, $24, $25, $26, $27, $28,
-         $29, $30, $31, $32, $33, $34, NOW()
+         $29, $30, $31, $32, $33, $34,
+         $35, $36, $35, $36, NOW()
        )
        ON CONFLICT (shop_id, employee_key, period)
        DO UPDATE SET
@@ -1864,6 +2146,8 @@ export const upsertShopHrPayroll = async (req, res) => {
          late_deduction = EXCLUDED.late_deduction,
          total_deductions = EXCLUDED.total_deductions,
          remarks = EXCLUDED.remarks,
+         updated_by_id = COALESCE(EXCLUDED.updated_by_id, hr_payroll.updated_by_id),
+         updated_by_name = COALESCE(EXCLUDED.updated_by_name, hr_payroll.updated_by_name),
          updated_at = NOW()
        RETURNING *`,
       [
@@ -1901,11 +2185,13 @@ export const upsertShopHrPayroll = async (req, res) => {
         lateDed,
         totalDed,
         String(b.remarks || '').trim(),
+        actor.id,
+        actor.name,
       ]
     );
 
     const payrollRow = savedRes.rows[0];
-    await syncPayrollToAccounting(shopId, payrollRow);
+    await syncPayrollToAccounting(shopId, payrollRow, actor);
 
     res.json({ success: true, payroll: payrollRow });
   } catch (err) {
@@ -1917,6 +2203,7 @@ export const upsertShopHrPayroll = async (req, res) => {
 export const updateShopHrPayrollStatus = async (req, res) => {
   try {
     await ensureHrExtendedTables();
+    const actor = getAuditActor(req);
     const shopId = req.shopId;
     const { id } = req.params;
     const rawStatus = String(req.body?.status || '').toLowerCase();
@@ -1930,17 +2217,19 @@ export const updateShopHrPayrollStatus = async (req, res) => {
            payment_method = COALESCE($2, payment_method),
            approved_at = CASE WHEN $1 IN ('approved', 'paid') THEN COALESCE(approved_at, NOW()) ELSE NULL END,
            paid_at = CASE WHEN $1 = 'paid' THEN COALESCE(paid_at, NOW()) ELSE NULL END,
+           updated_by_id = COALESCE($5, updated_by_id),
+           updated_by_name = COALESCE($6, updated_by_name),
            updated_at = NOW()
        WHERE id = $3 AND shop_id = $4
        RETURNING *`,
-      [rawStatus, req.body?.payment_method ? String(req.body.payment_method) : null, Number(id), shopId]
+      [rawStatus, req.body?.payment_method ? String(req.body.payment_method) : null, Number(id), shopId, actor.id, actor.name]
     );
     if (updated.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Payroll record not found' });
     }
 
     const row = updated.rows[0];
-    await syncPayrollToAccounting(shopId, row);
+    await syncPayrollToAccounting(shopId, row, actor);
     res.json({ success: true, payroll: row });
   } catch (err) {
     console.error('[updateShopHrPayrollStatus Error]:', err);

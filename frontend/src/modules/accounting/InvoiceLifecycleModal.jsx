@@ -3,6 +3,7 @@ import { X, Printer, Edit3, RotateCcw, Trash2, Check, AlertCircle } from 'lucide
 import { apiRequest } from '../../services/api.js';
 import { useModulePermissions } from '../../hooks/usePermission.js';
 import { printAccountingVoucher, printDocument } from '../../utils/printDocument.js';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export const InvoiceLifecycleModal = ({ isOpen, onClose, invoice, activeShop, onUpdated }) => {
   const { canTab } = useModulePermissions('accounting');
@@ -161,6 +162,7 @@ export const InvoiceLifecycleModal = ({ isOpen, onClose, invoice, activeShop, on
             <p className="text-[11px] text-neutral-500">
               {invoice.created_at ? new Date(invoice.created_at).toLocaleString() : ''} • {invoice.party} ({invoice.mode})
             </p>
+            <AuditBadge variant="inline" record={invoice} className="mt-1" />
           </div>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 cursor-pointer">
             <X className="w-4 h-4" />

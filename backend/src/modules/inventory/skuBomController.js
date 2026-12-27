@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { query } from '../../database/db.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let skuBomTablesEnsured = false;
 
@@ -55,6 +56,8 @@ export const ensureSkuBomTables = async () => {
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS assigned_client_id INTEGER`);
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS assigned_client_code VARCHAR(40)`);
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS assigned_client_name VARCHAR(180)`);
+  await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS cad_files JSONB DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS source_design_request_id VARCHAR(36)`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS sku_bom_id VARCHAR(36)`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS cost_breakdown_snapshot JSONB`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS images JSONB DEFAULT '[]'::jsonb`);
@@ -80,6 +83,7 @@ export const ensureSkuBomTables = async () => {
   } catch {
     // storefront_customers may not exist yet during earliest init
   }
+  await ensureAuditColumnsForTables(['production_sku_boms', 'inventory_items']);
   skuBomTablesEnsured = true;
 };
 
@@ -281,8 +285,9 @@ export const backfillAllShopsJewellerySkus = async () => {
   return { total_created: totalCreated, total_linked: totalLinked };
 };
 
-export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
+export const upsertSharedSkuBomRecord = async ({ shopId, body = {}, user = null }) => {
   await ensureSkuBomTables();
+  const actor = getAuditActor(user);
   const {
     sku,
     item_name = '',
@@ -304,6 +309,8 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
     stone_bom = [],
     component_bom = [],
     images = [],
+    cad_files = [],
+    source_design_request_id = null,
     cost_breakdown_snapshot = null,
     is_active = true,
     is_public = true,
@@ -325,6 +332,8 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
     computeBomCostSnapshot({ net_wt, metal_rate_per_g, stone_bom, component_bom, labour_rate });
 
   const cleanImages = dedupeImages(images);
+  const cleanCadFiles = Array.isArray(cad_files) ? cad_files.filter(Boolean) : [];
+  const cleanSourceDesignReqId = source_design_request_id ? String(source_design_request_id).trim() : null;
   const resolvedPublic = is_public === undefined ? true : Boolean(is_public);
   let resolvedClientId = assigned_client_id ? Number(assigned_client_id) : null;
   let resolvedClientCode = assigned_client_code ? String(assigned_client_code).toUpperCase().trim() : null;
@@ -357,9 +366,11 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
     `INSERT INTO production_sku_boms (
        id, shop_id, sku, item_name, design_no, collection, category, metal, fineness, color, size,
        gross_wt, net_wt, comp_wt, fine_wt, wastage_pct, labour_rate, metal_rate_per_g, selling_price,
-       default_process_ids, stone_bom, component_bom, images, cost_breakdown_snapshot, is_active,
-       is_public, assigned_client_id, assigned_client_code, assigned_client_name, updated_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21::jsonb,$22::jsonb,$23::jsonb,$24::jsonb,$25,$26,$27,$28,$29,NOW())
+       default_process_ids, stone_bom, component_bom, images, cad_files, source_design_request_id,
+       cost_breakdown_snapshot, is_active,
+       is_public, assigned_client_id, assigned_client_code, assigned_client_name,
+       created_by_id, created_by_name, updated_at
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21::jsonb,$22::jsonb,$23::jsonb,$24::jsonb,$25,$26::jsonb,$27,$28,$29,$30,$31,$32,$33,NOW())
      ON CONFLICT (shop_id, sku)
      DO UPDATE SET item_name = EXCLUDED.item_name, design_no = EXCLUDED.design_no, collection = EXCLUDED.collection,
                    category = EXCLUDED.category, metal = EXCLUDED.metal, fineness = EXCLUDED.fineness, color = EXCLUDED.color, size = EXCLUDED.size,
@@ -369,12 +380,17 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
                    selling_price = CASE WHEN EXCLUDED.selling_price > 0 THEN EXCLUDED.selling_price ELSE production_sku_boms.selling_price END,
                    default_process_ids = EXCLUDED.default_process_ids,
                    stone_bom = EXCLUDED.stone_bom, component_bom = EXCLUDED.component_bom,
-                   images = EXCLUDED.images, cost_breakdown_snapshot = EXCLUDED.cost_breakdown_snapshot,
+                   images = EXCLUDED.images,
+                   cad_files = CASE WHEN jsonb_array_length(COALESCE(EXCLUDED.cad_files, '[]'::jsonb)) > 0 THEN EXCLUDED.cad_files ELSE production_sku_boms.cad_files END,
+                   source_design_request_id = COALESCE(EXCLUDED.source_design_request_id, production_sku_boms.source_design_request_id),
+                   cost_breakdown_snapshot = EXCLUDED.cost_breakdown_snapshot,
                    is_active = EXCLUDED.is_active,
                    is_public = EXCLUDED.is_public,
                    assigned_client_id = EXCLUDED.assigned_client_id,
                    assigned_client_code = EXCLUDED.assigned_client_code,
                    assigned_client_name = EXCLUDED.assigned_client_name,
+                   updated_by_id = EXCLUDED.created_by_id,
+                   updated_by_name = EXCLUDED.created_by_name,
                    updated_at = NOW()
      RETURNING *`,
     [
@@ -401,12 +417,16 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
       JSON.stringify(stone_bom),
       JSON.stringify(component_bom),
       JSON.stringify(cleanImages),
+      JSON.stringify(cleanCadFiles),
+      cleanSourceDesignReqId,
       JSON.stringify(snapshot),
       Boolean(is_active),
       resolvedPublic,
       resolvedClientId,
       resolvedClientCode,
       resolvedClientName,
+      actor.id,
+      actor.name,
     ]
   );
 
@@ -423,6 +443,8 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
          assigned_client_id = $6,
          assigned_client_code = $7,
          assigned_client_name = $8,
+         updated_by_id = $11,
+         updated_by_name = $12,
          updated_at = NOW()
      WHERE shop_id = $9 AND UPPER(TRIM(sku)) = UPPER(TRIM($10))
      RETURNING id`,
@@ -437,6 +459,8 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
       resolvedClientName,
       shopId,
       cleanSku,
+      actor.id,
+      actor.name,
     ]
   );
 
@@ -452,8 +476,9 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
         id, shop_id, sku, name, category, image_url, images, cost_price, selling_price,
         current_stock, minimum_stock, unit, status, metal_type, purity,
         gross_weight, net_weight, sku_bom_id, cost_breakdown_snapshot,
-        is_public, assigned_client_id, assigned_client_code, assigned_client_name
-      ) VALUES ($1,$2,$3,$4,'Jewellery',$5,$6::jsonb,$7,$8,$9,1,'pcs',$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20)`,
+        is_public, assigned_client_id, assigned_client_code, assigned_client_name,
+        created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,'Jewellery',$5,$6::jsonb,$7,$8,$9,1,'pcs',$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21,$22)`,
       [
         newInvId,
         shopId,
@@ -475,6 +500,8 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
         resolvedClientId,
         resolvedClientCode,
         resolvedClientName,
+        actor.id,
+        actor.name,
       ]
     );
     linkedInventoryId = newInvId;
@@ -486,6 +513,42 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {} }) => {
       [linkedInventoryId, bom.id, shopId]
     );
     bom.inventory_item_id = linkedInventoryId;
+  }
+
+  if (cleanSourceDesignReqId) {
+    try {
+      const drUpd = await query(
+        `UPDATE design_requests
+         SET resulting_sku_id = $1,
+             resulting_sku = $2,
+             updated_by_id = $3,
+             updated_by_name = $4,
+             updated_at = NOW()
+         WHERE id = $5 AND shop_id = $6
+         RETURNING id, current_stage, rework_count`,
+        [bom.id, bom.sku, actor.id, actor.name, cleanSourceDesignReqId, shopId]
+      );
+      if (drUpd.rowCount > 0) {
+        await query(
+          `INSERT INTO design_request_history (
+             id, shop_id, request_id, action_type, from_stage, to_stage, rework_cycle, remarks,
+             created_by_id, created_by_name, updated_by_id, updated_by_name
+           ) VALUES ($1,$2,$3,'SKU_BOM_CREATED',$4,$4,$5,$6,$7,$8,$7,$8)`,
+          [
+            crypto.randomUUID(),
+            shopId,
+            cleanSourceDesignReqId,
+            drUpd.rows[0].current_stage,
+            Number(drUpd.rows[0].rework_count || 0),
+            `Created shared SKU & BOM: ${bom.sku}`,
+            actor.id,
+            actor.name,
+          ]
+        );
+      }
+    } catch {
+      // ignore if design_requests not yet initialized
+    }
   }
 
   return bom;
@@ -598,7 +661,7 @@ export const backfillShopSkuBoms = async (req, res, next) => {
 export const saveShopSkuBom = async (req, res, next) => {
   try {
     const canSeeNames = isClientPiiAuthorized(req.user);
-    const bom = await upsertSharedSkuBomRecord({ shopId: req.shopId, body: req.body || {} });
+    const bom = await upsertSharedSkuBomRecord({ shopId: req.shopId, body: req.body || {}, user: req.user });
     res.json({ success: true, bom: maskClientNameForRole(bom, canSeeNames) });
   } catch (err) {
     if (err.message === 'SKU is required.') {

@@ -2,7 +2,9 @@ import { query } from '../../database/db.js';
 import { ensureInventoryOpsTables } from './inventoryOpsController.js';
 import { ensureSkuBomTables } from './skuBomController.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
+import { emitFmsDomainEvent } from '../fms/fmsAutomationService.js';
 import { checkTabPermission } from '../../config/modulePermissionsConfig.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 const hasCategoryPermission = (user, category, action = 'view') => {
   if (!user) return false;
@@ -36,7 +38,7 @@ export const getInventoryItems = async (req, res) => {
       paramIndex++;
     }
 
-    if (status && ['IN_STOCK', 'LOW_STOCK', 'OUT_OF_STOCK'].includes(status)) {
+    if (status && ['IN_STOCK', 'LOW_STOCK', 'OUT_OF_STOCK', 'ON_APPROVAL'].includes(status)) {
       sql += ` AND status = $${paramIndex}`;
       params.push(status);
       paramIndex++;
@@ -48,7 +50,7 @@ export const getInventoryItems = async (req, res) => {
       paramIndex++;
     }
 
-    if (origin_type && ['PRODUCTION', 'PURCHASE', 'EXCHANGE', 'OPENING'].includes(String(origin_type).toUpperCase())) {
+    if (origin_type && ['PRODUCTION', 'PURCHASE', 'APPROVAL', 'EXCHANGE', 'OPENING'].includes(String(origin_type).toUpperCase())) {
       sql += ` AND UPPER(COALESCE(origin_type, 'OPENING')) = $${paramIndex}`;
       params.push(String(origin_type).toUpperCase());
       paramIndex++;
@@ -108,6 +110,7 @@ export const getInventoryStats = async (req, res) => {
         COUNT(*) FILTER (WHERE category = 'Stones') as stones_count,
         COUNT(*) FILTER (WHERE status = 'LOW_STOCK') as low_stock_count,
         COUNT(*) FILTER (WHERE status = 'OUT_OF_STOCK') as out_of_stock_count,
+        COUNT(*) FILTER (WHERE status = 'ON_APPROVAL' OR COALESCE(approval_reserved_qty, 0) > 0) as on_approval_count,
         COALESCE(SUM(current_stock * selling_price), 0) as total_valuation,
         COALESCE(SUM(current_stock * cost_price), 0) as total_cost_valuation,
         COALESCE(SUM(current_stock), 0) as total_units
@@ -125,6 +128,7 @@ export const getInventoryStats = async (req, res) => {
         stones_count: parseInt(s.stones_count, 10),
         low_stock_count: parseInt(s.low_stock_count, 10),
         out_of_stock_count: parseInt(s.out_of_stock_count, 10),
+        on_approval_count: parseInt(s.on_approval_count || 0, 10),
         total_valuation: parseFloat(s.total_valuation),
         total_cost_valuation: parseFloat(s.total_cost_valuation),
         total_units: parseFloat(s.total_units),
@@ -219,6 +223,7 @@ export const createInventoryItem = async (req, res) => {
 
     await ensureInventoryOpsTables();
     await ensureSkuBomTables();
+    await ensureAuditColumnsForTables(['inventory_items']);
     await query(`ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_category_check`);
 
     const {
@@ -244,7 +249,7 @@ export const createInventoryItem = async (req, res) => {
       origin_job_no = null,
     } = req.body || {};
 
-    const cleanOriginType = ['PRODUCTION', 'PURCHASE', 'EXCHANGE', 'OPENING'].includes(String(origin_type || '').toUpperCase())
+    const cleanOriginType = ['PRODUCTION', 'PURCHASE', 'APPROVAL', 'EXCHANGE', 'OPENING'].includes(String(origin_type || '').toUpperCase())
       ? String(origin_type).toUpperCase()
       : 'OPENING';
 
@@ -266,6 +271,7 @@ export const createInventoryItem = async (req, res) => {
       status = 'LOW_STOCK';
     }
 
+    const actor = getAuditActor(req);
     const itemId = `item-${Date.now()}`;
 
     const insertSql = `
@@ -277,7 +283,7 @@ export const createInventoryItem = async (req, res) => {
         barcode_value, rfid_tag_id, tag_type, vault_location,
         lot_code, is_parcel, pcs_balance, carat_balance, avg_rate_per_ct, sku_bom_id,
         is_public, assigned_client_id, assigned_client_code, assigned_client_name,
-        origin_type, origin_ref, origin_job_no
+        origin_type, origin_ref, origin_job_no, created_by_id, created_by_name
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8::jsonb,
         $9, $10, $11, $12, $13, $14,
@@ -286,7 +292,7 @@ export const createInventoryItem = async (req, res) => {
         $29, $30, $31, $32,
         $33, $34, $35, $36, $37, $38,
         $39, $40, $41, $42,
-        $43, $44, $45
+        $43, $44, $45, $46, $47
       ) RETURNING *
     `;
 
@@ -355,6 +361,8 @@ export const createInventoryItem = async (req, res) => {
       cleanOriginType,
       origin_ref ? String(origin_ref).trim() : null,
       origin_job_no ? String(origin_job_no).replace(/^JOB-/i, '').trim() : null,
+      actor.id,
+      actor.name,
     ];
 
     const result = await query(insertSql, values);
@@ -366,6 +374,28 @@ export const createInventoryItem = async (req, res) => {
          WHERE id = $2 AND shop_id = $3`,
         [itemId, sku_bom_id, shopId]
       );
+    }
+
+    if (stockNum > 0) {
+      await emitFmsDomainEvent({
+        shopId,
+        eventKey: `inv-in-item-${itemId}`,
+        eventType: 'INVENTORY_STOCK_IN',
+        payload: {
+          module_key: 'inventory',
+          entity_type: 'INVENTORY_ITEM',
+          entity_id: itemId,
+          entity_ref: sku.toUpperCase().trim(),
+          category,
+          origin_type: cleanOriginType,
+          value_amount: stockNum * (parseFloat(cost_price) || parseFloat(selling_price) || 0),
+          weight_g: (parseFloat(gross_weight) || parseFloat(carat_weight) || 0) * stockNum,
+          title: `New Stock IN (${category}): ${sku.toUpperCase().trim()}`,
+          summary: `${name.trim()} • ${stockNum} ${unit || 'pcs'} • Origin: ${cleanOriginType}`,
+          deep_link: `/inventory?tab=${encodeURIComponent(category)}`,
+        },
+        actor: req.user,
+      }).catch(() => {});
     }
 
     res.status(201).json({
@@ -424,8 +454,11 @@ export const updateInventoryItem = async (req, res) => {
 
     const curStock = current_stock !== undefined ? parseFloat(current_stock) : parseFloat(existingResult.rows[0].current_stock);
     const minStock = minimum_stock !== undefined ? parseFloat(minimum_stock) : parseFloat(existingResult.rows[0].minimum_stock);
+    const reservedQty = parseFloat(existingResult.rows[0].approval_reserved_qty || 0);
     let status = 'IN_STOCK';
-    if (curStock <= 0) {
+    if (curStock <= 0 && reservedQty > 0) {
+      status = 'ON_APPROVAL';
+    } else if (curStock <= 0) {
       status = 'OUT_OF_STOCK';
     } else if (curStock <= minStock) {
       status = 'LOW_STOCK';
@@ -441,6 +474,9 @@ export const updateInventoryItem = async (req, res) => {
             )
           )
         : null;
+
+    await ensureAuditColumnsForTables(['inventory_items']);
+    const actor = getAuditActor(req);
 
     const updateSql = `
       UPDATE inventory_items SET
@@ -485,6 +521,8 @@ export const updateInventoryItem = async (req, res) => {
         origin_type = COALESCE($41, origin_type),
         origin_ref = COALESCE($42, origin_ref),
         origin_job_no = COALESCE($43, origin_job_no),
+        updated_by_id = $44,
+        updated_by_name = $45,
         updated_at = NOW()
       WHERE id = $24 AND shop_id = $25
       RETURNING *
@@ -531,11 +569,13 @@ export const updateInventoryItem = async (req, res) => {
       req.body?.assigned_client_id !== undefined ? (req.body.assigned_client_id ? Number(req.body.assigned_client_id) : null) : null,
       req.body?.assigned_client_code !== undefined ? (req.body.assigned_client_code ? String(req.body.assigned_client_code).toUpperCase().trim() : null) : null,
       req.body?.assigned_client_name !== undefined ? (req.body.assigned_client_name ? String(req.body.assigned_client_name).trim() : null) : null,
-      req.body?.origin_type && ['PRODUCTION', 'PURCHASE', 'EXCHANGE', 'OPENING'].includes(String(req.body.origin_type).toUpperCase())
+      req.body?.origin_type && ['PRODUCTION', 'PURCHASE', 'APPROVAL', 'EXCHANGE', 'OPENING'].includes(String(req.body.origin_type).toUpperCase())
         ? String(req.body.origin_type).toUpperCase()
         : null,
       req.body?.origin_ref !== undefined ? (req.body.origin_ref ? String(req.body.origin_ref).trim() : null) : null,
       req.body?.origin_job_no !== undefined ? (req.body.origin_job_no ? String(req.body.origin_job_no).replace(/^JOB-/i, '').trim() : null) : null,
+      actor.id,
+      actor.name,
     ];
 
     const result = await query(updateSql, values);

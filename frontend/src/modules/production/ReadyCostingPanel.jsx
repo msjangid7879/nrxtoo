@@ -40,6 +40,7 @@ import {
 import { printCostingTag, printCostingVoucher } from '../../utils/printDocument.js';
 import { PendingJobsPickerModal } from './PendingJobsPickerModal.jsx';
 import { CostingBottomWorkspace } from './CostingBottomWorkspace.jsx';
+import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
 
 const CURRENCY_OPTIONS = ['INR', 'USD', 'AED', 'EUR', 'GBP'];
 
@@ -380,6 +381,7 @@ export const ReadyCostingPanel = ({
       'Color', 'Size', 'Pcs', 'Gross Wt', 'Net Wt', 'Prod Loss Wt', 'Prod Loss%', 'Fine Wt', 'Comp Wt',
       'Tot Net Wt', 'Dia Wt', 'CS Wt', 'Stone Wt', 'Ghat Wt', 'Metal CRate', 'Metal CAmt', 'Metal Rate',
       'Metal Amt', 'Comp Labour Cost Amt', 'Total Cost', 'Selling Price',
+      ...AUDIT_CSV_HEADERS,
     ];
     const lines = rowsToExport.map((r) => [
       r._sno,
@@ -414,6 +416,7 @@ export const ReadyCostingPanel = ({
       Number(r.total_labour_cost ?? r.labour_amt ?? 0).toFixed(2),
       Number(r.total_cost || 0).toFixed(2),
       Number(r.selling_price || 0).toFixed(2),
+      ...getAuditCsvValues(r.created_by_name || r.updated_by_name ? r : voucher).map((v) => `"${String(v).replace(/"/g, '""')}"`),
     ]);
     const csv = [headers.join(','), ...lines.map((l) => l.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -1092,6 +1095,11 @@ export const ReadyCostingPanel = ({
             <Tag className="w-3.5 h-3.5 text-amber-700" />
             <span>Print Tag</span>
           </button>
+          {voucher.id && (
+            <div className="w-full mt-2">
+              <AuditBadge variant="footer" record={voucher} />
+            </div>
+          )}
 
           <button
             type="button"
@@ -1161,6 +1169,7 @@ export const ReadyCostingPanel = ({
                   <th className="py-3 px-3 text-right">Net / Fine Wt</th>
                   <th className="py-3 px-3 text-right">Total Cost</th>
                   <th className="py-3 px-3">Status</th>
+                  <th className="py-3 px-3">Audit</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -1196,6 +1205,9 @@ export const ReadyCostingPanel = ({
                         >
                           {v.inventory_posted ? 'POSTED' : 'DRAFT'}
                         </span>
+                      </td>
+                      <td className="py-3 px-3">
+                        <AuditBadge variant="table" record={v} />
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">

@@ -15,11 +15,15 @@ export const SaleModal = ({
   const { activeShop } = useAuth();
   const currency = activeShop?.currency_symbol || '₹';
 
-  const makeDefaultRow = (item) => ({
-    item_id: item?.id || (items[0]?.id || ''),
-    quantity: '1',
-    unit_price: item ? String(item.selling_price || 0) : String(items[0]?.selling_price || 0),
-  });
+  const sellableItems = items.filter((it) => Number(it.current_stock || 0) > 0);
+  const makeDefaultRow = (item) => {
+    const pick = item && Number(item.current_stock || 0) > 0 ? item : sellableItems[0] || items[0] || null;
+    return {
+      item_id: pick?.id || '',
+      quantity: '1',
+      unit_price: pick ? String(pick.selling_price || 0) : '0',
+    };
+  };
 
   const [rows, setRows] = useState(() => [makeDefaultRow(preselectedItem)]);
   const [clients, setClients] = useState([]);
@@ -253,11 +257,15 @@ export const SaleModal = ({
                         onChange={(e) => updateRow(idx, { item_id: e.target.value })}
                         className="w-full px-2.5 py-1.5 bg-white border border-neutral-200 rounded-lg"
                       >
-                        {items.map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.name} ({item.sku}) — Stock: {item.current_stock}
-                          </option>
-                        ))}
+                        {items.map((item) => {
+                          const availQty = Number(item.current_stock || 0);
+                          const isReserved = item.status === 'ON_APPROVAL' || Number(item.approval_reserved_qty || 0) > 0;
+                          return (
+                            <option key={item.id} value={item.id} disabled={availQty <= 0}>
+                              {item.name} ({item.sku}) — {availQty <= 0 && isReserved ? 'ON APPROVAL (Reserved)' : `Stock: ${item.current_stock}`}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
                     <div className="col-span-4 sm:col-span-2">

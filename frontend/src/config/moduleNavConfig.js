@@ -39,6 +39,8 @@ import {
   Coins,
   ListChecks,
   Calculator,
+  Zap,
+  BellRing,
 } from 'lucide-react';
 
 const resolveInventoryCategoryIcon = (typeObj) => {
@@ -125,6 +127,8 @@ export const MODULE_NAV_CONFIG = {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'runs', label: 'Flow Runs', icon: Play },
     { id: 'builder', label: 'Flow Builder', icon: GitBranch },
+    { id: 'triggers', label: 'Triggers & Actions', icon: Zap },
+    { id: 'approvals', label: 'Approvals & Alerts', icon: BellRing },
   ],
   ecommerce: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },

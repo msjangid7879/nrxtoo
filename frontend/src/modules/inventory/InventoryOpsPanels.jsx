@@ -3,6 +3,7 @@ import { QrCode, ArrowLeftRight, Coins, Check, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export const VAULT_LOCATIONS = [
   { id: 'MAIN_VAULT', label: 'Main Vault' },
@@ -405,11 +406,12 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
                 <th className="py-3 px-4">Counterparty</th>
                 <th className="py-3 px-4 text-right">Qty</th>
                 <th className="py-3 px-4">Notes</th>
+                <th className="py-3 px-4">Audit</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100">
               {transfers.length === 0 ? (
-                <tr><td colSpan={7} className="py-10 text-center text-neutral-400">No vault transfers recorded yet.</td></tr>
+                <tr><td colSpan={8} className="py-10 text-center text-neutral-400">No vault transfers recorded yet.</td></tr>
               ) : (
                 transfers.map((t) => (
                   <tr key={t.id} className="hover:bg-neutral-50">
@@ -424,6 +426,9 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
                     <td className="py-2.5 px-4 text-neutral-500">{t.counterparty_location}</td>
                     <td className="py-2.5 px-4 text-right font-mono font-semibold">{t.qty}</td>
                     <td className="py-2.5 px-4 text-neutral-500">{t.notes || '—'}</td>
+                    <td className="py-2.5 px-4">
+                      <AuditBadge variant="table" record={t} />
+                    </td>
                   </tr>
                 ))
               )}
@@ -572,12 +577,13 @@ export const OldGoldExchangePanel = ({ currency = '₹' }) => {
                 <th className="py-3 px-4 text-right">Fine Wt</th>
                 <th className="py-3 px-4 text-right">Value</th>
                 <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4">Audit</th>
                 <th className="py-3 px-4 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100">
               {records.length === 0 ? (
-                <tr><td colSpan={9} className="py-10 text-center text-neutral-400">No Old Gold exchange records yet.</td></tr>
+                <tr><td colSpan={10} className="py-10 text-center text-neutral-400">No Old Gold exchange records yet.</td></tr>
               ) : (
                 records.map((r) => (
                   <tr key={r.id} className="hover:bg-neutral-50">
@@ -595,6 +601,9 @@ export const OldGoldExchangePanel = ({ currency = '₹' }) => {
                       <span className="px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700 text-[10px] font-semibold">
                         {r.status}
                       </span>
+                    </td>
+                    <td className="py-2.5 px-4">
+                      <AuditBadge variant="table" record={r} />
                     </td>
                     <td className="py-2.5 px-4 text-right space-x-1">
                       {canUpdateOldGold && r.status !== 'SENT_TO_REFINERY' && (

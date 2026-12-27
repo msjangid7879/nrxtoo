@@ -12,6 +12,7 @@ import {
 import { useAuth } from '../context/AuthContext.jsx';
 import { AppLauncherModal } from './AppLauncherModal.jsx';
 import { HelpTicketModal } from './HelpTicketModal.jsx';
+import { NotificationBellMenu } from './NotificationBellMenu.jsx';
 import { LifeBuoy } from 'lucide-react';
 import { resolveMediaUrl } from '../utils/imageUrl.js';
 
@@ -110,8 +111,10 @@ export const TopNavBar = ({ currentModuleName, onOpenShopProfile }) => {
         )}
       </div>
 
-      {/* Right: 9-Dots App Switcher & Minimal User Menu */}
+      {/* Right: Alerts Bell, 9-Dots App Switcher & Minimal User Menu */}
       <div className="flex items-center gap-2 sm:gap-3">
+        <NotificationBellMenu />
+
         <div className="relative">
           <button
             onClick={() => setIsLauncherOpen(!isLauncherOpen)}

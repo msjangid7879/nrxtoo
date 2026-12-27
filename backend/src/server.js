@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { config } from './config/index.js';
 import { testConnection } from './database/db.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { ensureAllDomainAuditColumns, sanitizeAuditPayloadMiddleware } from './utils/auditTrail.js';
 
 import authRoutes from './modules/auth/authRoutes.js';
 import platformAdminRoutes from './modules/platformAdmin/platformAdminRoutes.js';
@@ -65,6 +66,7 @@ app.use(express.json({
   },
 }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+app.use(sanitizeAuditPayloadMiddleware);
 
 // Static uploads serving
 app.use('/uploads', express.static(uploadPath));
@@ -125,6 +127,9 @@ app.listen(PORT, async () => {
   console.log(`====================================================`);
 
   await testConnection();
+  ensureAllDomainAuditColumns().catch((err) =>
+    console.warn('[Audit Columns Init Warning]:', err.message)
+  );
   backfillAllShopsJewellerySkus().catch((err) =>
     console.warn('[SKU Backfill Warning]:', err.message)
   );

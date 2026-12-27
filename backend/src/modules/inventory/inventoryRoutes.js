@@ -33,6 +33,24 @@ import {
   createCatalogueShare,
   revokeCatalogueShare,
 } from './designCatalogueController.js';
+import {
+  listDesignRequests,
+  getDesignRequestTeam,
+  getDesignRequestDetail,
+  createDesignRequest,
+  assignCadRequest,
+  updateCadAssets,
+  advanceDesignStage,
+  decideDesignApproval,
+} from './designRequestsController.js';
+import {
+  listApprovalMemos,
+  listPendingInwardApprovals,
+  createApprovalMemo,
+  convertOutwardMemoToSale,
+  convertInwardApprovalsToPurchase,
+  returnApprovalItems,
+} from './approvalMemoController.js';
 import { authGuard } from '../../middleware/authGuard.js';
 import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
 
@@ -132,6 +150,112 @@ router.put(
 router.get('/catalogue-shares', requireTabPermission('inventory', 'DESIGN_MASTER', 'read'), listCatalogueShares);
 router.post('/catalogue-shares', requireTabPermission('inventory', 'DESIGN_MASTER', 'create'), createCatalogueShare);
 router.delete('/catalogue-shares/:id', requireTabPermission('inventory', 'DESIGN_MASTER', 'delete'), revokeCatalogueShare);
+
+// Design Pipeline / Requests & CAD HOD Workflow (mounted before /:id wildcard)
+router.get(
+  '/design-requests',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'read' },
+    { moduleKey: 'clients', tabKey: 'clients', action: 'read' },
+    { moduleKey: 'clients', tabKey: 'passport', action: 'read' },
+  ]),
+  listDesignRequests
+);
+router.get('/design-requests/team', requireTabPermission('inventory', 'DESIGN_MASTER', 'read'), getDesignRequestTeam);
+router.get('/design-requests/:id', requireTabPermission('inventory', 'DESIGN_MASTER', 'read'), getDesignRequestDetail);
+router.post(
+  '/design-requests',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'create' },
+    { moduleKey: 'clients', tabKey: 'clients', action: 'create' },
+    { moduleKey: 'clients', tabKey: 'messages', action: 'update' },
+  ]),
+  createDesignRequest
+);
+router.post('/design-requests/:id/cad-assign', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), assignCadRequest);
+router.patch('/design-requests/:id/cad-assets', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), updateCadAssets);
+router.post('/design-requests/:id/advance', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), advanceDesignStage);
+router.post('/design-requests/:id/decision', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), decideDesignApproval);
+
+// Bidirectional Approval / Memo Workflows (mounted before /:id wildcard)
+router.get(
+  '/approvals',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'SALES', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'Jewellery', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'Stones', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'STONE_REG', action: 'read' },
+    { moduleKey: 'accounting', tabKey: 'vouchers', action: 'read' },
+  ]),
+  listApprovalMemos
+);
+router.get(
+  '/approvals/pending-in',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'read' },
+    { moduleKey: 'accounting', tabKey: 'vouchers', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'Stones', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'Jewellery', action: 'read' },
+  ]),
+  listPendingInwardApprovals
+);
+router.post(
+  '/approvals',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'SALES', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'Jewellery', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'Stones', action: 'update' },
+    { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
+  ]),
+  createApprovalMemo
+);
+router.post(
+  '/approvals/:id/convert-sale',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'SALES', action: 'create' },
+    { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
+  ]),
+  convertOutwardMemoToSale
+);
+router.post(
+  '/approvals/convert-purchase',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'create' },
+    { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
+  ]),
+  convertInwardApprovalsToPurchase
+);
+router.post(
+  '/approvals/:id/convert-purchase',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'create' },
+    { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
+  ]),
+  convertInwardApprovalsToPurchase
+);
+router.post(
+  '/approvals/return',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'SALES', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'Jewellery', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'Stones', action: 'update' },
+  ]),
+  returnApprovalItems
+);
+router.post(
+  '/approvals/:id/return',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'SALES', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'Jewellery', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'Stones', action: 'update' },
+  ]),
+  returnApprovalItems
+);
+
 router.get('/:id', requireTabPermission('inventory', '__ANY_READ__', 'read'), getInventoryItemById);
 
 router.post('/', requireTabPermission('inventory', (req) => req.body?.category || 'Jewellery', 'create'), createInventoryItem);

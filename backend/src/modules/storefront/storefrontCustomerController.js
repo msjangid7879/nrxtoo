@@ -11,6 +11,7 @@ import {
   verifyRazorpayPaymentSignature,
 } from '../../utils/razorpayHelpers.js';
 import { linkPaidStorefrontOrderToAccounting } from '../payments/paymentsController.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'nrxtoo_dev_secret_key_change_me';
 
@@ -136,6 +137,7 @@ export const ensureStorefrontCustomerTables = async () => {
     `CREATE INDEX IF NOT EXISTS idx_stock_txns_shop_client ON stock_transactions (shop_id, client_id)`
   );
   await backfillMissingClientCodes();
+  await ensureAuditColumnsForTables(['storefront_customers', 'storefront_inquiries', 'storefront_orders']);
   tablesEnsured = true;
 };
 
@@ -995,7 +997,7 @@ export const getShopStorefrontCustomers = async (req, res) => {
 
     const customersRes = await query(
       `SELECT id, shop_id, client_code, full_name, email, user_id, phone, city, preference, client_source,
-              offer_note, offer_updated_at, created_at,
+              offer_note, offer_updated_at, created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at,
               (password_hash IS NOT NULL AND (COALESCE(user_id, '') <> '' OR COALESCE(email, '') <> '')) AS has_portal_credentials
        FROM storefront_customers
        WHERE shop_id = $1
@@ -1131,10 +1133,12 @@ export const createUnifiedClient = async (req, res) => {
 
     const passwordHash = password ? hashPassword(password) : null;
 
+    const actor = getAuditActor(req);
     const inserted = await query(
       `INSERT INTO storefront_customers (
-         shop_id, client_code, full_name, email, user_id, phone, city, preference, client_source, password_hash
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         shop_id, client_code, full_name, email, user_id, phone, city, preference, client_source, password_hash,
+         created_by_id, created_by_name
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
        RETURNING *`,
       [
         shopId,
@@ -1147,6 +1151,8 @@ export const createUnifiedClient = async (req, res) => {
         String(preference || '').trim() || null,
         String(client_source || 'OFFLINE').trim().toUpperCase(),
         passwordHash,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -1201,6 +1207,7 @@ export const updateUnifiedClient = async (req, res) => {
         ? String(full_name).trim()
         : cur.full_name;
 
+    const updActor = getAuditActor(req);
     const updated = await query(
       `UPDATE storefront_customers
        SET client_code = $1,
@@ -1208,7 +1215,10 @@ export const updateUnifiedClient = async (req, res) => {
            phone = COALESCE($3, phone),
            email = COALESCE($4, email),
            city = COALESCE($5, city),
-           preference = COALESCE($6, preference)
+           preference = COALESCE($6, preference),
+           updated_by_id = $9,
+           updated_by_name = $10,
+           updated_at = NOW()
        WHERE id = $7 AND shop_id = $8
        RETURNING *`,
       [
@@ -1220,6 +1230,8 @@ export const updateUnifiedClient = async (req, res) => {
         preference !== undefined ? (String(preference).trim() || null) : null,
         customerId,
         shopId,
+        updActor.id,
+        updActor.name,
       ]
     );
 
@@ -1607,12 +1619,13 @@ export const updateClientCredentials = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Password is required when setting credentials for the first time.' });
     }
 
+    const credActor = getAuditActor(req);
     const updated = await query(
       `UPDATE storefront_customers
-       SET user_id = $1, password_hash = $2
+       SET user_id = $1, password_hash = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW()
        WHERE id = $3 AND shop_id = $4
        RETURNING *`,
-      [nextUserId, nextPasswordHash, customerId, shopId]
+      [nextUserId, nextPasswordHash, customerId, shopId, credActor.id, credActor.name]
     );
 
     res.json({
@@ -1645,9 +1658,11 @@ export const createPublicStorefrontInquiry = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Message is required.' });
     }
 
+    const inqActorId = customer_id ? `client-${Number(customer_id)}` : null;
+    const inqActorName = String(customer_name).trim();
     const insertRes = await query(
-      `INSERT INTO storefront_inquiries (shop_id, customer_id, customer_name, email, phone, item_id, subject, message, reference_image)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO storefront_inquiries (shop_id, customer_id, customer_name, email, phone, item_id, subject, message, reference_image, created_by_id, created_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        RETURNING *`,
       [
         shop.id,
@@ -1659,6 +1674,8 @@ export const createPublicStorefrontInquiry = async (req, res) => {
         String(subject || '').trim(),
         String(message).trim(),
         String(reference_image || '').trim(),
+        inqActorId,
+        inqActorName,
       ]
     );
 
@@ -1673,7 +1690,8 @@ export const getShopStorefrontInquiries = async (req, res) => {
   try {
     await ensureStorefrontCustomerTables();
     const resRows = await query(
-      `SELECT id, customer_id, customer_name, email, phone, item_id, subject, message, status, owner_reply, reference_image, created_at
+      `SELECT id, customer_id, customer_name, email, phone, item_id, subject, message, status, owner_reply, reference_image,
+              created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at
        FROM storefront_inquiries
        WHERE shop_id = $1
        ORDER BY created_at DESC`,
@@ -1691,12 +1709,13 @@ export const updateShopStorefrontInquiry = async (req, res) => {
     await ensureStorefrontCustomerTables();
     const { id } = req.params;
     const { status = 'REPLIED', owner_reply = '' } = req.body || {};
+    const actor = getAuditActor(req);
     const updated = await query(
       `UPDATE storefront_inquiries
-       SET status = $1, owner_reply = $2
+       SET status = $1, owner_reply = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW()
        WHERE id = $3 AND shop_id = $4
        RETURNING *`,
-      [String(status).trim(), String(owner_reply || '').trim(), Number(id), req.shopId]
+      [String(status).trim(), String(owner_reply || '').trim(), Number(id), req.shopId, actor.id, actor.name]
     );
     if (updated.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Inquiry not found' });
@@ -1713,12 +1732,13 @@ export const saveCustomerCartOffer = async (req, res) => {
     await ensureStorefrontCustomerTables();
     const { customerId } = req.params;
     const { offer_note = '' } = req.body || {};
+    const offerActor = getAuditActor(req);
     const updated = await query(
       `UPDATE storefront_customers
-       SET offer_note = $1, offer_updated_at = NOW()
+       SET offer_note = $1, offer_updated_at = NOW(), updated_by_id = $4, updated_by_name = $5, updated_at = NOW()
        WHERE id = $2 AND shop_id = $3
-       RETURNING id, offer_note, offer_updated_at`,
-      [String(offer_note || '').trim(), Number(customerId), req.shopId]
+       RETURNING id, offer_note, offer_updated_at, updated_by_id, updated_by_name, updated_at`,
+      [String(offer_note || '').trim(), Number(customerId), req.shopId, offerActor.id, offerActor.name]
     );
     if (updated.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Customer not found' });
@@ -1752,9 +1772,10 @@ export const createOrderFromCustomerCart = async (req, res) => {
       0
     );
 
+    const ordActor = getAuditActor(req);
     const orderRes = await query(
-      `INSERT INTO storefront_orders (shop_id, customer_id, customer_name, customer_phone, items, total_amount, offer_note, status)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, 'CONFIRMED')
+      `INSERT INTO storefront_orders (shop_id, customer_id, customer_name, customer_phone, items, total_amount, offer_note, status, created_by_id, created_by_name)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, 'CONFIRMED', $8, $9)
        RETURNING *`,
       [
         req.shopId,
@@ -1764,6 +1785,8 @@ export const createOrderFromCustomerCart = async (req, res) => {
         JSON.stringify(cartItems),
         totalAmount,
         customer.offer_note || '',
+        ordActor.id,
+        ordActor.name,
       ]
     );
 

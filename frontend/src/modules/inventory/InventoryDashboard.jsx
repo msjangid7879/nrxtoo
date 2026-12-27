@@ -16,8 +16,11 @@ import {
   EyeOff,
   Printer,
   X,
+  FileCheck2,
+  ClipboardCheck,
 } from 'lucide-react';
 import { printInventoryItemDetails } from '../../utils/printDocument.js';
+import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
@@ -29,6 +32,9 @@ import { apiRequest } from '../../services/api.js';
 import { ItemFormModal } from './ItemFormModal.jsx';
 import { PurchaseModal } from './PurchaseModal.jsx';
 import { SaleModal } from './SaleModal.jsx';
+import { ApprovalMemoModal } from './ApprovalMemoModal.jsx';
+import { ShowApprovalModal } from './ShowApprovalModal.jsx';
+import { ApprovalMemoRegister } from './ApprovalMemoRegister.jsx';
 import { ShopProfileModal } from './ShopProfileModal.jsx';
 import { StoneJobCardModal } from './StoneJobCardModal.jsx';
 import { ToolDepartmentModal } from './ToolDepartmentModal.jsx';
@@ -75,6 +81,8 @@ export const InventoryDashboard = () => {
   const [loading, setLoading] = useState(true);
   const [activeCategoryTab, setActiveCategoryTab] = useState(() => {
     const t = searchParams.get('tab');
+    if (t === 'PURCHASE') return 'PURCHASES';
+    if (t === 'SALE') return 'SALES';
     if (!t || t === 'ALL' || t === 'STONE_REGISTER' || t === 'METAL_REGISTER') {
       return 'DASHBOARD';
     }
@@ -94,6 +102,14 @@ export const InventoryDashboard = () => {
 
   useEffect(() => {
     const urlTab = searchParams.get('tab');
+    if (urlTab === 'PURCHASE') {
+      setActiveCategoryTab('PURCHASES');
+      return;
+    }
+    if (urlTab === 'SALE') {
+      setActiveCategoryTab('SALES');
+      return;
+    }
     if (
       urlTab === 'ALL' ||
       (!canShowProductionControls &&
@@ -106,6 +122,8 @@ export const InventoryDashboard = () => {
       next.set('tab', 'DASHBOARD');
       setSearchParams(next, { replace: true });
       setActiveCategoryTab('DASHBOARD');
+    } else if (urlTab) {
+      setActiveCategoryTab(urlTab);
     }
   }, [searchParams, setSearchParams, canShowProductionControls]);
 
@@ -151,6 +169,12 @@ export const InventoryDashboard = () => {
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
   const [isSaleModalOpen, setIsSaleModalOpen] = useState(false);
   const [modalSelectedItem, setModalSelectedItem] = useState(null);
+  const [salesSubTab, setSalesSubTab] = useState('INVOICES');
+  const [purchasesSubTab, setPurchasesSubTab] = useState('BILLS');
+  const [approvalModal, setApprovalModal] = useState({ open: false, direction: 'OUTWARD', item: null });
+  const [showApprovalOpen, setShowApprovalOpen] = useState(false);
+  const [pendingInCount, setPendingInCount] = useState(0);
+  const [memoRefreshKey, setMemoRefreshKey] = useState(0);
   const [stoneJcModal, setStoneJcModal] = useState({ open: false, mode: 'issue', materialType: 'STONE' });
   const [toolModal, setToolModal] = useState({ open: false, mode: 'issue' });
   const [toolsRegister, setToolsRegister] = useState({ movements: [], balances: [] });
@@ -167,6 +191,15 @@ export const InventoryDashboard = () => {
   const canCreateBom = canTab('DESIGN_MASTER', 'create');
   const canPurchaseStock = canTab('PURCHASES', 'create');
   const canRecordSale = canTab('SALES', 'create');
+  const canCreateOutwardApproval =
+    canTab('SALES', 'create') || canTab('Jewellery', 'update') || canTab('Stones', 'update');
+  const canCreateInwardApproval =
+    canTab('PURCHASES', 'create') || canTab('Jewellery', 'update') || canTab('Stones', 'update');
+  const canReturnApproval =
+    canTab('SALES', 'update') ||
+    canTab('PURCHASES', 'update') ||
+    canTab('Jewellery', 'update') ||
+    canTab('Stones', 'update');
   const canManageToolsIssue = canTab('TOOLS_REG', 'create') || canTab('Tools & Equipment', 'update');
   const canManageToolsReturn = canTab('TOOLS_REG', 'update') || canTab('Tools & Equipment', 'update');
   const canManageJcIssue =
@@ -185,15 +218,18 @@ export const InventoryDashboard = () => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [itemsRes, statsRes, txnRes] = await Promise.all([
+      const [itemsRes, statsRes, txnRes, pendingInRes] = await Promise.all([
         apiRequest('/inventory'),
         apiRequest('/inventory/stats'),
         apiRequest('/transactions?limit=50'),
+        apiRequest('/inventory/approvals/pending-in').catch(() => ({ success: false, memos: [] })),
       ]);
 
       if (itemsRes.success) setItems(itemsRes.items || []);
       if (statsRes.success) setStats(statsRes.stats);
       if (txnRes.success) setTransactions(txnRes.transactions || []);
+      if (pendingInRes.success) setPendingInCount((pendingInRes.memos || []).length);
+      setMemoRefreshKey((k) => k + 1);
     } catch (err) {
       console.error('Failed to load inventory data:', err);
     } finally {
@@ -282,6 +318,8 @@ export const InventoryDashboard = () => {
         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
         : ot === 'PURCHASE'
         ? 'bg-blue-50 text-blue-700 border-blue-200'
+        : ot === 'APPROVAL'
+        ? 'bg-sky-50 text-sky-800 border-sky-200'
         : ot === 'EXCHANGE'
         ? 'bg-purple-50 text-purple-700 border-purple-200'
         : 'bg-neutral-100 text-neutral-600 border-neutral-200';
@@ -351,6 +389,11 @@ export const InventoryDashboard = () => {
               <div className="bg-white p-4 rounded-2xl border border-neutral-200">
                 <span className="text-[11px] font-medium text-neutral-500 block">Total Items</span>
                 <span className="text-2xl font-semibold text-neutral-900 mt-1 block">{stats.total_items}</span>
+                {Number(stats.on_approval_count || 0) > 0 && (
+                  <span className="text-[10px] font-medium text-sky-700 block mt-0.5">
+                    {stats.on_approval_count} on approval
+                  </span>
+                )}
               </div>
 
               <div className="bg-white p-4 rounded-2xl border border-neutral-200">
@@ -387,6 +430,30 @@ export const InventoryDashboard = () => {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">Quick Actions</h2>
                 <div className="flex flex-wrap items-center gap-2">
+                  {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones') && (
+                    <>
+                      {canCreateOutwardApproval && (
+                        <button
+                          type="button"
+                          onClick={() => setApprovalModal({ open: true, direction: 'OUTWARD', item: null })}
+                          className="px-3 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-medium cursor-pointer flex items-center gap-1"
+                        >
+                          <FileCheck2 className="w-3.5 h-3.5" />
+                          <span>Approval Out</span>
+                        </button>
+                      )}
+                      {canCreateInwardApproval && (
+                        <button
+                          type="button"
+                          onClick={() => setApprovalModal({ open: true, direction: 'INWARD', item: null })}
+                          className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-medium cursor-pointer flex items-center gap-1"
+                        >
+                          <ClipboardCheck className="w-3.5 h-3.5" />
+                          <span>Approval In</span>
+                        </button>
+                      )}
+                    </>
+                  )}
                   {canPurchaseStock && (
                     <button
                       type="button"
@@ -412,6 +479,28 @@ export const InventoryDashboard = () => {
                     >
                       <ArrowUpRight className="w-3.5 h-3.5 text-neutral-500" />
                       <span>Record Sale</span>
+                    </button>
+                  )}
+
+                  {canCreateOutwardApproval && (
+                    <button
+                      type="button"
+                      onClick={() => setApprovalModal({ open: true, direction: 'OUTWARD', item: null })}
+                      className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileCheck2 className="w-3.5 h-3.5" />
+                      <span>Approval Out / Memo</span>
+                    </button>
+                  )}
+
+                  {canCreateInwardApproval && (
+                    <button
+                      type="button"
+                      onClick={() => setApprovalModal({ open: true, direction: 'INWARD', item: null })}
+                      className="px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ClipboardCheck className="w-3.5 h-3.5" />
+                      <span>Approval In</span>
                     </button>
                   )}
 
@@ -561,19 +650,48 @@ export const InventoryDashboard = () => {
           (() => {
             const isSales = activeCategoryTab === 'SALES';
             const txnType = isSales ? 'SALE' : 'PURCHASE';
+            const subTab = isSales ? salesSubTab : purchasesSubTab;
+            const setSubTab = isSales ? setSalesSubTab : setPurchasesSubTab;
             const rows = transactions.filter((t) => String(t.transaction_type || '').toUpperCase() === txnType);
             return (
               <div className="space-y-4">
                 <div className="bg-white rounded-2xl p-4 sm:p-5 border border-neutral-200 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-semibold text-neutral-900">
-                      {isSales ? 'Sales Transactions' : 'Purchase Transactions'}
-                    </h2>
-                    <p className="text-xs text-neutral-500 mt-0.5">
-                      {rows.length} {isSales ? 'sale' : 'purchase'} record(s) from the shop stock ledger
-                    </p>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div>
+                      <h2 className="text-sm font-semibold text-neutral-900">
+                        {isSales ? 'Sales & Outward Approvals' : 'Purchases & Inward Approvals'}
+                      </h2>
+                      <p className="text-xs text-neutral-500 mt-0.5">
+                        {subTab === 'APPROVAL_MEMO'
+                          ? isSales
+                            ? 'Client Approval Out / Memo register with 1-click Convert to Sale & Return'
+                            : 'Vendor Approval In register — use Show Approval to convert matched lots to Purchase'
+                          : `${rows.length} ${isSales ? 'sale' : 'purchase'} record(s) from the shop stock ledger`}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 bg-neutral-100 p-1 rounded-xl">
+                      <button
+                        type="button"
+                        onClick={() => setSubTab(isSales ? 'INVOICES' : 'BILLS')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                          subTab !== 'APPROVAL_MEMO' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500'
+                        }`}
+                      >
+                        {isSales ? 'Sale Invoices' : 'Purchase Bills'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('APPROVAL_MEMO')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                          subTab === 'APPROVAL_MEMO' ? 'bg-amber-700 text-white shadow-xs' : 'text-neutral-600'
+                        }`}
+                      >
+                        Approval Memo
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={fetchData}
@@ -582,6 +700,42 @@ export const InventoryDashboard = () => {
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                     </button>
+                    {!isSales && (
+                      <button
+                        type="button"
+                        onClick={() => setShowApprovalOpen(true)}
+                        className="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5" />
+                        <span>Show Approval</span>
+                        {pendingInCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-amber-700 text-white text-[10px] font-bold">
+                            {pendingInCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
+                    {isSales
+                      ? canCreateOutwardApproval && (
+                          <button
+                            type="button"
+                            onClick={() => setApprovalModal({ open: true, direction: 'OUTWARD', item: null })}
+                            className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <FileCheck2 className="w-3.5 h-3.5" />
+                            <span>Approval Out / Memo</span>
+                          </button>
+                        )
+                      : canCreateInwardApproval && (
+                          <button
+                            type="button"
+                            onClick={() => setApprovalModal({ open: true, direction: 'INWARD', item: null })}
+                            className="px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <FileCheck2 className="w-3.5 h-3.5" />
+                            <span>Approval In / Memo-In</span>
+                          </button>
+                        )}
                     {isSales ? (
                       canRecordSale && (
                         <button
@@ -614,6 +768,21 @@ export const InventoryDashboard = () => {
                   </div>
                 </div>
 
+                {subTab === 'APPROVAL_MEMO' ? (
+                  <ApprovalMemoRegister
+                    directionFilter={isSales ? 'OUTWARD' : 'INWARD'}
+                    canCreateOutward={isSales && canCreateOutwardApproval}
+                    canCreateInward={!isSales && canCreateInwardApproval}
+                    canConvertSale={isSales && canRecordSale}
+                    canConvertPurchase={!isSales && canPurchaseStock}
+                    canReturn={canReturnApproval}
+                    canRevealClientNames={canShowNames}
+                    onOpenNewMemo={(dir) => setApprovalModal({ open: true, direction: dir, item: null })}
+                    onOpenShowApproval={!isSales ? () => setShowApprovalOpen(true) : undefined}
+                    onRefreshParent={fetchData}
+                    refreshKey={memoRefreshKey}
+                  />
+                ) : (
                 <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
                   {loading ? (
                     <div className="p-12 text-center text-xs text-neutral-400">Loading {isSales ? 'sales' : 'purchases'}...</div>
@@ -629,31 +798,39 @@ export const InventoryDashboard = () => {
                             <th className="py-3 px-4">Date</th>
                             <th className="py-3 px-4">Invoice / Ref</th>
                             <th className="py-3 px-4">Item / SKU</th>
+                            <th className="py-3 px-4">Origin</th>
                             <th className="py-3 px-4">{isSales ? 'Customer' : 'Supplier'}</th>
                             <th className="py-3 px-4">Qty</th>
                             <th className="py-3 px-4">Total Amount</th>
                             <th className="py-3 px-4">Mode</th>
+                            <th className="py-3 px-4">Audit</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-neutral-100">
                           {rows.map((txn) => (
                             <tr key={txn.id} className="hover:bg-neutral-50/70">
                               <td className="py-3 px-4 text-neutral-500 whitespace-nowrap">
-                                {txn.created_at ? new Date(txn.created_at).toLocaleDateString('en-IN') : '—'}
+                                {(txn.transaction_date || txn.created_at) ? new Date(txn.transaction_date || txn.created_at).toLocaleDateString('en-IN') : '—'}
                               </td>
                               <td className="py-3 px-4 font-mono text-neutral-800">
-                                {txn.invoice_number || txn.reference_no || '—'}
+                                {txn.invoice_no || txn.invoice_number || txn.reference_no || '—'}
                               </td>
                               <td className="py-3 px-4">
                                 <div className="font-medium text-neutral-900">{txn.item_name || '—'}</div>
-                                {txn.sku && <div className="text-[11px] text-neutral-400 font-mono">{txn.sku}</div>}
+                                {(txn.item_sku || txn.sku) && <div className="text-[11px] text-neutral-400 font-mono">{txn.item_sku || txn.sku}</div>}
                               </td>
-                              <td className="py-3 px-4 text-neutral-700">{txn.party_name || '—'}</td>
+                              <td className="py-3 px-4">
+                                {txn.origin_type ? renderOriginBadge({ origin_type: txn.origin_type, origin_ref: txn.origin_ref }) : '—'}
+                              </td>
+                              <td className="py-3 px-4 text-neutral-700">{txn.party_name || txn.client_code || '—'}</td>
                               <td className="py-3 px-4 font-mono text-neutral-800">{txn.quantity}</td>
                               <td className="py-3 px-4 font-mono font-semibold text-neutral-900">
                                 {currency}{Number(txn.total_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                               </td>
-                              <td className="py-3 px-4 text-neutral-500">{txn.payment_mode || '—'}</td>
+                              <td className="py-3 px-4 text-neutral-500">{txn.payment_method || txn.payment_mode || '—'}</td>
+                              <td className="py-3 px-4">
+                                <AuditBadge variant="table" record={txn} />
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -661,6 +838,7 @@ export const InventoryDashboard = () => {
                     </div>
                   )}
                 </div>
+                )}
               </div>
             );
           })()
@@ -674,7 +852,7 @@ export const InventoryDashboard = () => {
               (b) => Number(b.remaining_balance || 0) > 0 && (toolsDeptFilter === 'ALL' || b.department === toolsDeptFilter)
             );
             const exportToolsCsv = () => {
-              const header = ['Date', 'Type', 'Department', 'Employee', 'Role', 'SKU', 'Tool', 'Qty', 'Notes'];
+              const header = ['Date', 'Type', 'Department', 'Employee', 'Role', 'SKU', 'Tool', 'Qty', 'Notes', ...AUDIT_CSV_HEADERS];
               const rows = filteredMovs.map((m) => [
                 m.created_at ? new Date(m.created_at).toISOString() : '',
                 m.movement_type,
@@ -685,6 +863,7 @@ export const InventoryDashboard = () => {
                 m.item_name || '',
                 m.qty,
                 m.notes || '',
+                ...getAuditCsvValues(m),
               ]);
               const csv = [header, ...rows]
                 .map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
@@ -784,6 +963,7 @@ export const InventoryDashboard = () => {
                             <th className="py-3 px-4">Tool / SKU</th>
                             <th className="py-3 px-4">Qty</th>
                             <th className="py-3 px-4">Notes</th>
+                            <th className="py-3 px-4">Audit</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-neutral-100">
@@ -814,6 +994,9 @@ export const InventoryDashboard = () => {
                               </td>
                               <td className="py-3 px-4 font-mono font-semibold text-neutral-900">{m.qty}</td>
                               <td className="py-3 px-4 text-neutral-500">{m.notes || '—'}</td>
+                              <td className="py-3 px-4">
+                                <AuditBadge variant="table" record={m} />
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -828,6 +1011,7 @@ export const InventoryDashboard = () => {
           <DesignMasterPanel
             currency={currency}
             canCreate={canCreate}
+            stoneItems={items.filter((it) => String(it.category || '').toLowerCase() === 'stones')}
             onRefreshInventory={fetchData}
           />
         ) : activeCategoryTab === 'STOCK_AUDIT' ? (
@@ -841,6 +1025,29 @@ export const InventoryDashboard = () => {
             isOpen={true}
             mode="register"
             materialType={activeCategoryTab === 'METAL_REG' ? 'METAL_COMPONENT' : 'STONE'}
+            canCreateOutward={canCreateOutwardApproval}
+            canCreateInward={canCreateInwardApproval}
+            canConvertSale={canRecordSale}
+            canConvertPurchase={canPurchaseStock}
+            canReturnApproval={canReturnApproval}
+            canRevealClientNames={canShowNames}
+            onOpenNewMemo={(dir) => setApprovalModal({ open: true, direction: dir, item: null })}
+            onOpenShowApproval={() => setShowApprovalOpen(true)}
+            onQuickReturn={
+              canManageJcReturn
+                ? (row) => {
+                    setModalSelectedItem(null);
+                    setStoneJcModal({
+                      open: true,
+                      mode: 'return',
+                      materialType: activeCategoryTab === 'METAL_REG' ? 'METAL_COMPONENT' : 'STONE',
+                      targetRow: row,
+                    });
+                  }
+                : null
+            }
+            onSuccess={fetchData}
+            memoRefreshKey={memoRefreshKey}
             onClose={() =>
               setActiveCategoryTab(activeCategoryTab === 'METAL_REG' ? 'Metals & Components' : 'Stones')
             }
@@ -907,7 +1114,7 @@ export const InventoryDashboard = () => {
                           }}
                           className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
                         >
-                          {activeCategoryTab === 'Stones' ? 'Issue Stone to Job Card' : 'Issue Metal/Comp to Job Card'}
+                          {activeCategoryTab === 'Stones' ? 'Issue Stone' : 'Issue Metal/Comp to Job Card'}
                         </button>
                       )}
                       {canManageJcReturn && (
@@ -923,7 +1130,7 @@ export const InventoryDashboard = () => {
                           }}
                           className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
                         >
-                          {activeCategoryTab === 'Stones' ? 'Return Stone from Job Card' : 'Return Metal/Comp from Job Card'}
+                          {activeCategoryTab === 'Stones' ? 'Return Stone' : 'Return Metal/Comp from Job Card'}
                         </button>
                       )}
                       {canTab(activeCategoryTab === 'Metals & Components' ? 'METAL_REG' : 'STONE_REG', 'read') && (
@@ -937,6 +1144,30 @@ export const InventoryDashboard = () => {
                           className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium cursor-pointer"
                         >
                           {activeCategoryTab === 'Stones' ? 'Stone Register' : 'Metal/Component Register'}
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones') && (
+                    <>
+                      {canCreateOutwardApproval && (
+                        <button
+                          type="button"
+                          onClick={() => setApprovalModal({ open: true, direction: 'OUTWARD', item: null })}
+                          className="px-3 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-medium cursor-pointer flex items-center gap-1"
+                        >
+                          <FileCheck2 className="w-3.5 h-3.5" />
+                          <span>Approval Out</span>
+                        </button>
+                      )}
+                      {canCreateInwardApproval && (
+                        <button
+                          type="button"
+                          onClick={() => setApprovalModal({ open: true, direction: 'INWARD', item: null })}
+                          className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-medium cursor-pointer flex items-center gap-1"
+                        >
+                          <ClipboardCheck className="w-3.5 h-3.5" />
+                          <span>Approval In</span>
                         </button>
                       )}
                     </>
@@ -1030,6 +1261,7 @@ export const InventoryDashboard = () => {
                       <option value="ALL">All Origins</option>
                       <option value="PRODUCTION">Production</option>
                       <option value="PURCHASE">Purchase</option>
+                      <option value="APPROVAL">Approval</option>
                       <option value="EXCHANGE">Exchange</option>
                       <option value="OPENING">Opening</option>
                     </select>
@@ -1044,6 +1276,7 @@ export const InventoryDashboard = () => {
                     >
                       <option value="ALL">All</option>
                       <option value="IN_STOCK">In Stock</option>
+                      <option value="ON_APPROVAL">On Approval</option>
                       <option value="LOW_STOCK">Low Stock</option>
                       <option value="OUT_OF_STOCK">Out of Stock</option>
                     </select>
@@ -1083,6 +1316,7 @@ export const InventoryDashboard = () => {
                     <th className="py-3.5 px-4">Specifications</th>
                     <th className="py-3.5 px-4">Stock</th>
                     <th className="py-3.5 px-4">Selling Price</th>
+                    <th className="py-3.5 px-4">Audit</th>
                     <th className="py-3.5 px-5 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -1191,6 +1425,8 @@ export const InventoryDashboard = () => {
                           className={`text-[11px] font-medium mt-0.5 ${
                             item.status === 'IN_STOCK'
                               ? 'text-emerald-700'
+                              : item.status === 'ON_APPROVAL'
+                              ? 'text-sky-700'
                               : item.status === 'LOW_STOCK'
                               ? 'text-amber-700'
                               : 'text-rose-700'
@@ -1198,10 +1434,17 @@ export const InventoryDashboard = () => {
                         >
                           {item.status === 'IN_STOCK'
                             ? 'In Stock'
+                            : item.status === 'ON_APPROVAL'
+                            ? 'On Approval'
                             : item.status === 'LOW_STOCK'
                             ? 'Low Stock'
                             : 'Out of Stock'}
                         </div>
+                        {Number(item.approval_reserved_qty || 0) > 0 && (
+                          <div className="text-[10px] text-sky-700 font-medium mt-0.5">
+                            Reserved: {item.approval_reserved_qty} {item.unit}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-4 px-4 align-top">
@@ -1213,6 +1456,10 @@ export const InventoryDashboard = () => {
                             Cost: {currency}{Number(item.cost_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </div>
                         )}
+                      </td>
+
+                      <td className="py-4 px-4 align-top">
+                        <AuditBadge variant="table" record={item} />
                       </td>
 
                       <td className="py-4 px-5 align-top text-right">
@@ -1242,7 +1489,31 @@ export const InventoryDashboard = () => {
                             <Printer className="w-4 h-4" />
                           </button>
 
-                          {canPurchaseStock && (
+                          {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones') && (
+                    <>
+                      {canCreateOutwardApproval && (
+                        <button
+                          type="button"
+                          onClick={() => setApprovalModal({ open: true, direction: 'OUTWARD', item: null })}
+                          className="px-3 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-medium cursor-pointer flex items-center gap-1"
+                        >
+                          <FileCheck2 className="w-3.5 h-3.5" />
+                          <span>Approval Out</span>
+                        </button>
+                      )}
+                      {canCreateInwardApproval && (
+                        <button
+                          type="button"
+                          onClick={() => setApprovalModal({ open: true, direction: 'INWARD', item: null })}
+                          className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-medium cursor-pointer flex items-center gap-1"
+                        >
+                          <ClipboardCheck className="w-3.5 h-3.5" />
+                          <span>Approval In</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {canPurchaseStock && (
                             <button
                               onClick={() => {
                                 setModalSelectedItem(item);
@@ -1252,6 +1523,18 @@ export const InventoryDashboard = () => {
                               title="Purchase Stock"
                             >
                               <ArrowDownLeft className="w-4 h-4" />
+                            </button>
+                          )}
+
+                          {(item.category === 'Jewellery' || item.category === 'Stones') && canCreateOutwardApproval && (
+                            <button
+                              type="button"
+                              onClick={() => setApprovalModal({ open: true, direction: 'OUTWARD', item })}
+                              disabled={item.current_stock <= 0}
+                              className="p-1.5 rounded-lg text-neutral-600 hover:text-sky-700 hover:bg-sky-50 transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                              title="Issue on Approval Out / Memo"
+                            >
+                              <FileCheck2 className="w-4 h-4" />
                             </button>
                           )}
 
@@ -1307,7 +1590,7 @@ export const InventoryDashboard = () => {
       {canShowProductionControls && stoneJcModal.open && stoneJcModal.mode !== 'register' && (
         <StoneJobCardModal
           isOpen={stoneJcModal.open}
-          onClose={() => setStoneJcModal((p) => ({ ...p, open: false }))}
+          onClose={() => setStoneJcModal((p) => ({ ...p, open: false, targetRow: null }))}
           mode={stoneJcModal.mode}
           materialType={stoneJcModal.materialType || (activeCategoryTab === 'Metals & Components' ? 'METAL_COMPONENT' : 'STONE')}
           stoneItems={items.filter((it) =>
@@ -1316,7 +1599,11 @@ export const InventoryDashboard = () => {
               : String(it.category || '').toLowerCase() === 'stones'
           )}
           preselectedItem={modalSelectedItem}
-          onSuccess={fetchData}
+          preselectedTargetRow={stoneJcModal.targetRow || null}
+          onSuccess={() => {
+            fetchData();
+            setMemoRefreshKey((k) => k + 1);
+          }}
         />
       )}
 
@@ -1360,6 +1647,7 @@ export const InventoryDashboard = () => {
           onSuccess={fetchData}
           items={items}
           preselectedItem={modalSelectedItem}
+          onOpenShowApproval={() => setShowApprovalOpen(true)}
         />
       )}
 
@@ -1375,6 +1663,24 @@ export const InventoryDashboard = () => {
           preselectedItem={modalSelectedItem}
         />
       )}
+
+      <ApprovalMemoModal
+        isOpen={approvalModal.open}
+        onClose={() => setApprovalModal({ open: false, direction: 'OUTWARD', item: null })}
+        direction={approvalModal.direction}
+        items={items}
+        preselectedItem={approvalModal.item}
+        canRevealClientNames={canShowNames}
+        onSuccess={fetchData}
+      />
+
+      <ShowApprovalModal
+        isOpen={showApprovalOpen}
+        onClose={() => setShowApprovalOpen(false)}
+        canCreatePurchase={canPurchaseStock}
+        onOpenNewInwardMemo={() => setApprovalModal({ open: true, direction: 'INWARD', item: null })}
+        onSuccess={fetchData}
+      />
 
       {isProfileModalOpen && (
         <ShopProfileModal
@@ -1416,7 +1722,9 @@ export const InventoryDashboard = () => {
                       <div className="flex items-center gap-2 text-[11px] flex-wrap">
                         <span
                           className={`font-semibold ${
-                            txn.transaction_type === 'PURCHASE' || txn.transaction_type === 'PRODUCTION_IN'
+                            txn.transaction_type === 'PURCHASE' ||
+                            txn.transaction_type === 'PRODUCTION_IN' ||
+                            txn.transaction_type === 'APPROVAL_RETURN'
                               ? 'text-emerald-700'
                               : 'text-amber-700'
                           }`}
@@ -1442,7 +1750,12 @@ export const InventoryDashboard = () => {
 
                     <div className="text-right">
                       <span className="font-mono font-semibold text-neutral-900">
-                        {txn.transaction_type === 'PURCHASE' || txn.transaction_type === 'PRODUCTION_IN' ? '+' : '-'}{txn.quantity}
+                        {txn.transaction_type === 'PURCHASE' ||
+                        txn.transaction_type === 'PRODUCTION_IN' ||
+                        txn.transaction_type === 'APPROVAL_RETURN'
+                          ? '+'
+                          : '-'}
+                        {txn.quantity}
                       </span>
                       <p className="font-mono text-neutral-700 mt-0.5">
                         {currency}{Number(txn.total_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
@@ -1503,6 +1816,7 @@ export const InventoryDashboard = () => {
             </div>
 
             <div className="p-6 space-y-4 text-xs">
+              <AuditBadge variant="detail" record={detailModal.item} />
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-neutral-50 border border-neutral-200 rounded-xl p-3.5">
                 <div>
                   <span className="text-[11px] text-neutral-500 block">Origin Source</span>
@@ -1570,7 +1884,7 @@ export const InventoryDashboard = () => {
                         </div>
                         <div className="text-right font-mono">
                           <div className="font-semibold">
-                            {mv.transaction_type === 'SALE' ? '-' : '+'}{mv.quantity}
+                            {mv.transaction_type === 'SALE' || mv.transaction_type === 'APPROVAL_OUT' ? '-' : '+'}{mv.quantity}
                           </div>
                           <div className="text-[10px] text-neutral-400">
                             {new Date(mv.transaction_date).toLocaleDateString('en-IN')}

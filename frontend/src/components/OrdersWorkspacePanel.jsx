@@ -12,6 +12,7 @@ import {
 import { apiRequest } from '../services/api.js';
 import { JewelleryOrderForm } from './JewelleryOrderForm.jsx';
 import { printJewelleryOrder, printOrderTagList } from '../utils/printDocument.js';
+import { AuditBadge } from './AuditBadge.jsx';
 
 export const OrdersWorkspacePanel = ({
   sourceModule = 'production',
@@ -22,6 +23,8 @@ export const OrdersWorkspacePanel = ({
   canUpdate = true,
   canDelete = false,
   preselectedClient = null,
+  initialOrderSku = '',
+  initialClientCode = '',
   openFormOnMount = false,
   onOrderChanged,
 }) => {
@@ -30,9 +33,10 @@ export const OrdersWorkspacePanel = ({
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('ALL');
-  const [formOpen, setFormOpen] = useState(Boolean(openFormOnMount || preselectedClient));
+  const [formOpen, setFormOpen] = useState(Boolean(openFormOnMount || preselectedClient || initialOrderSku));
   const [editingOrder, setEditingOrder] = useState(null);
   const [activePreselectedClient, setActivePreselectedClient] = useState(preselectedClient);
+  const [activeInitialSku, setActiveInitialSku] = useState(initialOrderSku);
   const [feedback, setFeedback] = useState('');
 
   const loadBootstrap = async () => {
@@ -60,6 +64,20 @@ export const OrdersWorkspacePanel = ({
       setFormOpen(true);
     }
   }, [preselectedClient]);
+
+  useEffect(() => {
+    if (initialOrderSku) {
+      setActiveInitialSku(initialOrderSku);
+      setEditingOrder(null);
+      setFormOpen(true);
+    }
+    if (initialClientCode && Array.isArray(bootstrap?.clients)) {
+      const matched = bootstrap.clients.find(
+        (c) => String(c.client_code || '').toUpperCase() === String(initialClientCode).toUpperCase()
+      );
+      if (matched) setActivePreselectedClient(matched);
+    }
+  }, [initialOrderSku, initialClientCode, bootstrap?.clients]);
 
   const notify = (msg) => {
     setFeedback(msg);
@@ -110,6 +128,7 @@ export const OrdersWorkspacePanel = ({
         <JewelleryOrderForm
           initialOrder={editingOrder}
           preselectedClient={editingOrder ? null : activePreselectedClient}
+          preselectedSku={editingOrder ? '' : activeInitialSku}
           sourceModule={sourceModule}
           bootstrapData={bootstrap}
           activeShop={activeShop}
@@ -123,12 +142,14 @@ export const OrdersWorkspacePanel = ({
             setFormOpen(false);
             setEditingOrder(null);
             setActivePreselectedClient(null);
+            setActiveInitialSku('');
             onOrderChanged?.(saved);
             notify(`Order #${saved.order_no} saved.`);
           }}
           onDeleted={() => {
             setFormOpen(false);
             setEditingOrder(null);
+            setActiveInitialSku('');
             onOrderChanged?.();
             notify('Order removed.');
           }}
@@ -136,6 +157,7 @@ export const OrdersWorkspacePanel = ({
             setFormOpen(false);
             setEditingOrder(null);
             setActivePreselectedClient(null);
+            setActiveInitialSku('');
           }}
         />
       </div>
@@ -234,6 +256,7 @@ export const OrdersWorkspacePanel = ({
                   <th className="py-3 px-3 text-right">Net Wt</th>
                   <th className="py-3 px-3 text-right">Total Amt</th>
                   <th className="py-3 px-3">Del Date</th>
+                  <th className="py-3 px-3">Audit</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -270,6 +293,9 @@ export const OrdersWorkspacePanel = ({
                       </td>
                       <td className="py-3 px-3 text-neutral-600 font-mono text-[11px]">
                         {delStr ? String(delStr).slice(0, 10) : '—'}
+                      </td>
+                      <td className="py-3 px-3">
+                        <AuditBadge variant="table" record={ord} />
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="inline-flex items-center gap-1.5">

@@ -6,6 +6,7 @@ import { resolveMediaUrl } from '../utils/imageUrl.js';
 import { FilePickerModal } from './FilePickerModal.jsx';
 import { ScaleReadButton } from './ScaleReadButton.jsx';
 import { MasterSelect } from './MasterSelect.jsx';
+import { AuditBadge } from './AuditBadge.jsx';
 
 export const SkuBomModal = ({
   isOpen,
@@ -34,6 +35,8 @@ export const SkuBomModal = ({
     stone_bom: [],
     component_bom: [],
     images: [],
+    cad_files: [],
+    source_design_request_id: null,
     is_public: true,
     assigned_client_id: '',
     assigned_client_code: '',
@@ -62,6 +65,8 @@ export const SkuBomModal = ({
         stone_bom: Array.isArray(initialBom.stone_bom) ? initialBom.stone_bom : [],
         component_bom: Array.isArray(initialBom.component_bom) ? initialBom.component_bom : [],
         images: Array.isArray(initialBom.images) ? initialBom.images : [],
+        cad_files: Array.isArray(initialBom.cad_files) ? initialBom.cad_files : [],
+        source_design_request_id: initialBom.source_design_request_id || initialBom.id && initialBom.request_no ? initialBom.id : null,
         default_process_ids: Array.isArray(initialBom.default_process_ids)
           ? initialBom.default_process_ids
           : [],
@@ -379,6 +384,45 @@ export const SkuBomModal = ({
             ))}
           </div>
 
+          <div className="space-y-2 pt-2 border-t border-neutral-100">
+            <div className="flex items-center justify-between">
+              <label className="block font-semibold text-neutral-800">
+                CAD Attachments ({(form.cad_files || []).length})
+              </label>
+              {form.source_design_request_id && (
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900">
+                  Linked Design Request
+                </span>
+              )}
+            </div>
+            {(form.cad_files || []).length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {form.cad_files.map((cf, i) => (
+                  <span
+                    key={i}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-neutral-100 border border-neutral-200 text-[11px] font-mono text-neutral-800"
+                  >
+                    <span>{cf.file_name || cf.url?.split('/').pop() || 'CAD'}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((p) => ({
+                          ...p,
+                          cad_files: (p.cad_files || []).filter((_, idx) => idx !== i),
+                        }))
+                      }
+                      className="text-rose-600 cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-neutral-400">No CAD attachments linked yet.</p>
+            )}
+          </div>
+
           {/* SKU Images (stored under shops/shop_<id>/sku/<skuId>/) */}
           <div className="space-y-2 pt-2 border-t border-neutral-100">
             <label className="block font-semibold text-neutral-800">SKU Images (Inherited by Job Cards)</label>
@@ -527,6 +571,10 @@ export const SkuBomModal = ({
               Metal ₹{metalCost.toLocaleString()} + Stone ₹{stoneCost.toLocaleString()} + Labour ₹{labourCost.toLocaleString()} = Total ₹{totalCost.toLocaleString()}
             </span>
           </div>
+
+          {initialBom && (
+            <AuditBadge variant="footer" record={initialBom} />
+          )}
 
           <div className="pt-2 flex justify-end gap-2">
             <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl border border-neutral-200 text-neutral-700 cursor-pointer">Cancel</button>

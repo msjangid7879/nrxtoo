@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
   Share2,
@@ -15,12 +16,16 @@ import {
   Eye,
   EyeOff,
   Filter,
+  GitBranch,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
 import { apiRequest } from '../../services/api.js';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
 import { SkuBomModal } from '../../components/SkuBomModal.jsx';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
+import { DesignPipelinePanel } from './DesignPipelinePanel.jsx';
+import { SHARE_VISIBILITY_MODES } from '../../utils/designPipelineHelpers.js';
 
 const DURATION_PRESETS = [
   { id: '24', label: '24 Hours' },
@@ -32,6 +37,7 @@ const DURATION_PRESETS = [
 export const DesignMasterPanel = ({
   currency = '₹',
   canCreate = false,
+  stoneItems = [],
   onRefreshInventory = null,
 }) => {
   const { user } = useAuth();
@@ -45,13 +51,39 @@ export const DesignMasterPanel = ({
   const canShowNames = Boolean(canRevealClientNames && showClientNames);
   const canCreateBom = Boolean(canTab('DESIGN_MASTER', 'create') || canCreate);
   const canEditBom = canTab('DESIGN_MASTER', 'update');
+  const canStoneIssue = Boolean(canEditBom || canTab('Stones', 'update') || canTab('STONE_REG', 'create'));
+  const canStoneReturn = Boolean(canEditBom || canTab('Stones', 'update') || canTab('STONE_REG', 'update'));
   const canShareCatalogue = canTab('DESIGN_MASTER', 'create');
   const canRevokeShare = canTab('DESIGN_MASTER', 'delete');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [subTab, setSubTab] = useState(() =>
+    String(searchParams.get('subtab') || '').toUpperCase() === 'PIPELINE' ? 'PIPELINE' : 'CATALOGUE'
+  );
+  const [pipelineRefreshKey, setPipelineRefreshKey] = useState(0);
   const [designs, setDesigns] = useState([]);
   const [shares, setShares] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState('');
+  const dataInFlightRef = useRef(false);
+  const cooldownUntilRef = useRef(0);
+
+  useEffect(() => {
+    const sub = String(searchParams.get('subtab') || '').toUpperCase();
+    if (sub === 'PIPELINE' || searchParams.get('req') || searchParams.get('requestType')) {
+      setSubTab('PIPELINE');
+    } else if (sub === 'CATALOGUE') {
+      setSubTab('CATALOGUE');
+    }
+  }, [searchParams]);
+
+  const switchSubTab = (next) => {
+    setSubTab(next);
+    const params = new URLSearchParams(searchParams);
+    params.set('subtab', next);
+    setSearchParams(params, { replace: true });
+  };
 
   // Catalogue Filters
   const [search, setSearch] = useState('');
@@ -76,6 +108,7 @@ export const DesignMasterPanel = ({
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shareForm, setShareForm] = useState({
     title: 'Curated Jewellery Catalogue',
+    visibilityMode: 'FULL',
     preset: '168',
     customExpiresAt: '',
   });
@@ -89,7 +122,15 @@ export const DesignMasterPanel = ({
     setTimeout(() => setToast(''), 3500);
   };
 
-  const loadData = async () => {
+  const loadData = useCallback(async ({ manual = false } = {}) => {
+    if (dataInFlightRef.current) return;
+    if (!manual && Date.now() < cooldownUntilRef.current) {
+      setLoading(false);
+      return;
+    }
+    if (manual) cooldownUntilRef.current = 0;
+
+    dataInFlightRef.current = true;
     setLoading(true);
     try {
       const [bomsRes, sharesRes] = await Promise.all([
@@ -98,16 +139,22 @@ export const DesignMasterPanel = ({
       ]);
       if (bomsRes.success) setDesigns(bomsRes.boms || []);
       if (sharesRes.success) setShares(sharesRes.shares || []);
+      setLoadError('');
+      cooldownUntilRef.current = 0;
     } catch (err) {
-      showToastMsg(err.message || 'Failed to load Design Master.');
+      if (!err?.status || err.status >= 500) {
+        cooldownUntilRef.current = Date.now() + 30000;
+      }
+      setLoadError(err.message || 'Failed to load Design Master.');
     } finally {
+      dataInFlightRef.current = false;
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData();
-  }, []);
+    loadData({ manual: false });
+  }, [loadData]);
 
   const handleBackfillSync = async () => {
     setSyncing(true);
@@ -235,6 +282,7 @@ export const DesignMasterPanel = ({
     try {
       const payload = {
         title: shareForm.title || 'Curated Jewellery Catalogue',
+        visibility_mode: shareForm.visibilityMode || 'FULL',
         filters: {
           search,
           category: categoryFilter,
@@ -286,14 +334,39 @@ export const DesignMasterPanel = ({
     <div className="space-y-5">
       {/* Header Bar */}
       <div className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-amber-700" />
-            <span>Design Master (SKU Catalogue)</span>
-          </h2>
-          <p className="text-xs text-neutral-500 mt-0.5">
-            Showing {filteredDesigns.length} of {designs.length} shop design(s) • Inherited SKU images &amp; retail specs
-          </p>
+        <div className="flex flex-wrap items-center gap-4">
+          <div>
+            <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-amber-700" />
+              <span>Design Master</span>
+            </h2>
+            <p className="text-xs text-neutral-500 mt-0.5">
+              Showing {filteredDesigns.length} of {designs.length} shop design(s) • Inherited SKU images &amp; retail specs
+            </p>
+          </div>
+
+          <div className="inline-flex p-1 rounded-xl bg-neutral-100 border border-neutral-200 text-xs">
+            <button
+              type="button"
+              onClick={() => switchSubTab('CATALOGUE')}
+              className={`px-3.5 py-1.5 rounded-lg font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                subTab === 'CATALOGUE' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-700" />
+              <span>SKU Catalogue</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchSubTab('PIPELINE')}
+              className={`px-3.5 py-1.5 rounded-lg font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                subTab === 'PIPELINE' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-600 hover:text-neutral-900'
+              }`}
+            >
+              <GitBranch className="w-3.5 h-3.5 text-amber-700" />
+              <span>Design Pipeline / Requests</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -359,6 +432,38 @@ export const DesignMasterPanel = ({
         </div>
       </div>
 
+      {/* Actionable error bar on Catalogue load failure */}
+      {subTab === 'CATALOGUE' && loadError && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => loadData({ manual: true })}
+            className="px-3 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-medium cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {subTab === 'PIPELINE' ? (
+        <DesignPipelinePanel
+          designs={designs}
+          stoneItems={stoneItems}
+          canCreate={canCreateBom}
+          canEdit={canEditBom}
+          canStoneIssue={canStoneIssue}
+          canStoneReturn={canStoneReturn}
+          canShowNames={canShowNames}
+          refreshKey={pipelineRefreshKey}
+          onOpenCreateSkuBom={(bomDraft) => setSkuModal({ open: true, initialBom: bomDraft })}
+          onRefreshParent={() => {
+            loadData();
+            if (onRefreshInventory) onRefreshInventory();
+          }}
+        />
+      ) : (
+        <>
       {/* Filters Card */}
       <div className="bg-white rounded-2xl border border-neutral-200 p-4 space-y-3">
         <div className="flex items-center justify-between">
@@ -614,6 +719,9 @@ export const DesignMasterPanel = ({
                       )}
                     </div>
                   </div>
+                  <div className="pt-2 border-t border-neutral-100">
+                    <AuditBadge variant="table" record={d} />
+                  </div>
                 </div>
               </div>
             );
@@ -648,6 +756,9 @@ export const DesignMasterPanel = ({
                     <span className="text-[11px] text-neutral-400">
                       {s.item_count} design(s) • {s.view_count || 0} view(s)
                     </span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-medium">
+                      {SHARE_VISIBILITY_MODES.find((m) => m.key === s.visibility_mode)?.label || 'Images + Weights + Pricing'}
+                    </span>
                   </div>
                   <div className="text-[11px] text-neutral-500 mt-0.5 flex items-center gap-1.5">
                     <Clock className="w-3 h-3 text-neutral-400" />
@@ -655,6 +766,7 @@ export const DesignMasterPanel = ({
                       Expires: {s.expires_at ? new Date(s.expires_at).toLocaleString('en-IN') : '—'}
                     </span>
                   </div>
+                  <AuditBadge variant="inline" record={s} className="mt-1" />
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -690,6 +802,8 @@ export const DesignMasterPanel = ({
             ))}
           </div>
         </div>
+      )}
+        </>
       )}
 
       {/* Design Lightbox Preview Modal */}
@@ -788,6 +902,7 @@ export const DesignMasterPanel = ({
                 >
                   Open in Shared SKU &amp; BOM Editor
                 </button>
+                <AuditBadge variant="detail" record={previewDesign} />
               </div>
             </div>
           </div>
@@ -887,6 +1002,27 @@ export const DesignMasterPanel = ({
                 </div>
 
                 <div>
+                  <label className="block font-medium text-neutral-700 mb-1.5">Shared Catalogue Content Visibility</label>
+                  <div className="space-y-2">
+                    {SHARE_VISIBILITY_MODES.map((mode) => (
+                      <button
+                        key={mode.key}
+                        type="button"
+                        onClick={() => setShareForm((p) => ({ ...p, visibilityMode: mode.key }))}
+                        className={`w-full p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                          shareForm.visibilityMode === mode.key
+                            ? 'bg-amber-50 border-amber-600 text-amber-950'
+                            : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+                        }`}
+                      >
+                        <div className="font-semibold text-xs">{mode.label}</div>
+                        <div className="text-[11px] opacity-80 mt-0.5">{mode.description}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
                   <label className="block font-medium text-neutral-700 mb-1.5">Link Expiry</label>
                   <div className="grid grid-cols-2 gap-2">
                     {DURATION_PRESETS.map((opt) => (
@@ -947,7 +1083,8 @@ export const DesignMasterPanel = ({
         showCreateInventoryOption={false}
         onClose={() => setSkuModal({ open: false, initialBom: null })}
         onSaved={() => {
-          loadData();
+          loadData({ manual: true });
+          setPipelineRefreshKey((k) => k + 1);
           if (onRefreshInventory) onRefreshInventory();
         }}
       />

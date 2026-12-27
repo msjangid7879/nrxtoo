@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { printPayslip } from '../../utils/printDocument.js';
+import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
 
 const computeRowNet = (row) => {
   const gross = Number(row.earned_gross ?? row.base_pay ?? 0);
@@ -209,6 +210,7 @@ export const HrPayrollSection = ({
       'Net Payable',
       'Method',
       'Status',
+      ...AUDIT_CSV_HEADERS,
     ];
     const csvRows = rows.map((r) => {
       const calc = computeRowNet(r);
@@ -238,6 +240,7 @@ export const HrPayrollSection = ({
         calc.net_payable,
         r.payment_method,
         r.status,
+        ...getAuditCsvValues(r).map((v) => `"${String(v).replace(/"/g, '""')}"`),
       ];
     });
     const csv = [headers.join(','), ...csvRows.map((line) => line.join(','))].join('\n');
@@ -395,6 +398,7 @@ export const HrPayrollSection = ({
                   <th className="py-3 px-3">PT / TDS / Adv / Late</th>
                   <th className="py-3 px-3">Net Payable</th>
                   <th className="py-3 px-3">Status &amp; Method</th>
+                  <th className="py-3 px-3">Audit</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -542,6 +546,10 @@ export const HrPayrollSection = ({
                           <option value="UPI">UPI</option>
                           <option value="CASH">Cash</option>
                         </select>
+                      </td>
+
+                      <td className="py-3 px-3">
+                        <AuditBadge variant="table" record={sal} />
                       </td>
 
                       <td className="py-3 px-4 text-right space-y-1.5">

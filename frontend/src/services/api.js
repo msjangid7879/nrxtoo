@@ -30,7 +30,10 @@ export async function apiRequest(endpoint, options = {}, isPlatform = false) {
 
   if (!response.ok) {
     const errorMsg = data?.message || `Request failed with status ${response.status}`;
-    throw new Error(errorMsg);
+    const err = new Error(errorMsg);
+    err.status = response.status;
+    err.code = data?.code || null;
+    throw err;
   }
 
   return data;

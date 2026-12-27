@@ -15,6 +15,8 @@ import {
 } from '../../utils/costingCalculations.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
 import { resolveHsnCode } from '../../utils/accountingCalculations.js';
+import { emitFmsDomainEvent } from '../fms/fmsAutomationService.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let costingTableEnsured = false;
 
@@ -127,6 +129,14 @@ export const ensureCostingTables = async () => {
   await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS currency VARCHAR(20) DEFAULT 'INR'`);
   await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS exchange_rate NUMERIC(12,6) DEFAULT 1`);
   await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS supplier_name VARCHAR(180) DEFAULT ''`);
+  await ensureAuditColumnsForTables([
+    'ready_jewellery_costings',
+    'ready_jewellery_costing_vouchers',
+    'inventory_items',
+    'stock_transactions',
+    'production_jobs',
+    'production_sku_boms',
+  ]);
   await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS ref_no VARCHAR(80) DEFAULT ''`);
   await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS vnd_ref_no VARCHAR(80) DEFAULT ''`);
   await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS associate_name VARCHAR(150) DEFAULT ''`);
@@ -384,6 +394,7 @@ const persistCostingRowTx = async ({
   dbExec,
   shopId,
   userId,
+  actor = { id: null, name: null },
   voucherId,
   finalVrNo,
   finalVrSeq,
@@ -562,7 +573,7 @@ const persistCostingRowTx = async ({
            stone_bom = $53::jsonb, component_bom = $54::jsonb, labour_details = $55::jsonb, labour_lines = $56::jsonb,
            currency = $57, exchange_rate = $58, supplier_name = $59, ref_no = $60, vnd_ref_no = $61, associate_name = $62,
            attachments = $63::jsonb, sku_images = $64::jsonb,
-           notes = $65, status = $66, mark_job_completed = $67, updated_at = NOW()
+           notes = $65, status = $66, mark_job_completed = $67, updated_by_id = $70, updated_by_name = $71, updated_at = NOW()
        WHERE id = $68 AND shop_id = $69`,
       [
         voucherId || null, lineNo, finalVrNo, finalVrSeq, rowVrDate,
@@ -593,7 +604,7 @@ const persistCostingRowTx = async ({
         String(voucherHeader.associate_name ?? mergedInput.associate_name ?? ''),
         JSON.stringify(headerAttach), JSON.stringify(bomImgs),
         String(voucherHeader.remarks ?? mergedInput.notes ?? ''), nextStatus, markJobCompleted,
-        finalId, shopId,
+        finalId, shopId, actor.id, actor.name,
       ]
     );
   } else {
@@ -609,7 +620,7 @@ const persistCostingRowTx = async ({
          total_cost, unit_cost, markup_pct, selling_price,
          stone_bom, component_bom, labour_details, labour_lines,
          currency, exchange_rate, supplier_name, ref_no, vnd_ref_no, associate_name, attachments, sku_images,
-         notes, status, mark_job_completed, created_by
+         notes, status, mark_job_completed, created_by, created_by_id, created_by_name
        ) VALUES (
          $1,$2,$3,$4,$5,$6,COALESCE($7, CURRENT_DATE),$8,$9,$10,
          $11,$12,$13,$14,$15,$16,
@@ -621,7 +632,7 @@ const persistCostingRowTx = async ({
          $51,$52,$53,$54,
          $55::jsonb,$56::jsonb,$57::jsonb,$58::jsonb,
          $59,$60,$61,$62,$63,$64,$65::jsonb,$66::jsonb,
-         $67,$68,$69,$70
+         $67,$68,$69,$70,$71,$72
        )`,
       [
         finalId, shopId, voucherId || null, lineNo, finalVrNo, finalVrSeq, rowVrDate,
@@ -649,7 +660,8 @@ const persistCostingRowTx = async ({
         String(voucherHeader.vnd_ref_no ?? mergedInput.vnd_ref_no ?? ''),
         String(voucherHeader.associate_name ?? mergedInput.associate_name ?? ''),
         JSON.stringify(headerAttach), JSON.stringify(bomImgs),
-        String(voucherHeader.remarks ?? mergedInput.notes ?? ''), nextStatus, markJobCompleted, userId || 'production',
+        String(voucherHeader.remarks ?? mergedInput.notes ?? ''), nextStatus, markJobCompleted, actor.name || userId || null,
+        actor.id, actor.name,
       ]
     );
   }
@@ -698,6 +710,8 @@ const persistCostingRowTx = async ({
              origin_type = 'PRODUCTION',
              origin_ref = $15,
              origin_job_no = COALESCE($16, origin_job_no),
+             updated_by_id = $19,
+             updated_by_name = $20,
              updated_at = NOW()
          WHERE id = $17 AND shop_id = $18`,
         [
@@ -719,6 +733,8 @@ const persistCostingRowTx = async ({
           cleanJobNo,
           inventoryItemId,
           shopId,
+          actor.id,
+          actor.name,
         ]
       );
     } else {
@@ -734,14 +750,14 @@ const persistCostingRowTx = async ({
            metal_type, purity, gross_weight, net_weight, stone_weight, making_charges,
            vault_location, sku_bom_id, cost_breakdown_snapshot,
            is_public, assigned_client_id, assigned_client_code, assigned_client_name,
-           origin_type, origin_ref, origin_job_no, hsn_code
+           origin_type, origin_ref, origin_job_no, hsn_code, created_by_id, created_by_name
          ) VALUES (
            $1,$2,$3,$4,'Jewellery',$5,$6,$7::jsonb,
            $8,$9,$10,1,'pcs',$11,
            $12,$13,$14,$15,$16,$17,
            $18,$19,$20::jsonb,
            $21,$22,$23,$24,
-           'PRODUCTION',$25,$26,$27
+           'PRODUCTION',$25,$26,$27,$28,$29
          )`,
         [
           inventoryItemId,
@@ -771,6 +787,8 @@ const persistCostingRowTx = async ({
           originRef,
           cleanJobNo,
           hsnCode,
+          actor.id,
+          actor.name,
         ]
       );
     }
@@ -780,11 +798,11 @@ const persistCostingRowTx = async ({
       `INSERT INTO stock_transactions (
          id, shop_id, item_id, transaction_type, quantity, unit_price, total_amount,
          party_name, invoice_no, payment_method, gst_percent, hsn_code,
-         origin_type, origin_ref, origin_job_no, notes, performed_by
+         origin_type, origin_ref, origin_job_no, notes, performed_by, created_by_id, created_by_name
        ) VALUES (
          $1,$2,$3,'PRODUCTION_IN',$4,$5,$6,
          $7,$8,'INTERNAL',0,$9,
-         'PRODUCTION',$10,$11,$12,$13
+         'PRODUCTION',$10,$11,$12,$13,$14,$15
        ) ON CONFLICT (id) DO NOTHING`,
       [
         stockTxnId,
@@ -799,7 +817,9 @@ const persistCostingRowTx = async ({
         originRef,
         cleanJobNo,
         voucherHeader.remarks || mergedInput.notes || `Ready Jewellery Costing ${originRef}${cleanJobNo ? ` (Job #${cleanJobNo})` : ''} added to ${targetVault}`,
-        userId || 'production',
+        actor.id || userId || 'production',
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -808,25 +828,27 @@ const persistCostingRowTx = async ({
         `UPDATE production_sku_boms
          SET inventory_item_id = COALESCE(inventory_item_id, $1),
              cost_breakdown_snapshot = $2::jsonb,
+             updated_by_id = $5,
+             updated_by_name = $6,
              updated_at = NOW()
          WHERE id = $3 AND shop_id = $4`,
-        [inventoryItemId, snapshotJson, bom.id, shopId]
+        [inventoryItemId, snapshotJson, bom.id, shopId, actor.id, actor.name]
       );
     }
 
     if (jobId && markJobCompleted) {
       await dbExec(
-        `UPDATE production_jobs SET status = 'COMPLETED', qc_status = 'PASSED' WHERE id = $1 AND shop_id = $2`,
-        [jobId, shopId]
+        `UPDATE production_jobs SET status = 'COMPLETED', qc_status = 'PASSED', updated_by_id = $3, updated_by_name = $4, updated_at = NOW() WHERE id = $1 AND shop_id = $2`,
+        [jobId, shopId, actor.id, actor.name]
       );
     }
 
     inventoryPosted = true;
     await dbExec(
       `UPDATE ready_jewellery_costings
-       SET status = 'POSTED', inventory_posted = TRUE, inventory_item_id = $1, stock_txn_id = $2, posted_at = NOW(), updated_at = NOW()
+       SET status = 'POSTED', inventory_posted = TRUE, inventory_item_id = $1, stock_txn_id = $2, posted_at = NOW(), updated_by_id = $5, updated_by_name = $6, updated_at = NOW()
        WHERE id = $3 AND shop_id = $4`,
-      [inventoryItemId, stockTxnId, finalId, shopId]
+      [inventoryItemId, stockTxnId, finalId, shopId, actor.id, actor.name]
     );
   }
 
@@ -906,15 +928,16 @@ export const saveOrPostCosting = async (req, res) => {
       }
 
       if (existingVoucher?.inventory_posted || existingRows.some((r) => Boolean(r.inventory_posted))) {
+        const postActor = getAuditActor(req);
         await dbExec(
-          `UPDATE ready_jewellery_costing_vouchers SET remarks = $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
-          [String(req.body?.remarks || ''), existingVoucher?.id || paramId, shopId]
+          `UPDATE ready_jewellery_costing_vouchers SET remarks = $1, updated_by_id = $4, updated_by_name = $5, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+          [String(req.body?.remarks || ''), existingVoucher?.id || paramId, shopId, postActor.id, postActor.name]
         );
         for (const r of rowsInput) {
           if (r.id) {
             await dbExec(
-              `UPDATE ready_jewellery_costings SET selling_price = $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
-              [Number(r.selling_price || 0), r.id, shopId]
+              `UPDATE ready_jewellery_costings SET selling_price = $1, updated_by_id = $4, updated_by_name = $5, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+              [Number(r.selling_price || 0), r.id, shopId, postActor.id, postActor.name]
             );
           }
         }
@@ -988,15 +1011,16 @@ export const saveOrPostCosting = async (req, res) => {
       };
       const vStatus = isPosting ? 'POSTED' : 'DRAFT';
 
+      const costActor = getAuditActor(req);
       await dbExec(
         `INSERT INTO ready_jewellery_costing_vouchers (
            id, shop_id, vr_no, vr_seq, vr_date, supplier_name, ref_no, vnd_ref_no,
            currency, exchange_rate, associate_name, remarks, attachments, tag_template,
-           status, inventory_posted, posted_at, created_by
+           status, inventory_posted, posted_at, created_by, created_by_id, created_by_name
          ) VALUES (
            $1,$2,$3,$4,COALESCE($5, CURRENT_DATE),$6,$7,$8,
            $9,$10,$11,$12,$13::jsonb,$14,
-           $15,$16,$17,$18
+           $15,$16,$17,$18,$19,$20
          )
          ON CONFLICT (id) DO UPDATE SET
            vr_no = EXCLUDED.vr_no,
@@ -1014,13 +1038,16 @@ export const saveOrPostCosting = async (req, res) => {
            status = EXCLUDED.status,
            inventory_posted = EXCLUDED.inventory_posted,
            posted_at = EXCLUDED.posted_at,
+           updated_by_id = EXCLUDED.created_by_id,
+           updated_by_name = EXCLUDED.created_by_name,
            updated_at = NOW()`,
         [
           voucherId, shopId, finalVrNo, finalVrSeq, voucherHeader.vr_date,
           voucherHeader.supplier_name, voucherHeader.ref_no, voucherHeader.vnd_ref_no,
           voucherHeader.currency, voucherHeader.exchange_rate, voucherHeader.associate_name,
           voucherHeader.remarks, JSON.stringify(voucherHeader.attachments), voucherHeader.tag_template,
-          vStatus, isPosting, isPosting ? new Date() : null, req.user?.userId || 'production',
+          vStatus, isPosting, isPosting ? new Date() : null, costActor.name || req.user?.userId || 'production',
+          costActor.id, costActor.name,
         ]
       );
 
@@ -1043,6 +1070,7 @@ export const saveOrPostCosting = async (req, res) => {
           dbExec,
           shopId,
           userId: req.user?.userId || 'production',
+          actor: costActor,
           voucherId,
           finalVrNo,
           finalVrSeq,
@@ -1058,6 +1086,50 @@ export const saveOrPostCosting = async (req, res) => {
 
       const vFinalRes = await dbExec(`SELECT * FROM ready_jewellery_costing_vouchers WHERE id = $1 AND shop_id = $2`, [voucherId, shopId]);
       await client.query('COMMIT');
+
+      if (isPosting) {
+        const totals = computeVoucherTotals(savedRows);
+        await emitFmsDomainEvent({
+          shopId,
+          eventKey: `costing-post-${voucherId}-${finalVrNo}`,
+          eventType: 'COSTING_POSTED',
+          payload: {
+            module_key: 'production',
+            entity_type: 'COSTING',
+            entity_id: voucherId,
+            entity_ref: `COSTING-${finalVrNo}`,
+            category: 'Jewellery',
+            origin_type: 'PRODUCTION',
+            value_amount: totals.total_cost,
+            weight_g: totals.gross_wt,
+            title: `Costing Posted: COSTING-${finalVrNo}`,
+            summary: `${savedRows.length} job(s), ${totalPcsPosted} pc(s) • Total Cost ₹${Math.round(totals.total_cost).toLocaleString('en-IN')}`,
+            deep_link: '/production?tab=costing',
+          },
+          actor: req.user,
+        }).catch(() => {});
+
+        await emitFmsDomainEvent({
+          shopId,
+          eventKey: `inv-in-cst-${voucherId}-${finalVrNo}`,
+          eventType: 'INVENTORY_STOCK_IN',
+          payload: {
+            module_key: 'inventory',
+            entity_type: 'COSTING',
+            entity_id: voucherId,
+            entity_ref: `COSTING-${finalVrNo}`,
+            category: 'Jewellery',
+            origin_type: 'PRODUCTION',
+            value_amount: totals.total_cost,
+            weight_g: totals.gross_wt,
+            title: `Production Inventory-IN: COSTING-${finalVrNo}`,
+            summary: `${totalPcsPosted} ready jewellery pc(s) added from Production Costing`,
+            deep_link: '/inventory?tab=Jewellery',
+          },
+          actor: req.user,
+        }).catch(() => {});
+      }
+
       const canSeeNames = isClientPiiAuthorized(req.user);
       const { vouchers } = groupRowsIntoVouchers({
         vouchersRows: vFinalRes.rows,
@@ -1124,10 +1196,12 @@ export const saveOrPostCosting = async (req, res) => {
       finalVrSeq = /^\d+$/.test(finalVrNo) ? parseInt(finalVrNo, 10) : existing.vr_seq;
     }
 
+    const singleActor = getAuditActor(req);
     const singleOut = await persistCostingRowTx({
       dbExec,
       shopId,
       userId: req.user?.userId || 'production',
+      actor: singleActor,
       voucherId: existing?.voucher_id || null,
       finalVrNo,
       finalVrSeq,
@@ -1139,6 +1213,50 @@ export const saveOrPostCosting = async (req, res) => {
     });
 
     await client.query('COMMIT');
+
+    if (isPosting && !singleOut.alreadyPosted && singleOut.row) {
+      const r = singleOut.row;
+      await emitFmsDomainEvent({
+        shopId,
+        eventKey: `costing-post-single-${r.id}`,
+        eventType: 'COSTING_POSTED',
+        payload: {
+          module_key: 'production',
+          entity_type: 'COSTING',
+          entity_id: r.id,
+          entity_ref: `COSTING-${finalVrNo}`,
+          category: 'Jewellery',
+          origin_type: 'PRODUCTION',
+          value_amount: Number(r.total_cost || 0),
+          weight_g: Number(r.gross_wt || 0),
+          title: `Costing Posted: COSTING-${finalVrNo} (${r.sku})`,
+          summary: `${r.pcs || 1} pc(s) • Total Cost ₹${Math.round(Number(r.total_cost || 0)).toLocaleString('en-IN')}`,
+          deep_link: '/production?tab=costing',
+        },
+        actor: req.user,
+      }).catch(() => {});
+
+      await emitFmsDomainEvent({
+        shopId,
+        eventKey: `inv-in-cst-single-${r.id}`,
+        eventType: 'INVENTORY_STOCK_IN',
+        payload: {
+          module_key: 'inventory',
+          entity_type: 'COSTING',
+          entity_id: r.id,
+          entity_ref: `COSTING-${finalVrNo}`,
+          category: 'Jewellery',
+          origin_type: 'PRODUCTION',
+          value_amount: Number(r.total_cost || 0),
+          weight_g: Number(r.gross_wt || 0),
+          title: `Production Inventory-IN: ${r.sku}`,
+          summary: `${r.pcs || 1} pc(s) added from COSTING-${finalVrNo}`,
+          deep_link: '/inventory?tab=Jewellery',
+        },
+        actor: req.user,
+      }).catch(() => {});
+    }
+
     const canSeeNames = isClientPiiAuthorized(req.user);
 
     if (singleOut.alreadyPosted) {

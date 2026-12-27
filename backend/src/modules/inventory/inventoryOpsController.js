@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { getClient, query } from '../../database/db.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let opsTablesEnsured = false;
 
@@ -19,6 +20,7 @@ export const ensureInventoryOpsTables = async () => {
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_type VARCHAR(30) DEFAULT 'OPENING';`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_ref VARCHAR(120);`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_job_no VARCHAR(40);`);
+  await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS approval_reserved_qty NUMERIC(12, 3) DEFAULT 0;`);
 
   await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS origin_type VARCHAR(30);`);
   await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS origin_ref VARCHAR(120);`);
@@ -90,6 +92,13 @@ export const ensureInventoryOpsTables = async () => {
     );
   `);
 
+  await ensureAuditColumnsForTables([
+    'inventory_items',
+    'stock_transactions',
+    'stock_audit_sessions',
+    'vault_transfer_ledger',
+    'old_gold_intake',
+  ]);
   opsTablesEnsured = true;
 };
 
@@ -142,12 +151,13 @@ export const createAuditSession = async (req, res, next) => {
     });
 
     const id = crypto.randomUUID();
-    const createdBy = req.user?.userId || req.user?.fullName || req.user?.id || 'staff';
+    const actor = getAuditActor(req);
+    const createdBy = actor.name || actor.id || null;
     const insertRes = await query(
       `INSERT INTO stock_audit_sessions (
         id, shop_id, session_name, location, total_expected_qty, total_scanned_qty,
-        total_variance_qty, total_variance_wt, lines_json, created_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        total_variance_qty, total_variance_wt, lines_json, created_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
       RETURNING *`,
       [
         id,
@@ -160,6 +170,8 @@ export const createAuditSession = async (req, res, next) => {
         Number(totalVarWt.toFixed(3)),
         JSON.stringify(normalized),
         createdBy,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -220,29 +232,30 @@ export const createVaultTransfer = async (req, res, next) => {
       });
     }
 
+    const actor = getAuditActor(req);
     await client.query(
-      `UPDATE inventory_items SET vault_location = $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
-      [to_location, item.id, shopId]
+      `UPDATE inventory_items SET vault_location = $1, updated_by_id = $4, updated_by_name = $5, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+      [to_location, item.id, shopId, actor.id, actor.name]
     );
 
     const groupId = crypto.randomUUID();
-    const createdBy = req.user?.userId || req.user?.fullName || req.user?.id || 'staff';
+    const createdBy = actor.name || actor.id || null;
 
     await client.query(
       `INSERT INTO vault_transfer_ledger (
         id, shop_id, transfer_group_id, movement_type, item_id, item_name, item_sku,
-        location, counterparty_location, qty, notes, created_by
-      ) VALUES ($1,$2,$3,'TRANSFER_OUT',$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [crypto.randomUUID(), shopId, groupId, item.id, item.name, item.sku, from_location, to_location, numQty, notes, createdBy]
+        location, counterparty_location, qty, notes, created_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,'TRANSFER_OUT',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      [crypto.randomUUID(), shopId, groupId, item.id, item.name, item.sku, from_location, to_location, numQty, notes, createdBy, actor.id, actor.name]
     );
 
     const inRes = await client.query(
       `INSERT INTO vault_transfer_ledger (
         id, shop_id, transfer_group_id, movement_type, item_id, item_name, item_sku,
-        location, counterparty_location, qty, notes, created_by
-      ) VALUES ($1,$2,$3,'TRANSFER_IN',$4,$5,$6,$7,$8,$9,$10,$11)
+        location, counterparty_location, qty, notes, created_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,'TRANSFER_IN',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
       RETURNING *`,
-      [crypto.randomUUID(), shopId, groupId, item.id, item.name, item.sku, to_location, from_location, numQty, notes, createdBy]
+      [crypto.randomUUID(), shopId, groupId, item.id, item.name, item.sku, to_location, from_location, numQty, notes, createdBy, actor.id, actor.name]
     );
 
     await client.query('COMMIT');
@@ -311,13 +324,14 @@ export const createOldGoldIntake = async (req, res, next) => {
         : Number((fineWt * rate).toFixed(2));
 
     const id = crypto.randomUUID();
-    const createdBy = req.user?.userId || req.user?.fullName || req.user?.id || 'staff';
+    const actor = getAuditActor(req);
+    const createdBy = actor.name || actor.id || null;
     const result = await query(
       `INSERT INTO old_gold_intake (
         id, shop_id, customer_name, customer_phone, customer_ref, item_description,
         gross_wt, tested_purity, estimated_fine_wt, rate_per_g, exchange_value,
-        status, notes, created_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'IN_VAULT',$12,$13)
+        status, notes, created_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'IN_VAULT',$12,$13,$14,$15)
       RETURNING *`,
       [
         id,
@@ -333,6 +347,8 @@ export const createOldGoldIntake = async (req, res, next) => {
         val,
         notes,
         createdBy,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -350,9 +366,10 @@ export const updateOldGoldStatus = async (req, res, next) => {
     if (!['IN_VAULT', 'SENT_TO_REFINERY', 'CONSUMED'].includes(status)) {
       return res.status(400).json({ success: false, message: 'Invalid Old Gold status.' });
     }
+    const actor = getAuditActor(req);
     const result = await query(
-      `UPDATE old_gold_intake SET status = $1, updated_at = NOW() WHERE id = $2 AND shop_id = $3 RETURNING *`,
-      [status, id, req.shopId]
+      `UPDATE old_gold_intake SET status = $1, updated_by_id = $4, updated_by_name = $5, updated_at = NOW() WHERE id = $2 AND shop_id = $3 RETURNING *`,
+      [status, id, req.shopId, actor.id, actor.name]
     );
     if (result.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Old Gold record not found.' });

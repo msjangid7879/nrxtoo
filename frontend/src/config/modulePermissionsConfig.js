@@ -512,6 +512,8 @@ export const MODULE_PERMISSIONS_REGISTRY = [
       { key: 'dashboard', label: 'Dashboard' },
       { key: 'runs', label: 'Flow Runs' },
       { key: 'builder', label: 'Flow Builder' },
+      { key: 'triggers', label: 'Triggers & Actions' },
+      { key: 'approvals', label: 'Approvals & Alerts' },
     ],
   },
   {
@@ -884,6 +886,8 @@ export const buildRolePresetMatrix = (role = 'STAFF', legacyPermissions = []) =>
   matrix.fms.tabs.dashboard = { read: fmsView, create: false, update: false, delete: false };
   matrix.fms.tabs.runs = { read: fmsView, create: fmsView, update: fmsView, delete: false };
   matrix.fms.tabs.builder = { read: fmsView, create: fmsManage, update: fmsManage, delete: fmsManage };
+  matrix.fms.tabs.triggers = { read: fmsView, create: fmsManage, update: fmsManage, delete: fmsManage };
+  matrix.fms.tabs.approvals = { read: fmsView, create: false, update: fmsManage, delete: false };
 
   ['files', 'family', 'chats'].forEach((mk) => {
     const modDef = MODULE_PERMISSIONS_REGISTRY.find((m) => m.key === mk);
@@ -1026,7 +1030,9 @@ export const deriveLegacyPermissionsFromMatrix = (matrix) => {
 
   const fmsTabs = matrix.fms?.tabs || {};
   if (Object.values(fmsTabs).some((t) => t?.read)) perms.add('fms:view');
-  if (fmsTabs.builder?.create || fmsTabs.builder?.update) perms.add('fms:manage');
+  if (fmsTabs.builder?.create || fmsTabs.builder?.update || fmsTabs.triggers?.create || fmsTabs.triggers?.update) {
+    perms.add('fms:manage');
+  }
 
   const admTabs = matrix.admin?.tabs || {};
   if (Object.values(admTabs).some((t) => t?.read)) perms.add('admin:manage');

@@ -28,6 +28,7 @@ import {
   updateFilesConfig,
   uploadShopFiles,
 } from '../../utils/filesService.js';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 const formatBytes = (bytes = 0) => {
@@ -481,6 +482,7 @@ export const FilesModulePage = () => {
                           <p className="text-[11px] text-neutral-500 truncate">
                             {f.module}/{f.entity_ref} • {formatBytes(f.size_bytes)}
                           </p>
+                          <AuditBadge variant="table" record={f} className="mt-1" />
                         </div>
                         <div className="flex items-center justify-between pt-2 border-t border-neutral-200/70">
                           <button
@@ -693,18 +695,21 @@ export const FilesModulePage = () => {
                 />
               )}
             </div>
-            <div className="px-5 py-3 border-t border-neutral-200 flex items-center justify-between bg-white">
-              <span className="text-[11px] text-neutral-500">
-                {formatBytes(previewFile.size_bytes)} • {previewFile.storage_driver}
-              </span>
-              <button
-                type="button"
-                onClick={() => handleCopyUrl(previewFile)}
-                className="px-3.5 py-1.5 rounded-xl bg-amber-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {copiedId === previewFile.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedId === previewFile.id ? 'Copied URL' : 'Copy Public URL'}</span>
-              </button>
+            <div className="px-5 py-3 border-t border-neutral-200 bg-white space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-neutral-500">
+                  {formatBytes(previewFile.size_bytes)} • {previewFile.storage_driver}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyUrl(previewFile)}
+                  className="px-3.5 py-1.5 rounded-xl bg-amber-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedId === previewFile.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedId === previewFile.id ? 'Copied URL' : 'Copy Public URL'}</span>
+                </button>
+              </div>
+              <AuditBadge variant="footer" record={previewFile} />
             </div>
           </div>
         </div>

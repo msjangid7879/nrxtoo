@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   UserCheck,
   Search,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export const ClientPassportPanel = ({
   clients = [],
@@ -31,6 +33,7 @@ export const ClientPassportPanel = ({
   canCreateOrder = false,
   onCreateOrderForClient = null,
 }) => {
+  const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [showNames, setShowNames] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState(clients[0]?.id || null);
@@ -246,9 +249,24 @@ export const ClientPassportPanel = ({
                       {effectiveShowNames && clientInfo.phone && <span className="font-mono">{clientInfo.phone}</span>}
                       {effectiveShowNames && clientInfo.email && <span>{clientInfo.email}</span>}
                     </div>
+                    <AuditBadge variant="inline" record={clientInfo} className="mt-2" />
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate(
+                          `/inventory?tab=DESIGN_MASTER&subtab=PIPELINE&requestType=NEW_CLIENT&clientId=${encodeURIComponent(clientInfo.id)}${
+                            clientInfo.client_code ? `&clientCode=${encodeURIComponent(clientInfo.client_code)}` : ''
+                          }`
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>+ Design Request</span>
+                    </button>
                     {canCreateOrder && onCreateOrderForClient && (
                       <button
                         type="button"

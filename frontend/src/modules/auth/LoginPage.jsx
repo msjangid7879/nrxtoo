@@ -12,8 +12,8 @@ import {
 import { useAuth } from '../../context/AuthContext.jsx';
 
 export const LoginPage = () => {
-  const [userId, setUserId] = useState('admin_royal');
-  const [password, setPassword] = useState('Admin123!');
+  const [userId, setUserId] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -27,22 +27,21 @@ export const LoginPage = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError(null);
+    const trimmedUserId = String(userId || '').trim();
+    if (!trimmedUserId || !password) {
+      setError('Please enter both your User ID and password.');
+      return;
+    }
     setLoading(true);
 
     try {
-      await login(userId, password);
+      await login(trimmedUserId, password);
       navigate(from, { replace: true });
     } catch (err) {
       setError(err.message || 'Login failed. Please verify your User ID and password.');
     } finally {
       setLoading(false);
     }
-  };
-
-  const setQuickAccount = (uid, pass) => {
-    setUserId(uid);
-    setPassword(pass);
-    setError(null);
   };
 
   return (
@@ -79,9 +78,13 @@ export const LoginPage = () => {
                 <input
                   type="text"
                   value={userId}
-                  onChange={(e) => setUserId(e.target.value)}
+                  onChange={(e) => {
+                    setUserId(e.target.value);
+                    if (error) setError(null);
+                  }}
                   required
-                  placeholder="e.g. admin_royal, senior_hr, staff_kavita"
+                  autoComplete="username"
+                  placeholder="Enter your User ID"
                   className="w-full pl-9 pr-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-mono text-neutral-900 focus:outline-none focus:border-amber-700"
                 />
                 <User className="w-4 h-4 text-neutral-400 absolute left-3 top-2.5" />
@@ -96,8 +99,12 @@ export const LoginPage = () => {
                 <input
                   type={showPassword ? 'text' : 'password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (error) setError(null);
+                  }}
                   required
+                  autoComplete="current-password"
                   placeholder="••••••••"
                   className="w-full pl-9 pr-10 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 focus:outline-none focus:border-amber-700"
                 />
@@ -127,36 +134,6 @@ export const LoginPage = () => {
               )}
             </button>
           </form>
-
-          {/* Quick Role Selection */}
-          <div className="pt-5 border-t border-neutral-100">
-            <span className="text-[11px] font-medium text-neutral-400 uppercase tracking-wider block mb-2.5">
-              Quick Staff Role Access
-            </span>
-
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { label: 'Admin', uid: 'admin_royal', pass: 'Admin123!' },
-                { label: 'Senior HR', uid: 'senior_hr', pass: 'HrSenior123!' },
-                { label: 'Junior HR', uid: 'junior_hr', pass: 'HrJunior123!' },
-                { label: 'Staff', uid: 'staff_kavita', pass: 'Staff123!' },
-              ].map((acc) => (
-                <button
-                  key={acc.uid}
-                  type="button"
-                  onClick={() => setQuickAccount(acc.uid, acc.pass)}
-                  className={`text-left p-2.5 rounded-xl border text-xs transition-colors cursor-pointer ${
-                    userId === acc.uid
-                      ? 'border-amber-700/50 bg-amber-50/50 text-neutral-900'
-                      : 'border-neutral-200 hover:bg-neutral-50 text-neutral-700'
-                  }`}
-                >
-                  <div className="font-medium">{acc.label}</div>
-                  <div className="text-[11px] text-neutral-500 font-mono">{acc.uid}</div>
-                </button>
-              ))}
-            </div>
-          </div>
 
           <div className="pt-4 border-t border-neutral-100 text-center">
             <Link

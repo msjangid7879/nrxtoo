@@ -10,6 +10,7 @@ export const PurchaseModal = ({
   onSuccess,
   items,
   preselectedItem,
+  onOpenShowApproval,
 }) => {
   const { activeShop } = useAuth();
 
@@ -126,6 +127,24 @@ export const PurchaseModal = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {onOpenShowApproval && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-2 text-xs">
+              <span className="text-amber-900 font-medium">
+                Have pending vendor approval stones/lots (`APPROVAL_IN`)?
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenShowApproval();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold shrink-0 cursor-pointer"
+              >
+                Show Approval
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 flex-shrink-0" />

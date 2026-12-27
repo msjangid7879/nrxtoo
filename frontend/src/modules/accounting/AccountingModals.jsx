@@ -3,6 +3,7 @@ import { X, AlertCircle, Check, Plus, Trash2, Printer, ArrowRightLeft } from 'lu
 import { apiRequest } from '../../services/api.js';
 import { printAccountingVoucher } from '../../utils/printDocument.js';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export const RecordPaymentModal = ({ isOpen, onClose, target, currency = '₹', onSaved }) => {
   const [amount, setAmount] = useState('');
@@ -141,6 +142,8 @@ export const RecordPaymentModal = ({ isOpen, onClose, target, currency = '₹', 
               className="w-full px-3 py-2 border border-neutral-200 rounded-lg"
             />
           </div>
+
+          {target && <AuditBadge variant="footer" record={target} />}
 
           <div className="pt-2 flex justify-end gap-2">
             <button type="button" onClick={onClose} className="px-4 py-2 text-neutral-600 hover:bg-neutral-100 rounded-xl cursor-pointer">
@@ -1079,6 +1082,8 @@ export const ConvertChallanModal = ({ isOpen, onClose, challan, activeShop, curr
               <span className="font-mono">{currency}{grandTotal.toLocaleString('en-IN')}</span>
             </div>
           </div>
+
+          {challan && <AuditBadge variant="footer" record={challan} />}
 
           <div className="flex justify-end gap-2 pt-1">
             <button type="button" onClick={onClose} className="px-3.5 py-2 text-neutral-600 hover:bg-neutral-100 rounded-xl cursor-pointer">

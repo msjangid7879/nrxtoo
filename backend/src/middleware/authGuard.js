@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { config } from '../config/index.js';
 import { query } from '../database/db.js';
+import { resolveSessionActor } from '../utils/auditTrail.js';
 
 let tabPermsColEnsured = false;
 
@@ -54,11 +55,13 @@ export const authGuard = async (req, res, next) => {
         tab_permissions: liveUser.tab_permissions || null,
       };
       req.shopId = liveUser.shop_id;
+      req.auditActor = resolveSessionActor(req.user);
       return next();
     }
 
     req.user = decoded;
     req.shopId = decoded.shopId;
+    req.auditActor = resolveSessionActor(req.user);
     next();
   } catch (err) {
     return res.status(401).json({

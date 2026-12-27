@@ -1,4 +1,6 @@
 import { query, getClient } from '../../database/db.js';
+import { emitFmsDomainEvent, findMatchingApprovalRules } from './fmsAutomationService.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let schemaInitialized = false;
 
@@ -69,6 +71,7 @@ const ensureFmsSchema = async () => {
     CREATE INDEX IF NOT EXISTS idx_fms_run_logs_run_id ON fms_run_logs(run_id);
   `);
 
+  await ensureAuditColumnsForTables(['fms_flows', 'fms_steps', 'fms_runs', 'fms_run_logs']);
   schemaInitialized = true;
 };
 
@@ -393,12 +396,13 @@ export const createFlow = async (req, res) => {
       ];
     }
 
+    const actor = getAuditActor(req);
     await client.query('BEGIN');
 
     await client.query(
-      `INSERT INTO fms_flows (id, shop_id, name, category, description, is_active, created_by)
-       VALUES ($1, $2, $3, $4, $5, TRUE, $6)`,
-      [flowId, shopId, String(name).trim(), category, description, req.user?.userId || null]
+      `INSERT INTO fms_flows (id, shop_id, name, category, description, is_active, created_by, created_by_id, created_by_name)
+       VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, $8)`,
+      [flowId, shopId, String(name).trim(), category, description, actor.id || null, actor.id, actor.name]
     );
 
     for (const st of resolvedSteps) {
@@ -450,6 +454,7 @@ export const updateFlow = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Workflow not found.' });
     }
 
+    const actor = getAuditActor(req);
     await client.query('BEGIN');
 
     await client.query(
@@ -458,9 +463,11 @@ export const updateFlow = async (req, res) => {
            category = COALESCE($2, category),
            description = COALESCE($3, description),
            is_active = COALESCE($4, is_active),
+           updated_by_id = $7,
+           updated_by_name = $8,
            updated_at = NOW()
        WHERE id = $5 AND shop_id = $6`,
-      [name ? String(name).trim() : null, category, description, is_active, id, shopId]
+      [name ? String(name).trim() : null, category, description, is_active, id, shopId, actor.id, actor.name]
     );
 
     if (Array.isArray(steps)) {
@@ -649,13 +656,14 @@ export const startRun = async (req, res) => {
 
     const firstStep = flow.steps[0];
     const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const performer = req.user?.user_id || 'Staff';
+    const actor = getAuditActor(req);
+    const performer = actor.name || req.user?.user_id || 'Staff';
 
     await client.query('BEGIN');
 
     await client.query(
-      `INSERT INTO fms_runs (id, shop_id, flow_id, record_ref, record_title, client_or_party, current_step_id, status, started_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'IN_PROGRESS', $8)`,
+      `INSERT INTO fms_runs (id, shop_id, flow_id, record_ref, record_title, client_or_party, current_step_id, status, started_by, created_by_id, created_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'IN_PROGRESS', $8, $9, $10)`,
       [
         runId,
         shopId,
@@ -664,13 +672,15 @@ export const startRun = async (req, res) => {
         String(record_title).trim(),
         client_or_party ? String(client_or_party).trim() : '',
         firstStep.id,
-        req.user?.userId || null,
+        actor.id || null,
+        actor.id,
+        actor.name,
       ]
     );
 
     await client.query(
-      `INSERT INTO fms_run_logs (id, run_id, from_step_id, from_step_title, to_step_id, to_step_title, outcome_label, outcome_type, notes, performed_by_name)
-       VALUES ($1, $2, NULL, 'Start', $3, $4, 'Run Started', 'PROCEED', $5, $6)`,
+      `INSERT INTO fms_run_logs (id, run_id, from_step_id, from_step_title, to_step_id, to_step_title, outcome_label, outcome_type, notes, performed_by_name, created_by_id, created_by_name)
+       VALUES ($1, $2, NULL, 'Start', $3, $4, 'Run Started', 'PROCEED', $5, $6, $7, $8)`,
       [
         `log-${Date.now()}`,
         runId,
@@ -678,6 +688,8 @@ export const startRun = async (req, res) => {
         firstStep.title,
         initial_notes || `Entered stage: ${firstStep.title}`,
         performer,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -767,7 +779,56 @@ export const advanceRun = async (req, res) => {
       nextStatus = 'ON_HOLD';
     }
 
-    const performer = req.user?.user_id || 'Staff';
+    const advActor = getAuditActor(req);
+    const performer = advActor.name || req.user?.user_id || req.user?.userId || 'Staff';
+
+    const gatePayload = {
+      event_type: 'PROCESS_STAGE_COMPLETED',
+      module_key: 'fms',
+      entity_type: 'FMS_RUN',
+      entity_id: run.id,
+      entity_ref: run.record_ref,
+      category: currentStep.step_type || 'FMS',
+      title: `Stage Completed: ${run.record_ref} (${currentStep.title})`,
+      summary: `Step '${currentStep.title}' -> '${isCompleting ? 'Completed' : nextStep.title}' (${chosenBranch.label})`,
+      deep_link: `/fms?tab=runs&run=${encodeURIComponent(run.id)}`,
+      pending_action_payload: {
+        from_step_id: currentStep.id,
+        from_step_title: currentStep.title,
+        next_step_id: isCompleting ? null : nextStep.id,
+        to_step_title: isCompleting ? 'Completed' : nextStep.title,
+        next_status: nextStatus,
+        outcome_label: chosenBranch.label,
+        outcome_type: chosenBranch.outcome_type || 'PROCEED',
+        defects_count: parseInt(defects_count || 0, 10),
+      },
+    };
+
+    const approvalRules = await findMatchingApprovalRules({ shopId, payload: gatePayload });
+    if (approvalRules.length > 0) {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE fms_runs SET status = 'PENDING_APPROVAL', updated_by_id = $2, updated_by_name = $3, updated_at = NOW() WHERE id = $1`,
+        [run.id, advActor.id, advActor.name]
+      );
+      await client.query('COMMIT');
+
+      const evResult = await emitFmsDomainEvent({
+        shopId,
+        eventKey: `fms-run-gate-${run.id}-${currentStep.id}-${Date.now()}`,
+        eventType: 'PROCESS_STAGE_COMPLETED',
+        payload: gatePayload,
+        actor: req.user,
+      }).catch(() => ({}));
+
+      return res.json({
+        success: true,
+        approval_required: true,
+        message: `Confirmation required: stage transition for '${run.record_ref}' paused awaiting approval.`,
+        status: 'PENDING_APPROVAL',
+        gates_created: evResult?.gatesCreated || 1,
+      });
+    }
 
     await client.query('BEGIN');
 
@@ -776,16 +837,18 @@ export const advanceRun = async (req, res) => {
        SET current_step_id = $1,
            status = $2,
            completed_at = CASE WHEN $2 = 'COMPLETED' THEN NOW() ELSE NULL END,
+           updated_by_id = $4,
+           updated_by_name = $5,
            updated_at = NOW()
        WHERE id = $3`,
-      [isCompleting ? null : nextStep.id, nextStatus, run.id]
+      [isCompleting ? null : nextStep.id, nextStatus, run.id, advActor.id, advActor.name]
     );
 
     await client.query(
       `INSERT INTO fms_run_logs (
         id, run_id, from_step_id, from_step_title, to_step_id, to_step_title,
-        outcome_label, outcome_type, notes, defects_count, performed_by_name
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        outcome_label, outcome_type, notes, defects_count, performed_by_name, created_by_id, created_by_name
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [
         `log-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         run.id,
@@ -798,10 +861,20 @@ export const advanceRun = async (req, res) => {
         notes,
         parseInt(defects_count || 0, 10),
         performer,
+        advActor.id,
+        advActor.name,
       ]
     );
 
     await client.query('COMMIT');
+
+    await emitFmsDomainEvent({
+      shopId,
+      eventKey: `fms-run-${run.id}-${currentStep.id}-${nextStatus}`,
+      eventType: 'PROCESS_STAGE_COMPLETED',
+      payload: gatePayload,
+      actor: req.user,
+    }).catch(() => {});
 
     res.json({
       success: true,

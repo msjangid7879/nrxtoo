@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
+import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
 
 export const ATTENDANCE_STATUSES = [
   'Present',
@@ -260,7 +261,7 @@ export const HrAttendanceSection = ({
 
   const handleExportCsv = () => {
     if (viewMode === 'daily') {
-      const headers = ['Staff Name', 'Mobile', 'Designation', 'Date', 'Status', 'Check In', 'Check Out', 'Late Mins', 'Early Exit Mins', 'Work Hrs', 'OT Hrs'];
+      const headers = ['Staff Name', 'Mobile', 'Designation', 'Date', 'Status', 'Check In', 'Check Out', 'Late Mins', 'Early Exit Mins', 'Work Hrs', 'OT Hrs', ...AUDIT_CSV_HEADERS];
       const rows = filteredDailyRows.map((r) => [
         `"${r.full_name}"`,
         `"${r.mobile_number}"`,
@@ -273,6 +274,7 @@ export const HrAttendanceSection = ({
         r.early_exit_minutes || 0,
         r.working_hours || 0,
         r.overtime_hours || 0,
+        ...getAuditCsvValues(r).map((v) => `"${String(v).replace(/"/g, '""')}"`),
       ]);
       const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -452,6 +454,7 @@ export const HrAttendanceSection = ({
                     <th className="py-3 px-3">Check-Out</th>
                     <th className="py-3 px-3">Late / Early</th>
                     <th className="py-3 px-3">Work / OT</th>
+                    <th className="py-3 px-3">Audit</th>
                     <th className="py-3 px-4 text-right">Status</th>
                   </tr>
                 </thead>
@@ -510,6 +513,9 @@ export const HrAttendanceSection = ({
                             +{Number(row.overtime_hours).toFixed(1)}h OT
                           </span>
                         )}
+                      </td>
+                      <td className="py-3 px-3">
+                        <AuditBadge variant="table" record={row} />
                       </td>
                       <td className="py-3 px-4 text-right">
                         <select

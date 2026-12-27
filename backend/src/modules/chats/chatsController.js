@@ -56,6 +56,7 @@ export const ensureChatTables = async () => {
       created_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await query(`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS ref_tag VARCHAR(120)`);
   chatTablesEnsured = true;
 };
 

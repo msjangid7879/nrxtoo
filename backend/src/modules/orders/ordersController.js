@@ -5,6 +5,8 @@ import { ensureSkuBomTables } from '../inventory/skuBomController.js';
 import { ensureStorefrontCustomerTables } from '../storefront/storefrontCustomerController.js';
 import { computeOrderTotals } from '../../utils/orderCalculations.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
+import { emitFmsDomainEvent, findMatchingApprovalRules } from '../fms/fmsAutomationService.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let orderTablesExtended = false;
 
@@ -55,6 +57,7 @@ export const ensureExtendedOrderTables = async () => {
 
   await query(`CREATE INDEX IF NOT EXISTS idx_prod_orders_shop_date ON production_orders (shop_id, created_at DESC)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_prod_order_items_order ON production_order_items (shop_id, order_id, line_no ASC)`);
+  await ensureAuditColumnsForTables(['production_orders', 'production_order_items']);
 
   orderTablesExtended = true;
 };
@@ -368,6 +371,29 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
       finalOrderId = crypto.randomUUID();
     }
 
+    const requestedUpperStatus = String(status || 'PENDING').toUpperCase().trim();
+    const isConfirmRequest =
+      ['CONFIRMED', 'CONFIRMATION_REQUESTED', 'ORDER_CONFIRMATION_REQUESTED'].includes(requestedUpperStatus) ||
+      Boolean(body?.request_confirmation);
+    const confirmRulePayload = {
+      event_type: 'ORDER_CONFIRMATION_REQUESTED',
+      module_key: 'orders',
+      category: order_type || 'Client Order',
+      origin_type: 'ORDER',
+      value_amount: computed.total_amount,
+      weight_g: computed.total_gross_wt,
+    };
+    const matchingConfirmRules = isConfirmRequest
+      ? await findMatchingApprovalRules({ shopId, payload: confirmRulePayload, dbExec })
+      : [];
+    const confirmationPaused = isConfirmRequest && matchingConfirmRules.length > 0;
+    const effectiveOrderStatus = confirmationPaused
+      ? 'AWAITING_CONFIRMATION'
+      : requestedUpperStatus === 'CONFIRMATION_REQUESTED' || requestedUpperStatus === 'ORDER_CONFIRMATION_REQUESTED'
+      ? 'CONFIRMED'
+      : requestedUpperStatus || 'PENDING';
+
+    const actor = getAuditActor(user);
     let savedOrderRow;
     if (orderId) {
       const upd = await dbExec(
@@ -377,7 +403,8 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
              currency = $11, exchange_rate = $12, price_type = $13, associate_name = $14,
              ref_no = $15, po_no = $16, ship_to = $17, shipping_method = $18, barcode_scan = $19,
              remarks = $20, terms = $21, approx_delivery_date = $22, status = $23,
-             total_pcs = $24, total_gross_wt = $25, total_net_wt = $26, total_amount = $27, updated_at = NOW()
+             total_pcs = $24, total_gross_wt = $25, total_net_wt = $26, total_amount = $27,
+             updated_by_id = $30, updated_by_name = $31, updated_at = NOW()
          WHERE id = $28 AND shop_id = $29
          RETURNING *`,
         [
@@ -385,9 +412,9 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
           order_type, resolvedClientId, resolvedClientCode || null, resolvedClientName, location_vault || 'MAIN_VAULT',
           currency || 'INR', Number(exchange_rate || 1), price_type || 'Retail', associate_name || '',
           ref_no || '', po_no || '', ship_to || '', shipping_method || '', barcode_scan || '',
-          remarks || '', terms || '', computed.approx_delivery_date || del_date || null, status || 'PENDING',
+          remarks || '', terms || '', computed.approx_delivery_date || del_date || null, effectiveOrderStatus,
           computed.total_pcs, computed.total_gross_wt, computed.total_net_wt, computed.total_amount,
-          finalOrderId, shopId,
+          finalOrderId, shopId, actor.id, actor.name,
         ]
       );
       savedOrderRow = upd.rows[0];
@@ -398,20 +425,20 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
            client_id, client_code, client_name, location_vault, currency, exchange_rate,
            price_type, associate_name, ref_no, po_no, ship_to, shipping_method, barcode_scan,
            remarks, terms, source_module, approx_delivery_date, status,
-           total_pcs, total_gross_wt, total_net_wt, total_amount
+           total_pcs, total_gross_wt, total_net_wt, total_amount, created_by_id, created_by_name
          ) VALUES (
            $1,$2,$3,$4,COALESCE($5, CURRENT_DATE),$6,$7,$8,
            $9,$10,$11,$12,$13,$14,
            $15,$16,$17,$18,$19,$20,$21,
            $22,$23,$24,$25,$26,
-           $27,$28,$29,$30
+           $27,$28,$29,$30,$31,$32
          ) RETURNING *`,
         [
           finalOrderId, shopId, finalOrderNo, finalOrderSeq, order_date || null, del_date || null, prod_date || null, order_type,
           resolvedClientId, resolvedClientCode || null, resolvedClientName, location_vault || 'MAIN_VAULT', currency || 'INR', Number(exchange_rate || 1),
           price_type || 'Retail', associate_name || '', ref_no || '', po_no || '', ship_to || '', shipping_method || '', barcode_scan || '',
-          remarks || '', terms || '', String(source_module || 'production'), computed.approx_delivery_date || del_date || null, status || 'PENDING',
-          computed.total_pcs, computed.total_gross_wt, computed.total_net_wt, computed.total_amount,
+          remarks || '', terms || '', String(source_module || 'production'), computed.approx_delivery_date || del_date || null, effectiveOrderStatus,
+          computed.total_pcs, computed.total_gross_wt, computed.total_net_wt, computed.total_amount, actor.id, actor.name,
         ]
       );
       savedOrderRow = ins.rows[0];
@@ -446,7 +473,8 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
                pcs = $15, metal_rate = $16, metal_amt = $17, comp_amt = $18, stone_amt = $19, setting_amt = $20,
                labour_amt = $21, net_amt = $22, del_date = $23, order_remarks = $24,
                stone_bom = $25::jsonb, component_bom = $26::jsonb, advance_details = $27::jsonb,
-               attachments = $28::jsonb, mould_details = $29::jsonb, plating_size_details = $30::jsonb, labour_details = $31::jsonb
+               attachments = $28::jsonb, mould_details = $29::jsonb, plating_size_details = $30::jsonb, labour_details = $31::jsonb,
+               updated_by_id = $35, updated_by_name = $36, updated_at = NOW()
            WHERE id = $32 AND shop_id = $33 AND order_id = $34
            RETURNING *`,
           [
@@ -459,7 +487,7 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
             JSON.stringify(it.advance_details || {}), JSON.stringify(it.attachments || []),
             JSON.stringify(it.mould_details || {}), JSON.stringify(it.plating_size_details || {}),
             JSON.stringify(it.labour_details || {}),
-            itemId, shopId, finalOrderId,
+            itemId, shopId, finalOrderId, actor.id, actor.name,
           ]
         );
         savedItems.push(uRes.rows[0]);
@@ -470,12 +498,12 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
              loss_pct, gross_wt, net_wt, fine_wt, comp_wt, stone_wt, pcs, assigned_pcs,
              metal_rate, metal_amt, comp_amt, stone_amt, setting_amt, labour_amt, net_amt,
              del_date, order_remarks, stone_bom, component_bom, advance_details, attachments,
-             mould_details, plating_size_details, labour_details
+             mould_details, plating_size_details, labour_details, created_by_id, created_by_name
            ) VALUES (
              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
              $12,$13,$14,$15,$16,$17,$18,0,
              $19,$20,$21,$22,$23,$24,$25,
-             $26,$27,$28::jsonb,$29::jsonb,$30::jsonb,$31::jsonb,$32::jsonb,$33::jsonb,$34::jsonb
+             $26,$27,$28::jsonb,$29::jsonb,$30::jsonb,$31::jsonb,$32::jsonb,$33::jsonb,$34::jsonb,$35,$36
            ) RETURNING *`,
           [
             itemId, shopId, finalOrderId, idx + 1, String(it.sku).trim(), String(it.design_no || ''), String(it.item_name || ''),
@@ -486,7 +514,7 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
             JSON.stringify(it.stone_bom || []), JSON.stringify(it.component_bom || []),
             JSON.stringify(it.advance_details || {}), JSON.stringify(it.attachments || []),
             JSON.stringify(it.mould_details || {}), JSON.stringify(it.plating_size_details || {}),
-            JSON.stringify(it.labour_details || {}),
+            JSON.stringify(it.labour_details || {}), actor.id, actor.name,
           ]
         );
         savedItems.push(iRes.rows[0]);
@@ -508,10 +536,57 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
     }
 
     await client.query('COMMIT');
+
+    const safeClientTag = resolvedClientCode || (order_type === 'Stock' ? 'STOCK' : 'Client');
+    const orderDeepLink =
+      String(source_module || 'production') === 'clients' ? '/clients?tab=orders' : '/production?tab=orders';
+
+    if (!orderId) {
+      await emitFmsDomainEvent({
+        shopId,
+        eventKey: `order-new-${finalOrderId}`,
+        eventType: 'ORDER_CREATED',
+        payload: {
+          module_key: 'orders',
+          entity_type: 'ORDER',
+          entity_id: finalOrderId,
+          entity_ref: `ORD-${finalOrderNo}`,
+          category: order_type || 'Client Order',
+          origin_type: 'ORDER',
+          value_amount: computed.total_amount,
+          weight_g: computed.total_gross_wt,
+          title: `New Order #${finalOrderNo} (${safeClientTag})`,
+          summary: `${computed.total_pcs} pc(s) • ${Number(computed.total_gross_wt || 0).toFixed(3)}g • ₹${Math.round(computed.total_amount || 0).toLocaleString('en-IN')}`,
+          deep_link: orderDeepLink,
+        },
+        actor: user,
+      }).catch(() => {});
+    }
+
+    if (isConfirmRequest) {
+      await emitFmsDomainEvent({
+        shopId,
+        eventKey: `order-confirm-${finalOrderId}-${Date.now()}`,
+        eventType: 'ORDER_CONFIRMATION_REQUESTED',
+        payload: {
+          ...confirmRulePayload,
+          entity_type: 'ORDER',
+          entity_id: finalOrderId,
+          entity_ref: `ORD-${finalOrderNo}`,
+          title: `Order Confirmation: #${finalOrderNo} (${safeClientTag})`,
+          summary: `${computed.total_pcs} pc(s) • ${Number(computed.total_gross_wt || 0).toFixed(3)}g • ₹${Math.round(computed.total_amount || 0).toLocaleString('en-IN')}`,
+          deep_link: orderDeepLink,
+          pending_action_payload: { target_status: 'CONFIRMED' },
+        },
+        actor: user,
+      }).catch(() => {});
+    }
+
     const canSeeNames = isClientPiiAuthorized(user);
     return {
       order: maskClientNameForRole({ ...savedOrderRow, items: savedItems }, canSeeNames),
       items: savedItems,
+      confirmation_paused: confirmationPaused,
     };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});

@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { config } from '../config/index.js';
+import { resolveSessionActor } from '../utils/auditTrail.js';
 
 export const platformAdminGuard = (req, res, next) => {
   try {
@@ -22,6 +23,7 @@ export const platformAdminGuard = (req, res, next) => {
     }
 
     req.user = decoded;
+    req.auditActor = resolveSessionActor(req.user);
     next();
   } catch (err) {
     return res.status(401).json({

@@ -53,6 +53,7 @@ import {
 import { apiRequest } from '../../services/api.js';
 import { launchRazorpayCheckout } from '../../utils/razorpayCheckout.js';
 import { ShopProfileModal } from '../inventory/ShopProfileModal.jsx';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export const AdminPanelPage = () => {
   const { user, activeShop, refreshUserProfile } = useAuth();
@@ -487,19 +488,20 @@ export const AdminPanelPage = () => {
                     <th className="py-3.5 px-4">Role</th>
                     <th className="py-3.5 px-4">HR Level</th>
                     <th className="py-3.5 px-4">Status</th>
+                    <th className="py-3.5 px-4">Audit</th>
                     <th className="py-3.5 px-5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 text-xs">
                   {loading ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-neutral-400">
+                      <td colSpan={7} className="py-10 text-center text-neutral-400">
                         Loading staff accounts...
                       </td>
                     </tr>
                   ) : users.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-neutral-400">
+                      <td colSpan={7} className="py-10 text-center text-neutral-400">
                         No users found.
                       </td>
                     </tr>
@@ -527,6 +529,9 @@ export const AdminPanelPage = () => {
                           >
                             {u.is_active !== false ? 'Active' : 'Inactive'}
                           </span>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <AuditBadge variant="table" record={u} />
                         </td>
                         <td className="py-3.5 px-5 text-right">
                           <div className="inline-flex items-center gap-2">

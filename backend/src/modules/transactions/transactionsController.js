@@ -2,6 +2,8 @@ import { getClient, query } from '../../database/db.js';
 import { ensureClientForOfflineSale, ensureStorefrontCustomerTables } from '../storefront/storefrontCustomerController.js';
 import { applyAccountingClientMask, CREDIT_PAYMENT_METHODS, resolveHsnCode } from '../../utils/accountingCalculations.js';
 import { isClientPiiAuthorized } from '../../utils/clientMasking.js';
+import { emitFmsDomainEvent } from '../fms/fmsAutomationService.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let txnAccountingColsEnsured = false;
 
@@ -20,6 +22,7 @@ const ensureTxnAccountingCols = async () => {
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_type VARCHAR(30) DEFAULT 'OPENING'`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_ref VARCHAR(120)`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS origin_job_no VARCHAR(40)`);
+  await ensureAuditColumnsForTables(['stock_transactions', 'inventory_items']);
   txnAccountingColsEnsured = true;
 };
 
@@ -145,7 +148,7 @@ export const recordPurchase = async (req, res) => {
     await client.query('BEGIN');
 
     const itemResult = await client.query(
-      `SELECT id, name, category, hsn_code, current_stock, minimum_stock, cost_price FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      `SELECT id, sku, name, category, hsn_code, current_stock, minimum_stock, cost_price, gross_weight FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
       [item_id, shopId]
     );
     if (itemResult.rowCount > 0 && !hasCategoryPermission(req.user, itemResult.rows[0].category, 'stock')) {
@@ -169,41 +172,26 @@ export const recordPurchase = async (req, res) => {
       newStatus = 'LOW_STOCK';
     }
 
-    await client.query(
-      `UPDATE inventory_items 
-       SET current_stock = $1, status = $2, cost_price = $3, updated_at = NOW() 
-       WHERE id = $4 AND shop_id = $5`,
-      [newStock, newStatus, price, item_id, shopId]
-    );
-
-    const totalAmount = qty * price;
-    const parsedGst = isNaN(parseFloat(gst_percent)) ? 0 : Math.max(0, parseFloat(gst_percent));
-    const totalWithGst = totalAmount + (totalAmount * parsedGst) / 100;
-    const resolvedPaid =
-      paid_amount !== undefined && paid_amount !== null && paid_amount !== ''
-        ? Math.max(0, Number(paid_amount))
-        : CREDIT_PAYMENT_METHODS.has(String(payment_method || '').toUpperCase().trim())
-        ? 0
-        : totalWithGst;
-    const finalHsn = String(hsn_code || '').trim() || resolveHsnCode(itemResult.rows[0].category, itemResult.rows[0].name, itemResult.rows[0].hsn_code);
-    const txnId = `txn-pur-${Date.now()}`;
-    const invoiceReference = invoice_no || `PUR-${Date.now().toString().slice(-6)}`;
-
+    const actor = getAuditActor(req);
     await client.query(
       `UPDATE inventory_items
-       SET origin_type = 'PURCHASE',
-           origin_ref = $1,
+       SET current_stock = $1, status = $2, cost_price = $3,
+           origin_type = 'PURCHASE',
+           origin_ref = $4,
+           updated_by_id = $7,
+           updated_by_name = $8,
            updated_at = NOW()
-       WHERE id = $2 AND shop_id = $3`,
-      [invoiceReference, item_id, shopId]
+       WHERE id = $5 AND shop_id = $6`,
+      [newStock, newStatus, price, invoiceReference, item_id, shopId, actor.id, actor.name]
     );
 
     const txnResult = await client.query(
       `INSERT INTO stock_transactions (
         id, shop_id, item_id, transaction_type, quantity, unit_price, total_amount,
         party_name, party_contact, party_gstin, invoice_no, payment_method, gst_percent,
-        supply_type, hsn_code, paid_amount, origin_type, origin_ref, notes, performed_by
-      ) VALUES ($1, $2, $3, 'PURCHASE', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'PURCHASE', $16, $17, $18)
+        supply_type, hsn_code, paid_amount, origin_type, origin_ref, notes, performed_by,
+        created_by_id, created_by_name
+      ) VALUES ($1, $2, $3, 'PURCHASE', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'PURCHASE', $16, $17, $18, $19, $20)
       RETURNING *`,
       [
         txnId,
@@ -224,10 +212,32 @@ export const recordPurchase = async (req, res) => {
         invoiceReference,
         notes || '',
         userId,
+        actor.id,
+        actor.name,
       ]
     );
 
     await client.query('COMMIT');
+
+    await emitFmsDomainEvent({
+      shopId,
+      eventKey: `inv-in-pur-${txnId}`,
+      eventType: 'INVENTORY_STOCK_IN',
+      payload: {
+        module_key: 'inventory',
+        entity_type: 'INVENTORY_TXN',
+        entity_id: txnId,
+        entity_ref: invoiceReference,
+        category: itemResult.rows[0].category,
+        origin_type: 'PURCHASE',
+        value_amount: totalWithGst,
+        weight_g: Number(itemResult.rows[0].gross_weight || 0) * qty || qty,
+        title: `Stock IN (${itemResult.rows[0].category}): ${itemResult.rows[0].sku || itemResult.rows[0].name}`,
+        summary: `Purchase ${invoiceReference} • +${qty} unit(s) • ₹${Math.round(totalWithGst).toLocaleString('en-IN')}`,
+        deep_link: `/inventory?tab=${encodeURIComponent(itemResult.rows[0].category)}`,
+      },
+      actor: req.user,
+    }).catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -351,11 +361,12 @@ export const recordSale = async (req, res) => {
         newStatus = 'LOW_STOCK';
       }
 
+      const saleActor = getAuditActor(req);
       await client.query(
         `UPDATE inventory_items 
-         SET current_stock = $1, status = $2, updated_at = NOW() 
+         SET current_stock = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() 
          WHERE id = $3 AND shop_id = $4`,
-        [newStock, newStatus, li.item_id, shopId]
+        [newStock, newStatus, li.item_id, shopId, saleActor.id, saleActor.name]
       );
 
       const totalAmount = li.qty * li.price;
@@ -371,8 +382,9 @@ export const recordSale = async (req, res) => {
         `INSERT INTO stock_transactions (
           id, shop_id, item_id, transaction_type, quantity, unit_price, total_amount,
           party_name, party_contact, client_id, invoice_no, payment_method, gst_percent,
-          supply_type, hsn_code, party_gstin, paid_amount, notes, performed_by
-        ) VALUES ($1, $2, $3, 'SALE', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+          supply_type, hsn_code, party_gstin, paid_amount, notes, performed_by,
+          created_by_id, created_by_name
+        ) VALUES ($1, $2, $3, 'SALE', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
         RETURNING *`,
         [
           txnId,
@@ -393,12 +405,37 @@ export const recordSale = async (req, res) => {
           linePaid,
           notes || '',
           userId,
+          saleActor.id,
+          saleActor.name,
         ]
       );
-      createdTxns.push({ ...txnResult.rows[0], item_name: itemRow.name, sku: itemRow.sku });
+      createdTxns.push({ ...txnResult.rows[0], item_name: itemRow.name, sku: itemRow.sku, category: itemRow.category });
     }
 
     await client.query('COMMIT');
+
+    const totalSaleWt = createdTxns.reduce((s, t) => s + Number(t.quantity || 0), 0);
+    const saleRefParty = resolvedClientId ? `Client #${resolvedClientId}` : 'Walk-in Sale';
+    const firstCat = createdTxns[0]?.category || 'Jewellery';
+    await emitFmsDomainEvent({
+      shopId,
+      eventKey: `sale-${createdTxns[0]?.id || invoiceReference}`,
+      eventType: 'SALE_RECORDED',
+      payload: {
+        module_key: 'inventory',
+        entity_type: 'SALE_INVOICE',
+        entity_id: createdTxns[0]?.id || invoiceReference,
+        entity_ref: invoiceReference,
+        category: firstCat,
+        origin_type: 'SALE',
+        value_amount: grossInvoiceTotal,
+        weight_g: totalSaleWt,
+        title: `Sale Recorded: ${invoiceReference}`,
+        summary: `${createdTxns.length} item(s) • ${saleRefParty} • Total ₹${Math.round(grossInvoiceTotal).toLocaleString('en-IN')}`,
+        deep_link: '/inventory?tab=SALES',
+      },
+      actor: req.user,
+    }).catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -449,6 +486,7 @@ export const updateSale = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Valid positive quantity and unit price are required.' });
     }
 
+    const updActor = getAuditActor(req);
     const delta = parseFloat(oldTxn.quantity) - newQty; // positive -> restore stock; negative -> deduct more
     if (delta !== 0) {
       const itemRes = await client.query(
@@ -467,8 +505,8 @@ export const updateSale = async (req, res) => {
           });
         }
         await client.query(
-          `UPDATE inventory_items SET current_stock = $1, status = $2, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
-          [nextStock, computeStockStatus(nextStock, min), oldTxn.item_id, shopId]
+          `UPDATE inventory_items SET current_stock = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
+          [nextStock, computeStockStatus(nextStock, min), oldTxn.item_id, shopId, updActor.id, updActor.name]
         );
       }
     }
@@ -482,7 +520,10 @@ export const updateSale = async (req, res) => {
            party_name = COALESCE($4, party_name),
            party_contact = COALESCE($5, party_contact),
            payment_method = COALESCE($6, payment_method),
-           notes = COALESCE($7, notes)
+           notes = COALESCE($7, notes),
+           updated_by_id = $10,
+           updated_by_name = $11,
+           updated_at = NOW()
        WHERE id = $8 AND shop_id = $9
        RETURNING *`,
       [
@@ -495,6 +536,8 @@ export const updateSale = async (req, res) => {
         notes !== undefined ? notes : null,
         id,
         shopId,
+        updActor.id,
+        updActor.name,
       ]
     );
 
@@ -543,6 +586,7 @@ export const returnSale = async (req, res) => {
       });
     }
 
+    const retActor = getAuditActor(req);
     const itemRes = await client.query(
       `SELECT current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
       [txn.item_id, shopId]
@@ -552,8 +596,8 @@ export const returnSale = async (req, res) => {
       const min = parseFloat(itemRes.rows[0].minimum_stock);
       const nextStock = cur + reqReturn;
       await client.query(
-        `UPDATE inventory_items SET current_stock = $1, status = $2, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
-        [nextStock, computeStockStatus(nextStock, min), txn.item_id, shopId]
+        `UPDATE inventory_items SET current_stock = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
+        [nextStock, computeStockStatus(nextStock, min), txn.item_id, shopId, retActor.id, retActor.name]
       );
     }
 
@@ -561,10 +605,13 @@ export const returnSale = async (req, res) => {
     const updated = await client.query(
       `UPDATE stock_transactions
        SET returned_quantity = $1,
-           return_reason = $2
+           return_reason = $2,
+           updated_by_id = $5,
+           updated_by_name = $6,
+           updated_at = NOW()
        WHERE id = $3 AND shop_id = $4
        RETURNING *`,
-      [newReturned, String(reason || '').trim(), id, shopId]
+      [newReturned, String(reason || '').trim(), id, shopId, retActor.id, retActor.name]
     );
 
     await client.query('COMMIT');

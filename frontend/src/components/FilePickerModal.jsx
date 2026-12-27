@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Upload, Search, FolderOpen, Check } from 'lucide-react';
+import { X, Upload, Search, FolderOpen, Check, FileCode2, FileText } from 'lucide-react';
 import { listShopFiles, uploadShopFile } from '../utils/filesService.js';
 import { resolveImageUrl } from '../utils/imageUrl.js';
 
@@ -10,6 +10,9 @@ export const FilePickerModal = ({
   module = 'general',
   entityRef = 'misc',
   title = 'Select or Upload Media',
+  allowNonImage = false,
+  accept = 'image/*',
+  allowedExtensions = null,
 }) => {
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -23,7 +26,17 @@ export const FilePickerModal = ({
     try {
       const res = await listShopFiles({ module: 'all', q: query });
       if (res.success) {
-        setFiles((res.files || []).filter((f) => f.file_ext !== 'pdf'));
+        const list = res.files || [];
+        const extAllow = Array.isArray(allowedExtensions) && allowedExtensions.length > 0
+          ? new Set(allowedExtensions.map((x) => String(x).toLowerCase()))
+          : null;
+        setFiles(
+          list.filter((f) => {
+            const ext = String(f.file_ext || '').toLowerCase();
+            if (extAllow) return extAllow.has(ext);
+            return allowNonImage ? true : !['pdf', '3dm', 'stl', 'obj'].includes(ext);
+          })
+        );
       }
     } catch (err) {
       setError(err.message || 'Failed to load files.');
@@ -98,7 +111,7 @@ export const FilePickerModal = ({
           <label className="px-3.5 py-2 text-xs font-medium rounded-xl bg-amber-700 hover:bg-amber-800 text-white flex items-center gap-1.5 cursor-pointer">
             <Upload className="w-3.5 h-3.5" />
             <span>{uploading ? 'Uploading...' : 'Upload New'}</span>
-            <input type="file" accept="image/*" onChange={handleUpload} disabled={uploading} className="hidden" />
+            <input type="file" accept={accept} onChange={handleUpload} disabled={uploading} className="hidden" />
           </label>
         </div>
 
@@ -124,11 +137,23 @@ export const FilePickerModal = ({
                   className="group text-left border border-neutral-200 hover:border-amber-700 rounded-xl overflow-hidden bg-neutral-50 transition-colors cursor-pointer"
                 >
                   <div className="h-24 bg-white p-2 flex items-center justify-center relative">
-                    <img
-                      src={resolveImageUrl(f.public_url)}
-                      alt={f.original_name}
-                      className="max-h-full max-w-full object-contain"
-                    />
+                    {['3dm', 'stl', 'obj'].includes(String(f.file_ext || '').toLowerCase()) ? (
+                      <div className="flex flex-col items-center gap-1 text-amber-800">
+                        <FileCode2 className="w-7 h-7" />
+                        <span className="font-mono text-[10px] font-bold uppercase">.{f.file_ext}</span>
+                      </div>
+                    ) : String(f.file_ext || '').toLowerCase() === 'pdf' ? (
+                      <div className="flex flex-col items-center gap-1 text-rose-600">
+                        <FileText className="w-7 h-7" />
+                        <span className="font-mono text-[10px] font-bold uppercase">.PDF</span>
+                      </div>
+                    ) : (
+                      <img
+                        src={resolveImageUrl(f.public_url)}
+                        alt={f.original_name}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    )}
                     <span className="opacity-0 group-hover:opacity-100 absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-amber-700 text-white flex items-center justify-center">
                       <Check className="w-3 h-3" />
                     </span>

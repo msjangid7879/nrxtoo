@@ -36,6 +36,7 @@ import {
   DeliveryChallanModal,
   RecordPaymentModal,
 } from './AccountingModals.jsx';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 const VOUCHER_FILTERS = [
   { id: 'ALL', label: 'All Vouchers' },
@@ -325,6 +326,7 @@ export const AccountingModulePage = () => {
       ],
       summary: [{ label: 'Voucher Total', value: fmt(exp.amount), bold: true }],
       footerNote: exp.notes || 'Authorised internal payment voucher.',
+      audit: exp,
     });
   };
 
@@ -824,13 +826,14 @@ export const AccountingModulePage = () => {
                     <th className="py-3 px-4 text-right">Taxable + GST</th>
                     <th className="py-3 px-4 text-right">Total / Balance</th>
                     <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Audit</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 text-xs">
                   {filteredVouchers.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-neutral-400">
+                      <td colSpan={8} className="py-10 text-center text-neutral-400">
                         No record
                       </td>
                     </tr>
@@ -879,6 +882,9 @@ export const AccountingModulePage = () => {
                             {v.is_zero_draft && <AlertTriangle className="w-2.5 h-2.5" />}
                             <span>{STATUS_LABEL[v.payment_status] || v.payment_status}</span>
                           </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <AuditBadge variant="table" record={v} />
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="inline-flex items-center gap-1.5">
@@ -981,13 +987,14 @@ export const AccountingModulePage = () => {
                       <th className="py-3 px-4">Payee / Period</th>
                       <th className="py-3 px-4">Mode &amp; Status</th>
                       <th className="py-3 px-4 text-right">Amount</th>
+                      <th className="py-3 px-4">Audit</th>
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100 text-xs">
                     {filteredExpenses.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-10 text-center text-neutral-400">
+                        <td colSpan={7} className="py-10 text-center text-neutral-400">
                           No record
                         </td>
                       </tr>
@@ -1032,6 +1039,9 @@ export const AccountingModulePage = () => {
                             </td>
                             <td className="py-3 px-4 text-right font-mono font-semibold text-neutral-900">
                               {fmt(exp.amount)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <AuditBadge variant="table" record={exp} />
                             </td>
                             <td className="py-3 px-4 text-right">
                               <div className="inline-flex items-center gap-1.5">
@@ -1125,13 +1135,14 @@ export const AccountingModulePage = () => {
                     <th className="py-3 px-4">E-Way Bill &amp; Dispatch</th>
                     <th className="py-3 px-4 text-right">Declared Value</th>
                     <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Audit</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 text-xs">
                   {filteredChallans.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-neutral-400">
+                      <td colSpan={7} className="py-10 text-center text-neutral-400">
                         No record
                       </td>
                     </tr>
@@ -1178,6 +1189,9 @@ export const AccountingModulePage = () => {
                                 {ch.status}
                               </span>
                             )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <AuditBadge variant="table" record={ch} />
                           </td>
                           <td className="py-3 px-4 text-right">
                             <div className="inline-flex items-center gap-1.5">

@@ -20,7 +20,7 @@ import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { OrdersWorkspacePanel } from '../../components/OrdersWorkspacePanel.jsx';
 import { ReadyCostingPanel } from './ReadyCostingPanel.jsx';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
 import { apiRequest } from '../../services/api.js';
@@ -28,6 +28,7 @@ import { uploadShopFiles } from '../../utils/filesService.js';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
 import { SkuBomModal } from '../../components/SkuBomModal.jsx';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
+import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
 import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
 import { hasProductionModuleAccess } from '../../utils/moduleAccess.js';
 import { formatJobNo } from '../../utils/jobNumber.js';
@@ -78,7 +79,27 @@ export const ProductionModulePage = () => {
     user,
     hasPermission,
   });
-  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'floor' | 'job_status' | 'registers' | 'jobs' | 'orders' | 'bom' | 'processes'
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState(() => {
+    const t = searchParams.get('tab');
+    if (t && ['dashboard', 'floor', 'job_status', 'costing', 'registers', 'jobs', 'orders', 'bom', 'processes'].includes(t)) {
+      return t;
+    }
+    return 'dashboard';
+  });
+  const newOrderSkuParam = searchParams.get('newOrderSku') || '';
+  const clientCodeParam = searchParams.get('clientCode') || '';
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t && ['dashboard', 'floor', 'job_status', 'costing', 'registers', 'jobs', 'orders', 'bom', 'processes'].includes(t)) {
+      setActiveTab(t);
+    }
+    const skuQ = searchParams.get('sku');
+    if (skuQ) {
+      setSearch(skuQ);
+    }
+  }, [searchParams]);
   const [processes, setProcesses] = useState([]);
   const [boms, setBoms] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -502,7 +523,7 @@ export const ProductionModulePage = () => {
   };
 
   const exportJobsCsv = () => {
-    const headers = ['Date', 'Job No', 'Repair', 'Process', 'Prod Date', 'Ord Date', 'Order No', 'Client', 'Ref No', 'SKU', 'Item', 'Metal', 'Color', 'Size', 'Ord Pcs', 'Job Pcs', 'Gross Wt', 'Net Wt', 'Del Date', 'JLot No', 'Remarks'];
+    const headers = ['Date', 'Job No', 'Repair', 'Process', 'Prod Date', 'Ord Date', 'Order No', 'Client', 'Ref No', 'SKU', 'Item', 'Metal', 'Color', 'Size', 'Ord Pcs', 'Job Pcs', 'Gross Wt', 'Net Wt', 'Del Date', 'JLot No', 'Remarks', ...AUDIT_CSV_HEADERS];
     const rows = filteredJobs.map((j) => [
       new Date(j.created_at).toLocaleDateString(),
       formatJobNo(j.job_no),
@@ -525,6 +546,7 @@ export const ProductionModulePage = () => {
       j.del_date ? String(j.del_date).slice(0, 10) : '',
       j.jlot_no || '',
       `"${j.remarks || ''}"`,
+      ...getAuditCsvValues(j).map((v) => `"${String(v).replace(/"/g, '""')}"`),
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -674,6 +696,7 @@ export const ProductionModulePage = () => {
                               <p className="text-xs text-neutral-500">
                                 Order: {selectedJob.order_no} • Client: {getClientDisplay(selectedJob)} • {selectedJob.metal} ({selectedJob.color})
                               </p>
+                              <AuditBadge variant="inline" record={selectedJob} className="mt-1" />
                             </div>
                           </div>
                         );
@@ -1081,13 +1104,14 @@ export const ProductionModulePage = () => {
           });
 
           const exportRegCsv = () => {
-            const headers = ['Job No', 'Order No', 'Client', 'SKU', 'Process', 'Status', 'Worker', 'Issue Voucher', 'Return Voucher', 'Iss Wt', 'Ret Wt', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'QC'];
+            const headers = ['Job No', 'Order No', 'Client', 'SKU', 'Process', 'Status', 'Worker', 'Issue Voucher', 'Return Voucher', 'Iss Wt', 'Ret Wt', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'QC', ...AUDIT_CSV_HEADERS];
             const csv = [
               headers.join(','),
               ...filteredReg.map((r) => [
                 formatJobNo(r.job_no), r.order_no, `"${getClientDisplay(r)}"`, r.sku, r.process_code, r.stage_status,
                 `"${r.worker_name}"`, r.issue_voucher, r.return_voucher, r.iss_gross_wt, r.ret_gross_wt,
                 r.scrap_wt, r.dust_wt, r.loss_wt, r.loss_pct, r.qc_status,
+                ...getAuditCsvValues(r).map((v) => `"${String(v).replace(/"/g, '""')}"`),
               ].join(',')),
             ].join('\n');
             const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -1158,11 +1182,12 @@ export const ProductionModulePage = () => {
                       <th className="py-2.5 px-3 text-right">Loss Wt</th>
                       <th className="py-2.5 px-3 text-right">Loss %</th>
                       <th className="py-2.5 px-3">QC</th>
+                      <th className="py-2.5 px-3">Audit</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
                     {filteredReg.length === 0 ? (
-                      <tr><td colSpan={13} className="py-10 text-center text-neutral-400">No record</td></tr>
+                      <tr><td colSpan={14} className="py-10 text-center text-neutral-400">No record</td></tr>
                     ) : (
                       filteredReg.map((r) => (
                         <tr key={r.row_id} className="hover:bg-neutral-50/70">
@@ -1179,6 +1204,7 @@ export const ProductionModulePage = () => {
                           <td className="py-2 px-3 text-right font-mono">{r.loss_wt}g</td>
                           <td className="py-2 px-3 text-right font-mono">{r.loss_pct}%</td>
                           <td className="py-2 px-3">{r.qc_status}</td>
+                          <td className="py-2 px-3"><AuditBadge variant="table" record={r} /></td>
                         </tr>
                       ))
                     )}
@@ -1334,12 +1360,13 @@ export const ProductionModulePage = () => {
                       <th className="py-2.5 px-3 text-right">Gross Wt</th>
                       <th className="py-2.5 px-3 text-right">Net Wt</th>
                       <th className="py-2.5 px-3">JLot No</th>
+                      <th className="py-2.5 px-3">Audit</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
                     {filteredJobs.length === 0 ? (
                       <tr>
-                        <td colSpan={14} className="py-10 text-center text-neutral-400">
+                        <td colSpan={15} className="py-10 text-center text-neutral-400">
                           No record
                         </td>
                       </tr>
@@ -1360,6 +1387,7 @@ export const ProductionModulePage = () => {
                         <td className="py-2.5 px-3 text-right font-mono">{j.gross_wt}g</td>
                         <td className="py-2.5 px-3 text-right font-mono">{j.net_wt}g</td>
                         <td className="py-2.5 px-3 font-mono">{j.jlot_no || '—'}</td>
+                        <td className="py-2.5 px-3"><AuditBadge variant="table" record={j} /></td>
                       </tr>
                       ))
                     )}
@@ -1380,6 +1408,8 @@ export const ProductionModulePage = () => {
             canCreate={canCreateOrder}
             canUpdate={canTab('orders', 'update')}
             canDelete={canTab('orders', 'delete')}
+            initialOrderSku={newOrderSkuParam}
+            initialClientCode={clientCodeParam}
             onOrderChanged={loadAll}
           />
         )}
@@ -1712,6 +1742,7 @@ export const ProductionModulePage = () => {
                       <span className="ml-2 text-[11px] text-neutral-400">
                         • {(b.stone_bom || []).length} Stones • {(b.component_bom || []).length} Components
                       </span>
+                      <AuditBadge variant="inline" record={b} className="mt-1" />
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="text-neutral-500 font-mono">{b.metal} {b.fineness} • {b.gross_wt}g / {b.net_wt}g</span>
@@ -1754,10 +1785,11 @@ export const ProductionModulePage = () => {
               <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">Process Master</div>
               <div className="divide-y divide-neutral-100 text-xs">
                 {processes.map((p) => (
-                  <div key={p.id} className="px-5 py-3 flex items-center justify-between">
+                  <div key={p.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <span className="font-mono font-semibold text-amber-800">{p.code}</span>
                       <span className="ml-2 font-medium text-neutral-900">{p.name}</span>
+                      <AuditBadge variant="inline" record={p} className="mt-0.5" />
                     </div>
                     <span className="text-neutral-500">
                       Loss: {p.allowed_loss_pct}% {p.requires_qc ? '• QC Gate' : ''}

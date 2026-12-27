@@ -16,6 +16,7 @@ import { isClientPiiAuthorized } from '../../utils/clientMasking.js';
 import { checkTabPermission } from '../../config/modulePermissionsConfig.js';
 import { ensureInventoryOpsTables } from '../inventory/inventoryOpsController.js';
 import { ensureStorefrontCustomerTables } from '../storefront/storefrontCustomerController.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let accountingTablesEnsured = false;
 
@@ -156,6 +157,17 @@ export const ensureAccountingTables = async () => {
       UNIQUE(shop_id, party_key)
     )
   `);
+
+  await ensureAuditColumnsForTables([
+    'accounting_expenses',
+    'accounting_voucher_payments',
+    'accounting_notes',
+    'delivery_challans',
+    'accounting_party_openings',
+    'stock_transactions',
+    'inventory_items',
+    'old_gold_intake',
+  ]);
 
   accountingTablesEnsured = true;
 };
@@ -361,7 +373,8 @@ export const recordVoucherPayment = async (req, res) => {
     }
 
     const id = crypto.randomUUID();
-    const recordedBy = req.user?.userId || req.user?.fullName || 'staff';
+    const actor = getAuditActor(req);
+    const recordedBy = actor.name || actor.id || null;
     const canonicalPartyKey =
       party_key ||
       normalizePartyKey({
@@ -373,8 +386,8 @@ export const recordVoucherPayment = async (req, res) => {
     const result = await query(
       `INSERT INTO accounting_voucher_payments (
         id, shop_id, voucher_ref, voucher_kind, party_type, party_key, party_name,
-        client_id, amount, payment_method, reference_no, payment_date, notes, recorded_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12::date, CURRENT_DATE),$13,$14)
+        client_id, amount, payment_method, reference_no, payment_date, notes, recorded_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12::date, CURRENT_DATE),$13,$14,$15,$16)
       RETURNING *`,
       [
         id,
@@ -391,6 +404,8 @@ export const recordVoucherPayment = async (req, res) => {
         payment_date || null,
         String(notes || '').trim(),
         recordedBy,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -459,14 +474,15 @@ export const createAccountingNote = async (req, res) => {
       String(note_no || '').trim() ||
       `${cleanType === 'CREDIT_NOTE' ? 'CN' : 'DN'}-${Date.now().toString().slice(-6)}`;
     const id = crypto.randomUUID();
-    const createdBy = req.user?.userId || req.user?.fullName || 'staff';
+    const actor = getAuditActor(req);
+    const createdBy = actor.name || actor.id || null;
 
     const inserted = await query(
       `INSERT INTO accounting_notes (
         id, shop_id, note_no, note_type, linked_voucher_ref, party_type, client_id,
         party_name, party_contact, party_gstin, hsn_code, taxable_amount, gst_percent,
-        supply_type, total_amount, paid_amount, reason, status, issue_date, created_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,COALESCE($19::date, CURRENT_DATE),$20)
+        supply_type, total_amount, paid_amount, reason, status, issue_date, created_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,COALESCE($19::date, CURRENT_DATE),$20,$21,$22)
       RETURNING *`,
       [
         id,
@@ -489,6 +505,8 @@ export const createAccountingNote = async (req, res) => {
         gstSplit.total <= 0 ? 'UNVALUED_DRAFT' : 'ISSUED',
         issue_date || null,
         createdBy,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -524,7 +542,8 @@ export const createExpense = async (req, res) => {
     }
 
     const vNo = String(voucher_no || '').trim() || `EXP-${Date.now().toString().slice(-6)}`;
-    const createdBy = req.user?.userId || req.user?.fullName || 'staff';
+    const actor = getAuditActor(req);
+    const createdBy = actor.name || actor.id || null;
     const cleanStatus = String(status || 'paid').toLowerCase() === 'pending' ? 'pending' : 'paid';
     const cleanApproval = ['PENDING', 'APPROVED', 'REJECTED'].includes(String(approval_status || '').toUpperCase())
       ? String(approval_status).toUpperCase()
@@ -533,8 +552,8 @@ export const createExpense = async (req, res) => {
     const inserted = await query(
       `INSERT INTO accounting_expenses (
         shop_id, expense_type, category, title, amount, period, payment_method, status,
-        approval_status, vendor_name, voucher_no, expense_date, notes, created_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12::date, CURRENT_DATE),$13,$14)
+        approval_status, vendor_name, voucher_no, expense_date, notes, created_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12::date, CURRENT_DATE),$13,$14,$15,$16)
       RETURNING *`,
       [
         shopId,
@@ -551,6 +570,8 @@ export const createExpense = async (req, res) => {
         expense_date || null,
         String(notes || '').trim(),
         createdBy,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -574,14 +595,18 @@ export const updateExpenseStatus = async (req, res) => {
         ? String(approval_status).toUpperCase()
         : null;
 
+    const actor = getAuditActor(req);
     const updated = await query(
       `UPDATE accounting_expenses
        SET status = COALESCE($1, status),
            approval_status = COALESCE($2, approval_status),
-           payment_method = COALESCE($3, payment_method)
+           payment_method = COALESCE($3, payment_method),
+           updated_by_id = $6,
+           updated_by_name = $7,
+           updated_at = NOW()
        WHERE id = $4 AND shop_id = $5
        RETURNING *`,
-      [cleanStatus, cleanApproval, payment_method || null, Number(id), req.shopId]
+      [cleanStatus, cleanApproval, payment_method || null, Number(id), req.shopId, actor.id, actor.name]
     );
     if (updated.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Expense voucher not found.' });
@@ -697,14 +722,15 @@ export const createChallan = async (req, res) => {
     const resolvedSupply = inferSupplyTypeFromGstins(shopRes.rows[0]?.gstin || '', party_gstin, supply_type);
     const cNo = String(challan_no || '').trim() || `DC-${Date.now().toString().slice(-6)}`;
     const id = crypto.randomUUID();
-    const createdBy = req.user?.userId || req.user?.fullName || 'staff';
+    const actor = getAuditActor(req);
+    const createdBy = actor.name || actor.id || null;
 
     const inserted = await query(
       `INSERT INTO delivery_challans (
         id, shop_id, challan_no, challan_type, challan_date, party_type, client_id,
         party_name, party_contact, party_gstin, items_json, subtotal, gst_percent,
-        supply_type, eway_bill_no, eway_status, vehicle_dispatch_ref, status, notes, created_by
-      ) VALUES ($1,$2,$3,$4,COALESCE($5::date, CURRENT_DATE),$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+        supply_type, eway_bill_no, eway_status, vehicle_dispatch_ref, status, notes, created_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,COALESCE($5::date, CURRENT_DATE),$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
       RETURNING *`,
       [
         id,
@@ -727,6 +753,8 @@ export const createChallan = async (req, res) => {
         String(status || 'OPEN').toUpperCase(),
         String(notes || '').trim(),
         createdBy,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -743,6 +771,7 @@ export const updateChallan = async (req, res) => {
     const { id } = req.params;
     const { eway_bill_no, eway_status, vehicle_dispatch_ref, status, notes } = req.body || {};
 
+    const updChActor = getAuditActor(req);
     const updated = await query(
       `UPDATE delivery_challans
        SET eway_bill_no = COALESCE($1, eway_bill_no),
@@ -750,6 +779,8 @@ export const updateChallan = async (req, res) => {
            vehicle_dispatch_ref = COALESCE($3, vehicle_dispatch_ref),
            status = COALESCE($4, status),
            notes = COALESCE($5, notes),
+           updated_by_id = $8,
+           updated_by_name = $9,
            updated_at = NOW()
        WHERE id = $6 AND shop_id = $7
        RETURNING *`,
@@ -761,6 +792,8 @@ export const updateChallan = async (req, res) => {
         notes !== undefined ? String(notes).trim() : null,
         id,
         req.shopId,
+        updChActor.id,
+        updChActor.name,
       ]
     );
     if (updated.rowCount === 0) {
@@ -900,13 +933,14 @@ export const convertChallanToInvoice = async (req, res) => {
       );
     }
 
-    const updatedChallan = await client.query(
-      `UPDATE delivery_challans
-       SET status = 'CONVERTED', converted_invoice_no = $1, updated_at = NOW()
-       WHERE id = $2 AND shop_id = $3
-       RETURNING *`,
-      [finalInvoiceNo, id, shopId]
-    );
+      const chConvActor = getAuditActor(req);
+      await client.query(
+        `UPDATE delivery_challans
+         SET status = 'CONVERTED', converted_invoice_no = $1, updated_by_id = $4, updated_by_name = $5, updated_at = NOW()
+         WHERE id = $2 AND shop_id = $3
+         RETURNING *`,
+        [finalInvoiceNo, id, shopId, chConvActor.id, chConvActor.name]
+      );
 
     await client.query('COMMIT');
     res.json({
@@ -947,12 +981,13 @@ export const upsertPartyOpening = async (req, res) => {
       });
 
     const id = crypto.randomUUID();
-    const updatedBy = req.user?.userId || req.user?.fullName || 'staff';
+    const opActor = getAuditActor(req);
+    const updatedBy = opActor.name || opActor.id || null;
     const result = await query(
-      `INSERT INTO accounting_party_openings (id, shop_id, party_key, party_type, client_id, party_name, opening_balance, updated_by, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
+      `INSERT INTO accounting_party_openings (id, shop_id, party_key, party_type, client_id, party_name, opening_balance, updated_by, created_by_id, created_by_name, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
        ON CONFLICT (shop_id, party_key)
-       DO UPDATE SET opening_balance = EXCLUDED.opening_balance, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+       DO UPDATE SET opening_balance = EXCLUDED.opening_balance, updated_by = EXCLUDED.updated_by, updated_by_id = EXCLUDED.created_by_id, updated_by_name = EXCLUDED.created_by_name, updated_at = NOW()
        RETURNING *`,
       [
         id,
@@ -963,6 +998,8 @@ export const upsertPartyOpening = async (req, res) => {
         String(party_name).trim(),
         Number(opening_balance || 0),
         updatedBy,
+        opActor.id,
+        opActor.name,
       ]
     );
     res.json({ success: true, opening: result.rows[0] });

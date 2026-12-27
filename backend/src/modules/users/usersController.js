@@ -8,6 +8,7 @@ import {
   deriveLegacyPermissionsFromMatrix,
   normalizeMatrixWithRegistry,
 } from '../../config/modulePermissionsConfig.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let roleTemplatesEnsured = false;
 
@@ -24,6 +25,7 @@ const ensureRolePermissionTables = async () => {
       UNIQUE(shop_id, role)
     )
   `);
+  await ensureAuditColumnsForTables(['users', 'shop_role_permission_templates']);
   roleTemplatesEnsured = true;
 };
 
@@ -46,7 +48,8 @@ export const getShopUsers = async (req, res) => {
     const shopId = req.shopId;
     const [usersResult, templatesRes] = await Promise.all([
       query(
-        `SELECT id, shop_id, user_id, full_name, email, role, hr_level, permissions, tab_permissions, is_active, phone, designation, last_login, created_at
+        `SELECT id, shop_id, user_id, full_name, email, role, hr_level, permissions, tab_permissions, is_active, phone, designation, last_login,
+                created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at
          FROM users 
          WHERE shop_id = $1
          ORDER BY 
@@ -161,9 +164,11 @@ export const createShopUser = async (req, res) => {
         ? 'JUNIOR'
         : 'NONE');
 
-    await query(
-      `INSERT INTO users (id, shop_id, user_id, full_name, email, password_hash, role, hr_level, permissions, tab_permissions, designation, phone, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, TRUE)`,
+    const actor = getAuditActor(req);
+    const createdUserRes = await query(
+      `INSERT INTO users (id, shop_id, user_id, full_name, email, password_hash, role, hr_level, permissions, tab_permissions, designation, phone, is_active, created_by_id, created_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, TRUE, $13, $14)
+       RETURNING id, shop_id, user_id, full_name, email, role, hr_level, permissions, tab_permissions, designation, phone, is_active, created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at`,
       [
         userId,
         shopId,
@@ -177,26 +182,15 @@ export const createShopUser = async (req, res) => {
         JSON.stringify(resolvedTabPerms),
         designation || '',
         phone || '',
+        actor.id,
+        actor.name,
       ]
     );
 
     res.status(201).json({
       success: true,
       message: `Staff user created successfully with User ID: ${cleanUserId}`,
-      user: {
-        id: userId,
-        shop_id: shopId,
-        user_id: cleanUserId,
-        full_name: full_name.trim(),
-        email: email ? email.toLowerCase().trim() : '',
-        role,
-        hr_level: resolvedHrLevel,
-        permissions: assignedPermissions,
-        tab_permissions: resolvedTabPerms,
-        designation: designation || '',
-        phone: phone || '',
-        is_active: true,
-      },
+      user: createdUserRes.rows[0],
     });
   } catch (err) {
     console.error('[createShopUser Error]:', err);
@@ -295,6 +289,7 @@ export const updateShopUser = async (req, res) => {
 
     const nextIsActive = typeof is_active === 'boolean' ? is_active : targetUser.is_active;
 
+    const updActor = getAuditActor(req);
     const updated = await query(
       `UPDATE users
        SET full_name = $1,
@@ -307,9 +302,11 @@ export const updateShopUser = async (req, res) => {
            phone = $8,
            is_active = $9,
            password_hash = $10,
+           updated_by_id = $13,
+           updated_by_name = $14,
            updated_at = NOW()
        WHERE id = $11 AND shop_id = $12
-       RETURNING id, shop_id, user_id, full_name, email, role, hr_level, permissions, tab_permissions, is_active, phone, designation, last_login, created_at`,
+       RETURNING id, shop_id, user_id, full_name, email, role, hr_level, permissions, tab_permissions, is_active, phone, designation, last_login, created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at`,
       [
         full_name !== undefined ? full_name.trim() : targetUser.full_name,
         email !== undefined ? email.toLowerCase().trim() : targetUser.email,
@@ -323,6 +320,8 @@ export const updateShopUser = async (req, res) => {
         passwordHash,
         id,
         shopId,
+        updActor.id,
+        updActor.name,
       ]
     );
 
@@ -348,12 +347,13 @@ export const saveShopRoleTemplate = async (req, res) => {
     }
 
     const normalized = normalizeMatrixWithRegistry(tab_permissions, role);
+    const tplActor = getAuditActor(req);
     await query(
-      `INSERT INTO shop_role_permission_templates (id, shop_id, role, tab_permissions, updated_at)
-       VALUES ($1, $2, $3, $4::jsonb, NOW())
+      `INSERT INTO shop_role_permission_templates (id, shop_id, role, tab_permissions, created_by_id, created_by_name, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6, NOW())
        ON CONFLICT (shop_id, role)
-       DO UPDATE SET tab_permissions = EXCLUDED.tab_permissions, updated_at = NOW()`,
-      [crypto.randomUUID(), shopId, role, JSON.stringify(normalized)]
+       DO UPDATE SET tab_permissions = EXCLUDED.tab_permissions, updated_by_id = EXCLUDED.created_by_id, updated_by_name = EXCLUDED.created_by_name, updated_at = NOW()`,
+      [crypto.randomUUID(), shopId, role, JSON.stringify(normalized), tplActor.id, tplActor.name]
     );
 
     let updatedUsersCount = 0;

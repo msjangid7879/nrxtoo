@@ -110,6 +110,12 @@ export const deduplicateRoster = (familyRows = [], userRows = []) => {
       hr_level: matchedUser?.hr_level || 'NONE',
       has_family_pin: true,
       is_active: f.is_active !== false,
+      created_by_id: f.created_by_id || matchedUser?.created_by_id || null,
+      created_by_name: f.created_by_name || matchedUser?.created_by_name || null,
+      created_at: f.created_at || matchedUser?.created_at || null,
+      updated_by_id: f.updated_by_id || matchedUser?.updated_by_id || null,
+      updated_by_name: f.updated_by_name || matchedUser?.updated_by_name || null,
+      updated_at: f.updated_at || matchedUser?.updated_at || null,
     });
   }
 
@@ -141,6 +147,12 @@ export const deduplicateRoster = (familyRows = [], userRows = []) => {
       hr_level: u.hr_level || 'NONE',
       has_family_pin: false,
       is_active: true,
+      created_by_id: u.created_by_id || null,
+      created_by_name: u.created_by_name || null,
+      created_at: u.created_at || null,
+      updated_by_id: u.updated_by_id || null,
+      updated_by_name: u.updated_by_name || null,
+      updated_at: u.updated_at || null,
     });
   }
 

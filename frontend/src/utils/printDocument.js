@@ -7,6 +7,31 @@ const escapeHtml = (val) =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
+const formatPrintAuditTimestamp = (value) => {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+const renderPrintAuditHtml = (audit) => {
+  if (!audit || typeof audit !== 'object') return '';
+  const createdBy = audit.created_by_name ? String(audit.created_by_name).trim() : '—';
+  const createdAt = formatPrintAuditTimestamp(audit.created_at);
+  const updatedBy = audit.updated_by_name ? String(audit.updated_by_name).trim() : '—';
+  const updatedAt = formatPrintAuditTimestamp(audit.updated_at);
+  return `<div style="margin-top:8px;padding-top:6px;border-top:1px dashed #e5e5e5;font-size:10px;color:#737373;display:flex;flex-wrap:wrap;gap:12px;">
+    <span>Created by: <strong style="color:#404040;">${escapeHtml(createdBy)}</strong> • ${escapeHtml(createdAt)}</span>
+    <span>Last modified by: <strong style="color:#404040;">${escapeHtml(updatedBy)}</strong> • ${escapeHtml(updatedAt)}</span>
+  </div>`;
+};
+
 export const printDocument = ({
   shop = {},
   docType = 'TAX INVOICE',
@@ -19,10 +44,12 @@ export const printDocument = ({
   rows = [],
   summary = [],
   footerNote = '',
+  audit = null,
 }) => {
   const logoSrc = resolveImageUrl(shop.logo_url || '');
   const resolvedFooter = footerNote || shop.invoice_terms || 'Thank you for your business.';
   const hasBank = Boolean(shop.bank_name || shop.bank_account_no || shop.bank_ifsc || shop.bank_branch);
+  const auditHtml = renderPrintAuditHtml(audit);
 
   const headerCells = columns
     .map(
@@ -138,6 +165,7 @@ export const printDocument = ({
             : ''
         }
         <div>${escapeHtml(resolvedFooter)}</div>
+        ${auditHtml}
       </div>
       <div style="text-align:right;flex-shrink:0;">
         <div style="height:28px;"></div>
@@ -256,6 +284,7 @@ export const printJewelleryOrder = ({
       { label: 'Order Net Total', value: fmtMoney(order.total_amount || totals.netAmt), bold: true },
     ],
     footerNote: [order.remarks, order.terms].filter(Boolean).join(' • ') || undefined,
+    audit: order,
   });
 };
 
@@ -371,7 +400,7 @@ export const printOrderTagList = ({
   }, 250);
 };
 
-export const printAccountingVoucher = ({ shop = {}, voucher = {}, currency = '₹' }) => {
+export const printAccountingVoucher = ({ shop = {}, voucher = {}, currency = '₹', includeAudit = true }) => {
   const fmt = (n) => `${currency}${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const kind = String(voucher.voucher_kind || voucher.transaction_type || 'SALE_INVOICE').toUpperCase();
   const docTypeMap = {
@@ -438,6 +467,7 @@ export const printAccountingVoucher = ({ shop = {}, voucher = {}, currency = '�
       ...(Number(voucher.balance_due || 0) > 0 ? [{ label: 'Balance Due', value: fmt(voucher.balance_due) }] : []),
     ],
     footerNote: voucher.notes || shop.invoice_terms || 'Certified Jewellery & Gemstones • Subject to shop jurisdiction.',
+    audit: includeAudit ? voucher : null,
   });
 };
 
@@ -481,6 +511,7 @@ export const printDeliveryChallan = ({ shop = {}, challan = {}, currency = '₹'
       { label: 'Declared Total (Not a Tax Invoice)', value: fmt(challan.subtotal || 0), bold: true },
     ],
     footerNote: challan.notes || 'Goods sent on Delivery Challan / Approval / Job Work — Not for Sale unless converted to Tax Invoice.',
+    audit: challan,
   });
 };
 
@@ -612,6 +643,7 @@ export const printPayslip = ({ shop = {}, payslip = {}, currency = '₹' }) => {
       <span>Employer Statutory Contributions — EPF: ${escapeHtml(fmt(payslip.pf_employer || 0))} • ESI: ${escapeHtml(fmt(payslip.esi_employer || 0))}</span>
       <span>Computer generated payslip</span>
     </div>
+    ${renderPrintAuditHtml(payslip)}
   </div>
 </body>
 </html>`;
@@ -714,6 +746,7 @@ export const printCostingVoucher = ({
         { label: 'Total Selling Value', value: fmtMoney(totals.selling_price || 0) },
       ],
       footerNote: docObj.remarks || `Origin: PRODUCTION • COSTING-${docObj.vr_no || ''}`,
+      audit: docObj,
     });
     return;
   }
@@ -785,6 +818,7 @@ export const printCostingVoucher = ({
       { label: 'Target Selling Price / Pc', value: fmtMoney(costing.selling_price || 0) },
     ],
     footerNote: costing.notes || `Origin: PRODUCTION • COSTING-${costing.vr_no || ''}`,
+    audit: costing,
   });
 };
 
@@ -916,5 +950,122 @@ export const printInventoryItemDetails = ({
       { label: 'Selling Price', value: fmtMoney(item.selling_price || 0), bold: true },
     ],
     footerNote: item.description || undefined,
+    audit: item,
+  });
+};
+
+export const printApprovalMemo = ({
+  shop = {},
+  memo = {},
+  items = [],
+  canRevealClientNames = false,
+  currencySymbol = '₹',
+}) => {
+  const sym = currencySymbol || shop.currency_symbol || '₹';
+  const fmtMoney = (n) =>
+    `${sym}${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  const isOutward = String(memo.direction || 'OUTWARD').toUpperCase() === 'OUTWARD';
+  const partyLabel = isOutward
+    ? canRevealClientNames && memo.party_name
+      ? `${memo.client_code ? `${memo.client_code} • ` : ''}${memo.party_name}`
+      : memo.client_code || memo.party_name || 'Protected Client'
+    : memo.party_name || 'Supplier / Stone Vendor';
+
+  const statusLabels = {
+    PENDING_APPROVAL: 'Pending Approval',
+    PARTIAL: 'Partial Settled',
+    CONVERTED: isOutward ? 'Converted to Sale' : 'Converted to Purchase',
+    RETURNED: 'Returned',
+  };
+  const statusText = statusLabels[String(memo.status || 'PENDING_APPROVAL').toUpperCase()] || memo.status || 'Pending';
+
+  const list = Array.isArray(items) && items.length > 0 ? items : Array.isArray(memo.items) ? memo.items : [];
+  let totalQty = 0;
+  let totalPending = 0;
+  let totalWt = 0;
+  let totalValue = 0;
+
+  const rows = list.map((it, idx) => {
+    const qty = Number(it.qty ?? it.quantity ?? 0);
+    const converted = Number(it.converted_qty || 0);
+    const returned = Number(it.returned_qty || 0);
+    const pending = Math.max(0, Math.round((qty - converted - returned + Number.EPSILON) * 1000) / 1000);
+    const wt = Number(it.gross_wt || it.carat_wt || 0);
+    const rate = Number(it.unit_price || 0);
+    const lineVal = Math.round((qty * rate + Number.EPSILON) * 100) / 100;
+
+    totalQty += qty;
+    totalPending += pending;
+    totalWt += wt;
+    totalValue += lineVal;
+
+    const specs = [
+      it.category,
+      it.specs_json?.metal_type,
+      it.specs_json?.purity,
+      it.specs_json?.stone_type,
+      it.specs_json?.shape_cut,
+      it.specs_json?.color,
+      it.specs_json?.clarity,
+      it.specs_json?.lot_code ? `Lot: ${it.specs_json.lot_code}` : '',
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    return {
+      sno: idx + 1,
+      sku: it.sku || '—',
+      item: `${it.item_name || 'Item'}${specs ? ` (${specs})` : ''}`,
+      qty: `${qty}`,
+      wt: wt > 0 ? `${wt.toFixed(3)}` : '—',
+      pending: `${pending} (${converted} conv / ${returned} rtn)`,
+      rate: fmtMoney(rate),
+      amount: fmtMoney(lineVal),
+    };
+  });
+
+  printDocument({
+    shop,
+    docType: isOutward ? 'APPROVAL MEMO OUT (JANGAD)' : 'APPROVAL MEMO IN (SHADE/LOT MATCHING)',
+    title: `${isOutward ? 'Approval Memo Out' : 'Approval Memo In'} ${memo.memo_no || ''}`,
+    docNumber: memo.memo_no || '',
+    date: memo.memo_date ? new Date(memo.memo_date).toLocaleDateString('en-IN') : new Date().toLocaleDateString('en-IN'),
+    party: {
+      name: partyLabel,
+      clientCode: isOutward ? memo.client_code || '' : '',
+      phone: isOutward && !canRevealClientNames ? '' : memo.party_contact || '',
+      gstin: memo.party_gstin || '',
+      paymentMode: statusText,
+    },
+    metaLines: [
+      { label: 'Direction', value: isOutward ? 'Outward (Shop -> Client)' : 'Inward (Vendor -> Shop)' },
+      { label: 'Memo Status', value: statusText },
+      ...(memo.due_date ? [{ label: 'Return Due Date', value: new Date(memo.due_date).toLocaleDateString('en-IN') }] : []),
+      ...(memo.converted_ref ? [{ label: 'Linked Voucher', value: memo.converted_ref }] : []),
+    ],
+    columns: [
+      { key: 'sno', label: '#', align: 'center' },
+      { key: 'sku', label: 'SKU / Lot' },
+      { key: 'item', label: 'Description & Specs' },
+      { key: 'qty', label: 'Qty', align: 'right' },
+      { key: 'wt', label: 'Wt (g/ct)', align: 'right' },
+      { key: 'pending', label: 'Balance / Status', align: 'right' },
+      { key: 'rate', label: 'Unit Value', align: 'right' },
+      { key: 'amount', label: 'Memo Value', align: 'right' },
+    ],
+    rows,
+    summary: [
+      { label: 'Total Issued Qty', value: `${totalQty}` },
+      { label: 'Open Pending Qty', value: `${totalPending}` },
+      { label: 'Total Weight (g/ct)', value: `${totalWt.toFixed(3)}` },
+      { label: 'Estimated Memo Value', value: fmtMoney(totalValue), bold: true },
+    ],
+    footerNote:
+      memo.notes ||
+      (isOutward
+        ? 'Goods delivered strictly on Approval / Jangad basis. Ownership remains with supplier until Tax Invoice is raised.'
+        : 'Goods received on Approval for quality / shade / color matching prior to final Purchase Bill.'),
+    audit: memo,
   });
 };

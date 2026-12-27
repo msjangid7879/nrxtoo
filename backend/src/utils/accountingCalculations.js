@@ -212,7 +212,12 @@ export const buildAccountingVouchers = ({
         balance_due: 0,
         is_zero_draft: false,
         payment_status: 'PAID',
+        created_by_id: t.created_by_id || null,
+        created_by_name: t.created_by_name || null,
         created_at: t.transaction_date || t.created_at,
+        updated_by_id: t.updated_by_id || null,
+        updated_by_name: t.updated_by_name || null,
+        updated_at: t.updated_at || null,
         lines: [],
         source_table: 'stock_transactions',
         affects_revenue: true,
@@ -221,6 +226,15 @@ export const buildAccountingVouchers = ({
     }
 
     const grp = voucherMap.get(groupKey);
+    if (!grp.created_by_name && t.created_by_name) {
+      grp.created_by_id = t.created_by_id || null;
+      grp.created_by_name = t.created_by_name;
+    }
+    if (t.updated_by_name && (!grp.updated_at || new Date(t.updated_at) >= new Date(grp.updated_at))) {
+      grp.updated_by_id = t.updated_by_id || null;
+      grp.updated_by_name = t.updated_by_name;
+      grp.updated_at = t.updated_at || grp.updated_at;
+    }
     grp.subtotal = round2(grp.subtotal + gstSplit.taxable);
     grp.gst_amount = round2(grp.gst_amount + gstSplit.gst_amount);
     grp.cgst_amount = round2(grp.cgst_amount + gstSplit.cgst_amount);
@@ -384,7 +398,12 @@ export const buildAccountingVouchers = ({
         paidAmount: paidTotal,
         isZeroDraft: isZero,
       }),
+      created_by_id: n.created_by_id || null,
+      created_by_name: n.created_by_name || null,
       created_at: n.issue_date || n.created_at,
+      updated_by_id: n.updated_by_id || null,
+      updated_by_name: n.updated_by_name || null,
+      updated_at: n.updated_at || null,
       lines: [
         {
           id: `${n.id}-line`,
@@ -458,7 +477,12 @@ export const buildAccountingVouchers = ({
         paidAmount: paidTotal,
         isZeroDraft: isZero,
       }),
+      created_by_id: og.created_by_id || null,
+      created_by_name: og.created_by_name || null,
       created_at: og.created_at,
+      updated_by_id: og.updated_by_id || null,
+      updated_by_name: og.updated_by_name || null,
+      updated_at: og.updated_at || null,
       lines: [
         {
           id: `${og.id}-og`,

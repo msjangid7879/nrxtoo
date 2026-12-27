@@ -16,6 +16,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useRevealClientNames } from '../../hooks/usePermission.js';
 import { printDocument } from '../../utils/printDocument.js';
 import { formatJobNo } from '../../utils/jobNumber.js';
+import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
 
 export const JobStatusPanel = ({
   jobs = [],
@@ -237,7 +238,7 @@ export const JobStatusPanel = ({
   }, [materials, ledgerTab]);
 
   const exportMatrixCsv = () => {
-    const headers = ['P.SNo', 'JobNo', 'Process', 'Worker', 'Iss Pcs', 'Iss Gross', 'Ret Pcs', 'Ret Gross', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'Allow %', 'Labour Amt'];
+    const headers = ['P.SNo', 'JobNo', 'Process', 'Worker', 'Iss Pcs', 'Iss Gross', 'Ret Pcs', 'Ret Gross', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'Allow %', 'Labour Amt', ...AUDIT_CSV_HEADERS];
     const rows = matrixRows.map((r) => [
       r.sno,
       formatJobNo(activeJob?.job_no || selectedJob?.job_no || ''),
@@ -253,6 +254,7 @@ export const JobStatusPanel = ({
       r.lossPct,
       r.allowLossPct,
       r.labourAmt.toFixed(2),
+      ...getAuditCsvValues(activeJob || selectedJob || {}).map((v) => `"${String(v).replace(/"/g, '""')}"`),
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -300,6 +302,7 @@ export const JobStatusPanel = ({
         { label: 'Total Loss Wt', value: `${totals.lossWt.toFixed(3)} g` },
         { label: 'Total Labour', value: `${currency}${totals.labourAmt.toLocaleString()}`, bold: true },
       ],
+      audit: activeJob,
     });
   };
 
@@ -460,6 +463,9 @@ export const JobStatusPanel = ({
             {activeJob.remarks && (
               <span className="px-2 py-0.5 bg-amber-50 text-amber-800 rounded-md">Note: {activeJob.remarks}</span>
             )}
+            <div className="w-full mt-1">
+              <AuditBadge variant="inline" record={activeJob} />
+            </div>
           </div>
         )}
       </div>

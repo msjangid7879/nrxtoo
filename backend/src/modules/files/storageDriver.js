@@ -14,7 +14,7 @@ export const ALLOWED_MODULES = [
   'general',
   'platform',
 ];
-export const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'pdf']);
+export const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'pdf', '3dm', 'stl', 'obj']);
 
 export const getMediaRootDir = () => {
   return path.resolve(process.env.MEDIA_ROOT_DIR || config.uploadDir);
@@ -86,6 +86,12 @@ export const getMimeTypeFromExt = (extOrPath = '') => {
       return 'image/svg+xml';
     case 'pdf':
       return 'application/pdf';
+    case 'stl':
+      return 'model/stl';
+    case 'obj':
+      return 'model/obj';
+    case '3dm':
+      return 'application/octet-stream';
     default:
       return 'application/octet-stream';
   }
@@ -405,7 +411,7 @@ export const saveFileToStorage = async ({
   const fileExt = rawExt || extFromMime || 'bin';
 
   if (!ALLOWED_EXTENSIONS.has(fileExt)) {
-    throw new Error(`Unsupported file type ".${fileExt}". Allowed: jpg, jpeg, png, webp, gif, svg, pdf.`);
+    throw new Error(`Unsupported file type ".${fileExt}". Allowed: jpg, jpeg, png, webp, gif, svg, pdf, 3dm, stl, obj.`);
   }
 
   const baseName = sanitizeSegment(parsed.name, 'asset').slice(0, 60);

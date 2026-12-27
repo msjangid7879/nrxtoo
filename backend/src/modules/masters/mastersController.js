@@ -10,6 +10,7 @@ import {
   normalizeMasterLabel,
   validateMasterPayload,
 } from '../../utils/mastersValidation.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let mastersTablesEnsured = false;
 
@@ -55,6 +56,7 @@ export const ensureMastersTables = async () => {
   `);
 
   mastersTablesEnsured = true;
+  await ensureAuditColumnsForTables(['shop_masters']);
 };
 
 export const ensureShopMastersSeeded = async (shopId) => {
@@ -407,14 +409,15 @@ export const createMaster = async (req, res) => {
     const maxSort = (existingRes.rows || []).reduce((m, r) => Math.max(m, Number(r.sort_order || 0)), 0);
     const nextSort = req.body?.sort_order !== undefined ? sort_order : maxSort + 1;
     const id = crypto.randomUUID();
-    const createdBy = req.user?.userId || req.user?.fullName || 'staff';
+    const actor = getAuditActor(req);
+    const createdBy = actor.name || actor.id || null;
 
     const inserted = await query(
       `INSERT INTO shop_masters (
-        id, shop_id, module_key, master_type, code, label, meta, is_active, sort_order, is_system_default, created_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,FALSE,$10)
+        id, shop_id, module_key, master_type, code, label, meta, is_active, sort_order, is_system_default, created_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,FALSE,$10,$11,$12)
       RETURNING *`,
-      [id, shopId, module_key, master_type, code, label, JSON.stringify(meta), is_active, nextSort, createdBy]
+      [id, shopId, module_key, master_type, code, label, JSON.stringify(meta), is_active, nextSort, createdBy, actor.id, actor.name]
     );
 
     res.status(201).json({
@@ -494,6 +497,7 @@ export const updateMaster = async (req, res) => {
       return res.status(409).json({ success: false, message: conflict.message });
     }
 
+    const actor = getAuditActor(req);
     const updated = await query(
       `UPDATE shop_masters
        SET code = $1,
@@ -501,10 +505,12 @@ export const updateMaster = async (req, res) => {
            meta = $3::jsonb,
            is_active = $4,
            sort_order = $5,
+           updated_by_id = $8,
+           updated_by_name = $9,
            updated_at = NOW()
        WHERE id = $6 AND shop_id = $7
        RETURNING *`,
-      [nextCode, nextLabel, JSON.stringify(nextMeta), nextActive, nextSort, id, shopId]
+      [nextCode, nextLabel, JSON.stringify(nextMeta), nextActive, nextSort, id, shopId, actor.id, actor.name]
     );
 
     const usageCount = await checkMasterUsageCount({

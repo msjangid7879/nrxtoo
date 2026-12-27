@@ -99,6 +99,9 @@ export const PublicCataloguePage = () => {
   }
 
   const currency = shop?.currency_symbol || '₹';
+  const visibilityMode = String(catalogue?.visibility_mode || 'FULL').toUpperCase();
+  const showSpecs = visibilityMode !== 'IMAGES_ONLY';
+  const showPricing = visibilityMode === 'FULL';
 
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900">
@@ -197,21 +200,37 @@ export const PublicCataloguePage = () => {
                     <h3 className="text-sm font-semibold text-neutral-900 mt-1 line-clamp-2">
                       {item.item_name || item.sku}
                     </h3>
-                    <p className="text-[11px] text-neutral-500 mt-0.5">
-                      {[item.metal, item.fineness, item.category].filter(Boolean).join(' • ')}
-                    </p>
+                    {showSpecs && (
+                      <p className="text-[11px] text-neutral-500 mt-0.5">
+                        {[item.metal, item.fineness, item.category].filter(Boolean).join(' • ')}
+                      </p>
+                    )}
                   </div>
 
-                  <div className="pt-2.5 border-t border-neutral-100 flex items-center justify-between">
-                    <span className="text-[11px] text-neutral-500 font-mono">
-                      Gr {Number(item.gross_wt || 0).toFixed(2)}g
-                    </span>
-                    <span className="text-sm font-semibold font-mono text-neutral-900">
-                      {Number(item.selling_price || 0) > 0
-                        ? `${currency}${Number(item.selling_price).toLocaleString('en-IN')}`
-                        : 'Price on Request'}
-                    </span>
-                  </div>
+                  {(showSpecs || showPricing) && (
+                    <div className="pt-2.5 border-t border-neutral-100 space-y-1">
+                      {showSpecs && (
+                        <div className="flex items-center justify-between text-[11px] text-neutral-500 font-mono">
+                          <span>
+                            Gr {Number(item.gross_wt || 0).toFixed(2)}g
+                            {Number(item.net_wt || 0) > 0 ? ` • Net ${Number(item.net_wt).toFixed(2)}g` : ''}
+                          </span>
+                          {Number(item.total_stone_pcs || 0) > 0 && (
+                            <span className="text-amber-800">
+                              {item.total_stone_pcs} st / {(Number(item.total_diamond_ct || 0) + Number(item.total_gemstone_ct || 0)).toFixed(2)}ct
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {showPricing && (
+                        <div className="text-right text-sm font-semibold font-mono text-neutral-900">
+                          {Number(item.selling_price || 0) > 0
+                            ? `${currency}${Number(item.selling_price).toLocaleString('en-IN')}`
+                            : 'Price on Request'}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -236,7 +255,7 @@ export const PublicCataloguePage = () => {
               </button>
             </div>
 
-            <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+            <div className={`p-6 grid grid-cols-1 ${showSpecs || showPricing ? 'md:grid-cols-2' : ''} gap-6 items-start`}>
               <div className="space-y-3">
                 <div className="relative h-80 w-full bg-white border border-neutral-200 rounded-2xl p-6 overflow-hidden flex items-center justify-center">
                   {Array.isArray(selectedItem.images) && selectedItem.images[activeViewIdx] ? (
@@ -300,7 +319,10 @@ export const PublicCataloguePage = () => {
                 </div>
               </div>
 
+              {(showSpecs || showPricing) && (
               <div className="space-y-4 text-xs">
+                {showSpecs && (
+                <>
                 <div className="grid grid-cols-2 gap-3 p-4 rounded-2xl bg-neutral-50 border border-neutral-200">
                   <div>
                     <span className="text-[10px] text-neutral-400 block">Metal</span>
@@ -328,6 +350,37 @@ export const PublicCataloguePage = () => {
                   </div>
                 </div>
 
+                {Array.isArray(selectedItem.stone_details) && selectedItem.stone_details.length > 0 && (
+                  <div className="p-3.5 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-neutral-700">
+                      <span>Stone / Diamond Details</span>
+                      <span className="font-mono text-amber-800">
+                        {selectedItem.total_stone_pcs || 0} pcs •{' '}
+                        {selectedItem.total_diamond_ct > 0 ? `Dia ${Number(selectedItem.total_diamond_ct).toFixed(2)}ct ` : ''}
+                        {selectedItem.total_gemstone_ct > 0 ? `Gem ${Number(selectedItem.total_gemstone_ct).toFixed(2)}ct` : ''}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {selectedItem.stone_details.map((st, idx) => (
+                        <div key={idx} className="flex items-center justify-between text-[11px] text-neutral-600 border-t border-neutral-200/60 pt-1">
+                          <span>
+                            {st.stone_type}
+                            {st.shape ? ` • ${st.shape}` : ''}
+                            {st.quality ? ` (${st.quality})` : ''}
+                            {st.color ? ` ${st.color}` : ''}
+                          </span>
+                          <span className="font-mono text-neutral-900">
+                            {st.pcs} pcs • {Number(st.total_ct || 0).toFixed(3)} ct
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                </>
+                )}
+
+                {showPricing && (
                 <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between">
                   <span className="font-semibold text-amber-900">Retail Price</span>
                   <span className="font-mono text-lg font-bold text-amber-900">
@@ -336,7 +389,9 @@ export const PublicCataloguePage = () => {
                       : 'On Request'}
                   </span>
                 </div>
+                )}
               </div>
+              )}
             </div>
           </div>
         </div>

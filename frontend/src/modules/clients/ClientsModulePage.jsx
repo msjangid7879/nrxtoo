@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   BookOpen,
   Plus,
@@ -17,6 +18,7 @@ import {
   Edit3,
   EyeOff,
   ClipboardList,
+  Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
@@ -28,8 +30,10 @@ import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { ClientPassportPanel } from './ClientPassportPanel.jsx';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
 import { OrdersWorkspacePanel } from '../../components/OrdersWorkspacePanel.jsx';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export const ClientsModulePage = () => {
+  const navigate = useNavigate();
   const { activeShop, user } = useAuth();
   const { isAdmin: isPermAdmin, canTab, canRevealClientNames } = useModulePermissions('clients');
   const isAdmin =
@@ -548,6 +552,7 @@ export const ClientsModulePage = () => {
                             <span className="font-medium text-neutral-900">
                               {cust.cart_count || 0} in cart ({currency}{Number(cust.cart_total || 0).toLocaleString()})
                             </span>
+                            <AuditBadge variant="table" record={cust} />
                             {canCreateOrder && (
                               <button
                                 type="button"
@@ -562,6 +567,21 @@ export const ClientsModulePage = () => {
                                 <span>+ Order</span>
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate(
+                                  `/inventory?tab=DESIGN_MASTER&subtab=PIPELINE&requestType=NEW_CLIENT&clientId=${encodeURIComponent(cust.id)}${
+                                    cust.client_code ? `&clientCode=${encodeURIComponent(cust.client_code)}` : ''
+                                  }`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-amber-50 hover:border-amber-300 text-neutral-800 text-[11px] font-medium cursor-pointer"
+                              title="Send Client Design Request into Design Master Pipeline"
+                            >
+                              <Sparkles className="w-3 h-3 text-amber-700" />
+                              <span>+ Design Req</span>
+                            </button>
                             {canUpdateClient && (
                               <button
                                 type="button"
@@ -945,6 +965,25 @@ export const ClientsModulePage = () => {
                           <span className="font-semibold">Your Reply:</span> {inq.owner_reply}
                         </div>
                       )}
+                      <AuditBadge variant="inline" record={inq} />
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            navigate(
+                              `/inventory?tab=DESIGN_MASTER&subtab=PIPELINE&requestType=NEW_CLIENT&title=${encodeURIComponent(
+                                inq.subject || `Client Custom Design (${inq.customer_name || inq.phone || ''})`
+                              )}&brief=${encodeURIComponent(inq.message || '')}&inquiryId=${encodeURIComponent(inq.id || '')}${
+                                inq.reference_image ? `&refImg=${encodeURIComponent(inq.reference_image)}` : ''
+                              }`
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-medium cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>Send to Design Pipeline</span>
+                        </button>
+                      </div>
                       {canReplyInquiry && (
                         <div className="flex gap-2 pt-1">
                           <input
@@ -1256,6 +1295,7 @@ export const ClientsModulePage = () => {
                   />
                 </div>
               </div>
+              <AuditBadge variant="footer" record={editClientModal} />
               <div className="pt-2 flex justify-end gap-2">
                 <button type="button" onClick={() => setEditClientModal(null)} className="px-4 py-2 rounded-xl border border-neutral-200 text-neutral-600 cursor-pointer">
                   Cancel

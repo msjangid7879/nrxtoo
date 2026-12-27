@@ -20,6 +20,7 @@ import {
 } from '../config/modulePermissionsConfig.js';
 import { apiRequest } from '../services/api.js';
 import { invalidateMastersCache } from '../utils/mastersClient.js';
+import { AuditBadge } from './AuditBadge.jsx';
 
 export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) => {
   const { user } = useAuth();
@@ -428,19 +429,20 @@ export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) 
                 <th className="py-2.5 px-4">Label</th>
                 <th className="py-2.5 px-3 text-center">Usage</th>
                 <th className="py-2.5 px-3">Status</th>
+                <th className="py-2.5 px-3">Audit</th>
                 {(canUpdate || canDelete) && <th className="py-2.5 px-4 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-neutral-400">
+                  <td colSpan={7} className="py-8 text-center text-neutral-400">
                     Loading masters...
                   </td>
                 </tr>
               ) : filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-neutral-400">
+                  <td colSpan={7} className="py-10 text-center text-neutral-400">
                     No record
                   </td>
                 </tr>
@@ -517,6 +519,9 @@ export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) 
                         >
                           {row.is_active ? 'Active' : 'Archived'}
                         </span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <AuditBadge variant="table" record={row} />
                       </td>
                       {(canUpdate || canDelete) && (
                         <td className="py-2.5 px-4 text-right whitespace-nowrap space-x-1">

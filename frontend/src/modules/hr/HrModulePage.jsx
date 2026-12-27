@@ -14,6 +14,7 @@ import { HrAttendanceSection } from './HrAttendanceSection.jsx';
 import { HrPayrollSection } from './HrPayrollSection.jsx';
 import { StaffSalaryModal } from './StaffSalaryModal.jsx';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export const HrModulePage = () => {
   const { user, activeShop, role, hasPermission } = useAuth();
@@ -257,6 +258,7 @@ export const HrModulePage = () => {
                       </p>
                       {lv.reason && <p className="text-neutral-500">{lv.reason}</p>}
                       {lv.hr_remarks && <p className="text-[11px] text-amber-800">HR Note: {lv.hr_remarks}</p>}
+                      <AuditBadge variant="inline" record={lv} />
                     </div>
                     {lv.status === 'Pending' && canApproveLeave && (
                       <div className="flex items-center gap-2">
@@ -330,6 +332,7 @@ export const HrModulePage = () => {
                         Out: {gp.out_time} &rarr; Return: {gp.expected_return_time}
                       </p>
                       {gp.reason && <p className="text-neutral-500">{gp.reason}</p>}
+                      <AuditBadge variant="inline" record={gp} />
                     </div>
                     {gp.status === 'Pending' && canApproveGatepass && (
                       <div className="flex items-center gap-2">
@@ -437,13 +440,14 @@ export const HrModulePage = () => {
                     <th className="py-3 px-4">Designation / Level</th>
                     <th className="py-3 px-4">Salary Structure</th>
                     <th className="py-3 px-4">Web Login</th>
+                    <th className="py-3 px-4">Audit</th>
                     <th className="py-3 px-5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 text-xs">
                   {familyEmployees.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-neutral-400">
+                      <td colSpan={8} className="py-10 text-center text-neutral-400">
                         No record
                       </td>
                     </tr>
@@ -480,6 +484,9 @@ export const HrModulePage = () => {
                             )}
                           </td>
                           <td className="py-3.5 px-4 font-mono text-neutral-500">{emp.web_user_id || '—'}</td>
+                          <td className="py-3.5 px-4">
+                            <AuditBadge variant="table" record={emp} />
+                          </td>
                           <td className="py-3.5 px-5 text-right space-x-1.5 whitespace-nowrap">
                             {canEditStaffSalary && (
                               <button

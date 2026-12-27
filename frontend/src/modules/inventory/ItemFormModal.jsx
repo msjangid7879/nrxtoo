@@ -7,6 +7,7 @@ import { FilePickerModal } from '../../components/FilePickerModal.jsx';
 import { SkuBomModal } from '../../components/SkuBomModal.jsx';
 import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export const ItemFormModal = ({
   isOpen,
@@ -1327,6 +1328,10 @@ export const ItemFormModal = ({
               </div>
             );
           })()}
+
+          {isEditing && initialItem && (
+            <AuditBadge variant="footer" record={initialItem} />
+          )}
 
           {/* Footer CTA */}
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between">

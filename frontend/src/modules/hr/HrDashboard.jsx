@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { useModulePermissions } from '../../hooks/usePermission.js';
+import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export class HrErrorBoundary extends React.Component {
   constructor(props) {
@@ -853,6 +854,7 @@ export const HrDashboard = ({
                     <p className="text-xs text-neutral-500 mt-0.5">
                       {selectedThread.kind.toUpperCase()} • {selectedThread.meta || 'Shop Roster'}
                     </p>
+                    <AuditBadge variant="inline" record={selectedThread.raw} className="mt-1" />
                   </div>
 
                   <button

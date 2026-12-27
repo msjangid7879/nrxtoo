@@ -21,6 +21,7 @@ import {
   Hammer,
   Ruler,
   Wrench,
+  CheckCircle2,
 } from 'lucide-react';
 import { apiRequest } from '../services/api.js';
 import { uploadShopFiles } from '../utils/filesService.js';
@@ -28,9 +29,11 @@ import { resolveMediaUrl } from '../utils/imageUrl.js';
 import { FilePickerModal } from './FilePickerModal.jsx';
 import { SkuBomModal } from './SkuBomModal.jsx';
 import { ScaleReadButton } from './ScaleReadButton.jsx';
+import { WORKSPACE_ALERTS_REFRESH_EVENT } from './NotificationBellMenu.jsx';
 import { MasterSelect } from './MasterSelect.jsx';
 import { computeOrderLineCalculations, computeOrderTotals, round2, round3 } from '../utils/orderCalculations.js';
 import { printJewelleryOrder, printOrderTagList } from '../utils/printDocument.js';
+import { AuditBadge } from './AuditBadge.jsx';
 
 const createEmptyLineItem = (defaultDelDate = '') =>
   computeOrderLineCalculations({
@@ -143,6 +146,7 @@ const DETAIL_TABS = [
 export const JewelleryOrderForm = ({
   initialOrder = null,
   preselectedClient = null,
+  preselectedSku = '',
   sourceModule = 'production',
   bootstrapData = null,
   activeShop = null,
@@ -344,6 +348,8 @@ export const JewelleryOrderForm = ({
     return list;
   }, [boms, inventoryItems]);
 
+  const [preseededSkuDone, setPreseededSkuDone] = useState(false);
+
   const filteredSkuCatalog = useMemo(() => {
     const q = skuSearch.trim().toLowerCase();
     if (!q) return combinedSkuCatalog;
@@ -409,6 +415,21 @@ export const JewelleryOrderForm = ({
       del_date: base.del_date || header.del_date || '',
     });
   };
+
+  useEffect(() => {
+    if (initialOrder || !preselectedSku || preseededSkuDone || combinedSkuCatalog.length === 0) return;
+    const match = combinedSkuCatalog.find(
+      (entry) => String(entry.sku || '').toUpperCase().trim() === String(preselectedSku).toUpperCase().trim()
+    );
+    if (match) {
+      setItems((prev) => [
+        buildRowFromCatalogEntry(match, prev[0]),
+        ...prev.slice(1),
+      ]);
+      setSelectedRowIdx(0);
+      setPreseededSkuDone(true);
+    }
+  }, [initialOrder, preselectedSku, preseededSkuDone, combinedSkuCatalog]);
 
   const updateRowAt = (idx, updater) => {
     setItems((prev) =>
@@ -583,8 +604,8 @@ export const JewelleryOrderForm = ({
     setStatusMsg(`Loaded ${cloned.length} line item(s) from Order #${ord.order_no}.`);
   };
 
-  const handleSaveOrder = async (e) => {
-    e.preventDefault();
+  const handleSaveOrder = async (e, statusOverride = null) => {
+    if (e?.preventDefault) e.preventDefault();
     if (!canPersist) return;
     setErrorMsg('');
     setStatusMsg('');
@@ -599,6 +620,7 @@ export const JewelleryOrderForm = ({
     try {
       const payload = {
         ...header,
+        status: statusOverride || header.status,
         exchange_rate: Number(header.exchange_rate || 1),
         client_id: header.order_type === 'Stock' ? null : header.client_id ? Number(header.client_id) : null,
         client_code: header.order_type === 'Stock' ? 'STOCK' : header.client_code || '',
@@ -612,7 +634,15 @@ export const JewelleryOrderForm = ({
         body: JSON.stringify(payload),
       });
       if (res.success && res.order) {
-        setStatusMsg(`Order #${res.order.order_no} saved successfully.`);
+        setHeader((h) => ({ ...h, id: res.order.id, order_no: res.order.order_no, status: res.order.status }));
+        if (res.confirmation_paused) {
+          setStatusMsg(
+            `Order #${res.order.order_no} saved with status AWAITING CONFIRMATION — FMS approval gate triggered.`
+          );
+        } else {
+          setStatusMsg(`Order #${res.order.order_no} saved successfully (${res.order.status || 'PENDING'}).`);
+        }
+        window.dispatchEvent(new Event(WORKSPACE_ALERTS_REFRESH_EVENT));
         await onReloadBootstrap?.();
         onSaved?.(res.order);
       }
@@ -692,9 +722,26 @@ export const JewelleryOrderForm = ({
       <div className="bg-white border border-neutral-200 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-neutral-100">
           <div>
-            <h2 className="text-sm font-semibold text-neutral-900">
-              {isEditing ? `Edit Jewellery Order #${header.order_no}` : 'New Jewellery Order'}
-            </h2>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-sm font-semibold text-neutral-900">
+                {isEditing ? `Edit Jewellery Order #${header.order_no}` : 'New Jewellery Order'}
+              </h2>
+              {header.status && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                    header.status === 'CONFIRMED'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : header.status === 'AWAITING_CONFIRMATION'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : header.status === 'CONFIRMATION_REJECTED'
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : 'bg-neutral-100 text-neutral-600 border-neutral-200'
+                  }`}
+                >
+                  {header.status.replace(/_/g, ' ')}
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-neutral-500">
               Shared SKU &amp; BOM order entry synced with Client Portal &amp; Production Job Cards.
             </p>
@@ -2072,6 +2119,7 @@ export const JewelleryOrderForm = ({
           <span className="text-neutral-600 font-mono">
             Grand Total: <strong className="text-neutral-900">{currencySym}{orderTotals.total_amount.toLocaleString('en-IN')}</strong>
           </span>
+          {isEditing && <AuditBadge variant="inline" record={header} />}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -2127,6 +2175,18 @@ export const JewelleryOrderForm = ({
           >
             Cancel
           </button>
+
+          {canPersist && header.status !== 'CONFIRMED' && (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={(e) => handleSaveOrder(e, 'CONFIRMED')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>{saving ? 'Confirming...' : 'Save & Confirm Order'}</span>
+            </button>
+          )}
 
           {canPersist && (
             <button

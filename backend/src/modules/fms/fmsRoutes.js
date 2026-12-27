@@ -9,6 +9,16 @@ import {
   startRun,
   advanceRun,
 } from './fmsController.js';
+import {
+  getTriggersBootstrap,
+  createAutomationRule,
+  updateAutomationRule,
+  deleteAutomationRule,
+  getWorkspaceAlerts,
+  markNotificationRead,
+  markAllNotificationsRead,
+  decideApprovalGate,
+} from './fmsAutomationService.js';
 import { authGuard } from '../../middleware/authGuard.js';
 import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
 import {
@@ -93,6 +103,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'METAL_REG', action: 'create' },
     { moduleKey: 'inventory', tabKey: 'Stones', action: 'update' },
     { moduleKey: 'inventory', tabKey: 'Metals & Components', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'update' },
   ]),
   issueStoneToJobCard
 );
@@ -103,6 +114,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'METAL_REG', action: 'update' },
     { moduleKey: 'inventory', tabKey: 'Stones', action: 'update' },
     { moduleKey: 'inventory', tabKey: 'Metals & Components', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'update' },
   ]),
   returnStoneFromJobCard
 );
@@ -111,8 +123,21 @@ router.get(
   requireAnyTabPermission([
     { moduleKey: 'inventory', tabKey: 'STONE_REG', action: 'read' },
     { moduleKey: 'inventory', tabKey: 'METAL_REG', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'read' },
   ]),
   getJobCardStoneRegister
 );
+
+// FMS Triggers & Actions Builder (Permission Gated)
+router.get('/triggers/bootstrap', requireTabPermission('fms', 'triggers', 'read'), getTriggersBootstrap);
+router.post('/triggers', requireTabPermission('fms', 'triggers', 'create'), createAutomationRule);
+router.put('/triggers/:id', requireTabPermission('fms', 'triggers', 'update'), updateAutomationRule);
+router.delete('/triggers/:id', requireTabPermission('fms', 'triggers', 'delete'), deleteAutomationRule);
+
+// Workspace Notification Center & Approval Gates (Shop-scoped across all ERP users; approval auth checked inside controller)
+router.get('/workspace-alerts', getWorkspaceAlerts);
+router.post('/notifications/read-all', markAllNotificationsRead);
+router.post('/notifications/:id/read', markNotificationRead);
+router.post('/approvals/:id/decide', decideApprovalGate);
 
 export default router;

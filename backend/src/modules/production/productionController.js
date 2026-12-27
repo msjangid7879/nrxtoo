@@ -2,11 +2,13 @@ import crypto from 'crypto';
 import { getClient, query } from '../../database/db.js';
 import { ensureSkuBomTables, upsertSharedSkuBomRecord } from '../inventory/skuBomController.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
+import { emitFmsDomainEvent, findMatchingApprovalRules } from '../fms/fmsAutomationService.js';
 import {
   computeNextSequentialOrderNo,
   ensureExtendedOrderTables,
   saveJewelleryOrder,
 } from '../orders/ordersController.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let productionTablesEnsured = false;
 
@@ -310,6 +312,8 @@ export const getProductionOverview = async (req, res) => {
 export const upsertProcess = async (req, res) => {
   try {
     await ensureProductionTables();
+    await ensureAuditColumnsForTables(['production_processes']);
+    const actor = getAuditActor(req);
     const { id, code, name, sequence_order = 1, allowed_loss_pct = 1.0, requires_qc = false, default_labour_rate = 0, is_active = true } = req.body || {};
     if (!code || !name) {
       return res.status(400).json({ success: false, message: 'Process code and name are required.' });
@@ -317,13 +321,14 @@ export const upsertProcess = async (req, res) => {
     const cleanCode = String(code).trim().toUpperCase();
     const rowId = id || crypto.randomUUID();
     const saved = await query(
-      `INSERT INTO production_processes (id, shop_id, code, name, sequence_order, allowed_loss_pct, requires_qc, default_labour_rate, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `INSERT INTO production_processes (id, shop_id, code, name, sequence_order, allowed_loss_pct, requires_qc, default_labour_rate, is_active, created_by_id, created_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        ON CONFLICT (shop_id, code)
        DO UPDATE SET name = EXCLUDED.name, sequence_order = EXCLUDED.sequence_order, allowed_loss_pct = EXCLUDED.allowed_loss_pct,
-                     requires_qc = EXCLUDED.requires_qc, default_labour_rate = EXCLUDED.default_labour_rate, is_active = EXCLUDED.is_active
+                     requires_qc = EXCLUDED.requires_qc, default_labour_rate = EXCLUDED.default_labour_rate, is_active = EXCLUDED.is_active,
+                     updated_by_id = EXCLUDED.created_by_id, updated_by_name = EXCLUDED.created_by_name, updated_at = NOW()
        RETURNING *`,
-      [rowId, req.shopId, cleanCode, String(name).trim(), Number(sequence_order), Number(allowed_loss_pct), Boolean(requires_qc), Number(default_labour_rate), Boolean(is_active)]
+      [rowId, req.shopId, cleanCode, String(name).trim(), Number(sequence_order), Number(allowed_loss_pct), Boolean(requires_qc), Number(default_labour_rate), Boolean(is_active), actor.id, actor.name]
     );
     res.json({ success: true, process: saved.rows[0] });
   } catch (err) {
@@ -336,7 +341,7 @@ export const upsertSkuBom = async (req, res) => {
   try {
     await ensureProductionTables();
     const canSeeNames = isClientPiiAuthorized(req.user);
-    const bom = await upsertSharedSkuBomRecord({ shopId: req.shopId, body: req.body || {} });
+    const bom = await upsertSharedSkuBomRecord({ shopId: req.shopId, body: req.body || {}, user: req.user });
     res.json({ success: true, bom: maskClientNameForRole(bom, canSeeNames) });
   } catch (err) {
     if (err.message === 'SKU is required.') {
@@ -489,19 +494,22 @@ export const createProductionJob = async (req, res) => {
       allocatedNum = requestedNum;
     }
 
+    const actor = getAuditActor(req);
     const jobNo = String(allocatedNum);
     const jobRes = await client.query(
       `INSERT INTO production_jobs (
          id, shop_id, job_no, order_id, order_item_id, order_no, order_date, client_id, client_code, client_name, ref_no,
          sku, item_name, metal, color, size, ord_pcs, job_pcs, gross_wt, net_wt,
-         is_repair, process_sequence, prod_date, del_date, jlot_no, remarks
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26)
+         is_repair, process_sequence, prod_date, del_date, jlot_no, remarks,
+         created_by_id, created_by_name
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26,$27,$28)
        RETURNING *`,
       [
         crypto.randomUUID(), shopId, jobNo, oi.order_id, oi.id, oi.order_no, oi.order_date,
         oi.client_id || null, oi.client_code || null, oi.client_name, oi.ref_no, oi.sku, oi.item_name, oi.metal, oi.color, oi.size,
         oi.pcs, Number(job_pcs || 1), oi.gross_wt, oi.net_wt, Boolean(is_repair),
         JSON.stringify(process_sequence), prod_date || null, del_date || null, jlot_no, remarks,
+        actor.id, actor.name,
       ]
     );
 
@@ -537,13 +545,64 @@ export const advanceProductionJob = async (req, res) => {
     if (jobRes.rowCount === 0) return res.status(404).json({ success: false, message: 'Job not found.' });
     const job = jobRes.rows[0];
     const seq = Array.isArray(job.process_sequence) ? job.process_sequence : [];
+    const currentStage = seq[job.current_process_idx] || 'STAGE';
     const nextIdx = job.current_process_idx + 1;
+    const clampedIdx = Math.min(nextIdx, Math.max(0, seq.length - 1));
     const nextStatus = nextIdx >= seq.length ? 'COMPLETED' : 'IN_PROGRESS';
 
+    const evPayload = {
+      event_type: 'PROCESS_STAGE_COMPLETED',
+      module_key: 'production',
+      entity_type: 'PRODUCTION_JOB',
+      entity_id: job.id,
+      entity_ref: `Job #${job.job_no}`,
+      category: currentStage,
+      origin_type: 'PRODUCTION',
+      weight_g: Number(job.gross_wt || 0),
+      title: `Stage Completed: Job #${job.job_no} (${currentStage})`,
+      summary: `SKU ${job.sku} • Stage '${currentStage}' -> ${nextStatus === 'COMPLETED' ? 'Pipeline Complete' : seq[clampedIdx]}`,
+      deep_link: '/production?tab=floor',
+      pending_action_payload: {
+        mode: 'ADVANCE',
+        next_idx: clampedIdx,
+        next_status: nextStatus,
+        stage_code: currentStage,
+      },
+    };
+
+    const advActor = getAuditActor(req);
+    const approvalRules = await findMatchingApprovalRules({ shopId: req.shopId, payload: evPayload });
+    if (approvalRules.length > 0) {
+      const paused = await query(
+        `UPDATE production_jobs SET status = 'PENDING_APPROVAL', stage_updated_at = NOW(), updated_by_id = $3, updated_by_name = $4, updated_at = NOW() WHERE id = $1 AND shop_id = $2 RETURNING *`,
+        [id, req.shopId, advActor.id, advActor.name]
+      );
+      await emitFmsDomainEvent({
+        shopId: req.shopId,
+        eventKey: `job-adv-gate-${job.id}-${currentStage}-${Date.now()}`,
+        eventType: 'PROCESS_STAGE_COMPLETED',
+        payload: evPayload,
+        actor: req.user,
+      }).catch(() => {});
+      return res.json({
+        success: true,
+        approval_required: true,
+        message: `Approval gate triggered for Job #${job.job_no} (${currentStage}). Stage advance paused awaiting supervisor approval.`,
+        job: paused.rows[0],
+      });
+    }
+
     const updated = await query(
-      `UPDATE production_jobs SET current_process_idx = $1, status = $2 WHERE id = $3 AND shop_id = $4 RETURNING *`,
-      [Math.min(nextIdx, Math.max(0, seq.length - 1)), nextStatus, id, req.shopId]
+      `UPDATE production_jobs SET current_process_idx = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4 RETURNING *`,
+      [clampedIdx, nextStatus, id, req.shopId, advActor.id, advActor.name]
     );
+    await emitFmsDomainEvent({
+      shopId: req.shopId,
+      eventKey: `job-adv-${job.id}-${job.current_process_idx}-${nextStatus}`,
+      eventType: 'PROCESS_STAGE_COMPLETED',
+      payload: evPayload,
+      actor: req.user,
+    }).catch(() => {});
     res.json({ success: true, job: updated.rows[0] });
   } catch (err) {
     console.error('[advanceProductionJob Error]:', err);
@@ -661,18 +720,80 @@ export const routeProductionJobWip = async (req, res) => {
     const pendingWt = Math.max(0, Number((iss - ret).toFixed(3)));
     const completedAt = status === 'COMPLETED' ? new Date() : null;
 
+    const cleanStage = String(stage_code).toUpperCase().trim();
+    const jobStatus = status === 'QC_HOLD' ? 'QC_HOLD' : status === 'COMPLETED' && cleanStage === 'HALLMARKING' ? 'COMPLETED' : 'IN_PROGRESS';
+    const routeId = crypto.randomUUID();
+
+    if (status === 'COMPLETED') {
+      const wipEvPayload = {
+        event_type: 'PROCESS_STAGE_COMPLETED',
+        module_key: 'production',
+        entity_type: 'PRODUCTION_JOB',
+        entity_id: job.id,
+        entity_ref: `Job #${job.job_no}`,
+        category: cleanStage,
+        origin_type: 'PRODUCTION',
+        weight_g: ret || iss || Number(job.gross_wt || 0),
+        title: `WIP Stage Completed: Job #${job.job_no} (${cleanStage})`,
+        summary: `SKU ${job.sku} • Karigar: ${String(karigar_name || '').trim() || 'Bench'} • Ret ${ret}g`,
+        deep_link: '/production?tab=floor',
+        pending_action_payload: {
+          mode: 'WIP_ROUTE',
+          wip_id: routeId,
+          next_job_status: jobStatus,
+          stage_code: cleanStage,
+        },
+      };
+      const wipActor = getAuditActor(req);
+      const approvalRules = await findMatchingApprovalRules({ shopId, payload: wipEvPayload });
+      if (approvalRules.length > 0) {
+        const pausedRoute = await query(
+          `INSERT INTO production_wip_routes (
+            id, shop_id, job_id, job_no, stage_code, karigar_name, department,
+            issued_wt, returned_wt, pending_wt, pending_pcs, status, started_at, completed_at, notes,
+            created_by_id, created_by_name, updated_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'PENDING_APPROVAL',NOW(),NULL,$12,$13,$14,NOW())
+          RETURNING *`,
+          [
+            routeId, shopId, job.id, job.job_no, cleanStage,
+            String(karigar_name).trim(), String(department).trim(),
+            iss, ret, pendingWt, Number(pending_pcs || 0), notes, wipActor.id, wipActor.name,
+          ]
+        );
+        await query(
+          `UPDATE production_jobs SET current_karigar = $1, stage_updated_at = NOW(), status = 'PENDING_APPROVAL', updated_by_id = $4, updated_by_name = $5, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
+          [String(karigar_name).trim(), job.id, shopId, wipActor.id, wipActor.name]
+        );
+        await emitFmsDomainEvent({
+          shopId,
+          eventKey: `wip-gate-${routeId}`,
+          eventType: 'PROCESS_STAGE_COMPLETED',
+          payload: wipEvPayload,
+          actor: req.user,
+        }).catch(() => {});
+        return res.status(201).json({
+          success: true,
+          approval_required: true,
+          message: `Stage '${cleanStage}' paused awaiting supervisor approval.`,
+          route: pausedRoute.rows[0],
+        });
+      }
+    }
+
+    const wipActorFinal = getAuditActor(req);
     const routeRes = await query(
       `INSERT INTO production_wip_routes (
         id, shop_id, job_id, job_no, stage_code, karigar_name, department,
-        issued_wt, returned_wt, pending_wt, pending_pcs, status, started_at, completed_at, notes, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW(),$13,$14,NOW())
+        issued_wt, returned_wt, pending_wt, pending_pcs, status, started_at, completed_at, notes,
+        created_by_id, created_by_name, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW(),$13,$14,$15,$16,NOW())
       RETURNING *`,
       [
-        crypto.randomUUID(),
+        routeId,
         shopId,
         job.id,
         job.job_no,
-        String(stage_code).toUpperCase().trim(),
+        cleanStage,
         String(karigar_name).trim(),
         String(department).trim(),
         iss,
@@ -682,14 +803,36 @@ export const routeProductionJobWip = async (req, res) => {
         status,
         completedAt,
         notes,
+        wipActorFinal.id,
+        wipActorFinal.name,
       ]
     );
 
-    const jobStatus = status === 'QC_HOLD' ? 'QC_HOLD' : status === 'COMPLETED' && stage_code === 'HALLMARKING' ? 'COMPLETED' : 'IN_PROGRESS';
     await query(
-      `UPDATE production_jobs SET current_karigar = $1, stage_updated_at = NOW(), status = $2 WHERE id = $3 AND shop_id = $4`,
-      [String(karigar_name).trim(), jobStatus, job.id, shopId]
+      `UPDATE production_jobs SET current_karigar = $1, stage_updated_at = NOW(), status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
+      [String(karigar_name).trim(), jobStatus, job.id, shopId, wipActorFinal.id, wipActorFinal.name]
     );
+
+    if (status === 'COMPLETED') {
+      await emitFmsDomainEvent({
+        shopId,
+        eventKey: `wip-complete-${routeId}`,
+        eventType: 'PROCESS_STAGE_COMPLETED',
+        payload: {
+          module_key: 'production',
+          entity_type: 'PRODUCTION_JOB',
+          entity_id: job.id,
+          entity_ref: `Job #${job.job_no}`,
+          category: cleanStage,
+          origin_type: 'PRODUCTION',
+          weight_g: ret || iss || Number(job.gross_wt || 0),
+          title: `WIP Stage Completed: Job #${job.job_no} (${cleanStage})`,
+          summary: `SKU ${job.sku} • Karigar: ${String(karigar_name || '').trim() || 'Bench'}`,
+          deep_link: '/production?tab=floor',
+        },
+        actor: req.user,
+      }).catch(() => {});
+    }
 
     res.status(201).json({ success: true, route: routeRes.rows[0] });
   } catch (err) {
@@ -726,9 +869,15 @@ export const recordLossOrRefineryRecovery = async (req, res) => {
         ? Number(recovered_fine_wt)
         : Number(((scrap * touch) / 100).toFixed(3));
     const batchNo = `REF-${Date.now().toString().slice(-6)}`;
-    const createdBy = req.user?.userId || req.user?.fullName || req.user?.id || 'staff';
+    const actor = getAuditActor(req);
+    const createdBy = actor.name || actor.id || null;
 
     await client.query('BEGIN');
+    await ensureAuditColumnsForTables([
+      'production_loss_refinery_batches',
+      'old_gold_intake',
+      'inventory_items',
+    ], (s, p) => client.query(s, p));
 
     if (job_id) {
       const jCheck = await client.query(`SELECT id, job_no FROM production_jobs WHERE id = $1 AND shop_id = $2`, [job_id, shopId]);
@@ -742,8 +891,8 @@ export const recordLossOrRefineryRecovery = async (req, res) => {
       `INSERT INTO production_loss_refinery_batches (
         id, shop_id, batch_no, job_id, job_no, batch_type, karigar_name,
         melting_loss_wt, ghat_wastage_wt, breakage_wt, scrap_sent_wt, tested_touch_pct,
-        recovered_fine_wt, target_bucket, inventory_item_id, notes, created_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+        recovered_fine_wt, target_bucket, inventory_item_id, notes, created_by, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
       RETURNING *`,
       [
         crypto.randomUUID(),
@@ -763,6 +912,8 @@ export const recordLossOrRefineryRecovery = async (req, res) => {
         inventory_item_id || null,
         notes,
         createdBy,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -794,8 +945,8 @@ export const recordLossOrRefineryRecovery = async (req, res) => {
         await client.query(
           `INSERT INTO old_gold_intake (
             id, shop_id, customer_name, customer_ref, item_description,
-            gross_wt, tested_purity, estimated_fine_wt, status, notes, created_by
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'IN_VAULT',$9,$10)`,
+            gross_wt, tested_purity, estimated_fine_wt, status, notes, created_by, created_by_id, created_by_name
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'IN_VAULT',$9,$10,$11,$12)`,
           [
             ogId,
             shopId,
@@ -807,6 +958,8 @@ export const recordLossOrRefineryRecovery = async (req, res) => {
             fineRecovered,
             notes || `Posted atomically from Production ${job_no || batchNo}`,
             createdBy,
+            actor.id,
+            actor.name,
           ]
         );
         inventorySync = { bucket: 'OLD_GOLD', id: ogId, added_wt: fineRecovered };
@@ -825,8 +978,8 @@ export const recordLossOrRefineryRecovery = async (req, res) => {
         const nextNet = Number((Number(invRes.rows[0].net_weight || 0) + fineRecovered).toFixed(3));
         const nextStatus = nextStock <= 0 ? 'OUT_OF_STOCK' : nextStock <= min ? 'LOW_STOCK' : 'IN_STOCK';
         await client.query(
-          `UPDATE inventory_items SET current_stock = $1, net_weight = $2, status = $3, updated_at = NOW() WHERE id = $4 AND shop_id = $5`,
-          [nextStock, nextNet, nextStatus, inventory_item_id, shopId]
+          `UPDATE inventory_items SET current_stock = $1, net_weight = $2, status = $3, updated_by_id = $6, updated_by_name = $7, updated_at = NOW() WHERE id = $4 AND shop_id = $5`,
+          [nextStock, nextNet, nextStatus, inventory_item_id, shopId, actor.id, actor.name]
         );
         inventorySync = { bucket: 'Metals & Components', item_id: inventory_item_id, new_stock: nextStock };
       } else {
@@ -837,8 +990,8 @@ export const recordLossOrRefineryRecovery = async (req, res) => {
           `INSERT INTO inventory_items (
             id, shop_id, sku, name, category, description,
             cost_price, selling_price, current_stock, minimum_stock, unit, status,
-            metal_type, purity, gross_weight, net_weight
-          ) VALUES ($1,$2,$3,$4,'Metals & Components',$5,0,0,$6,1,'g','IN_STOCK','Gold',$7,$8,$9)`,
+            metal_type, purity, gross_weight, net_weight, created_by_id, created_by_name
+          ) VALUES ($1,$2,$3,$4,'Metals & Components',$5,0,0,$6,1,'g','IN_STOCK','Gold',$7,$8,$9,$10,$11)`,
           [
             newItemId,
             shopId,
@@ -849,6 +1002,8 @@ export const recordLossOrRefineryRecovery = async (req, res) => {
             `${touch}%`,
             scrap || fineRecovered,
             fineRecovered,
+            actor.id,
+            actor.name,
           ]
         );
         inventorySync = { bucket: 'Metals & Components', item_id: newItemId, sku, new_stock: fineRecovered };

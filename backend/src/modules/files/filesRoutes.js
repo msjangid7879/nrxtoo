@@ -46,6 +46,8 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'Stones', action: 'create' },
     { moduleKey: 'inventory', tabKey: 'Tools & Equipment', action: 'create' },
     { moduleKey: 'inventory', tabKey: 'Metals & Components', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'update' },
     { moduleKey: 'production', tabKey: 'bom', action: 'create' },
   ]),
   upload.fields([

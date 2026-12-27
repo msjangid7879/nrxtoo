@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { getClient, query } from '../../database/db.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let toolsTableEnsured = false;
 
@@ -27,6 +28,7 @@ export const ensureToolMovementsTable = async () => {
     CREATE INDEX IF NOT EXISTS idx_dept_tool_movements_shop
     ON department_tool_movements (shop_id, department, item_id, created_at DESC);
   `);
+  await ensureAuditColumnsForTables(['department_tool_movements', 'inventory_items']);
   toolsTableEnsured = true;
 };
 
@@ -162,20 +164,21 @@ export const issueToolToDepartment = async (req, res, next) => {
       });
     }
 
+    const actor = getAuditActor(req);
     const nextStock = currentStock - numQty;
     const nextStatus = computeStockStatus(nextStock, item.minimum_stock);
     await client.query(
-      `UPDATE inventory_items SET current_stock = $1, status = $2 WHERE id = $3 AND shop_id = $4`,
-      [nextStock, nextStatus, item.id, shopId]
+      `UPDATE inventory_items SET current_stock = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
+      [nextStock, nextStatus, item.id, shopId, actor.id, actor.name]
     );
 
     const movId = crypto.randomUUID();
-    const createdBy = req.user?.userId || req.user?.fullName || req.user?.id || 'staff';
+    const createdBy = actor.name || actor.id || null;
     const movRes = await client.query(
       `INSERT INTO department_tool_movements (
         id, shop_id, movement_type, department, employee_id, employee_name,
-        employee_role, item_id, item_name, item_sku, qty, notes, created_by
-      ) VALUES ($1,'DEPARTMENT_ISSUE',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        employee_role, item_id, item_name, item_sku, qty, notes, created_by, created_by_id, created_by_name
+      ) VALUES ($1,'DEPARTMENT_ISSUE',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
       RETURNING *`,
       [
         movId,
@@ -190,6 +193,8 @@ export const issueToolToDepartment = async (req, res, next) => {
         numQty,
         notes,
         createdBy,
+        actor.id,
+        actor.name,
       ]
     );
 
@@ -277,22 +282,23 @@ export const returnToolFromDepartment = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Tool item not found for this shop.' });
     }
 
+    const actor = getAuditActor(req);
     const item = itemRes.rows[0];
     const nextStock = Number(item.current_stock || 0) + numQty;
     const nextStatus = computeStockStatus(nextStock, item.minimum_stock);
 
     await client.query(
-      `UPDATE inventory_items SET current_stock = $1, status = $2 WHERE id = $3 AND shop_id = $4`,
-      [nextStock, nextStatus, item.id, shopId]
+      `UPDATE inventory_items SET current_stock = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
+      [nextStock, nextStatus, item.id, shopId, actor.id, actor.name]
     );
 
     const movId = crypto.randomUUID();
-    const createdBy = req.user?.userId || req.user?.fullName || req.user?.id || 'staff';
+    const createdBy = actor.name || actor.id || null;
     const movRes = await client.query(
       `INSERT INTO department_tool_movements (
         id, shop_id, movement_type, department, employee_id, employee_name,
-        employee_role, item_id, item_name, item_sku, qty, notes, created_by
-      ) VALUES ($1,'DEPARTMENT_RETURN',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        employee_role, item_id, item_name, item_sku, qty, notes, created_by, created_by_id, created_by_name
+      ) VALUES ($1,'DEPARTMENT_RETURN',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
       RETURNING *`,
       [
         movId,
@@ -307,6 +313,8 @@ export const returnToolFromDepartment = async (req, res, next) => {
         numQty,
         notes,
         createdBy,
+        actor.id,
+        actor.name,
       ]
     );
 

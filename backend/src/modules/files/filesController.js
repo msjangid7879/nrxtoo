@@ -17,6 +17,7 @@ import {
   sanitizeSegment,
   saveFileToStorage,
 } from './storageDriver.js';
+import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let tablesEnsured = false;
 
@@ -58,6 +59,7 @@ export const ensureFilesTables = async () => {
     );
   `);
   await query(`ALTER TABLE shop_storage_configs ADD COLUMN IF NOT EXISTS gcs_bucket TEXT;`);
+  await ensureAuditColumnsForTables(['shop_files', 'shop_storage_configs']);
   tablesEnsured = true;
 };
 
@@ -144,13 +146,14 @@ export const uploadShopFiles = async (req, res, next) => {
       });
 
       const id = crypto.randomUUID();
-      const uploadedBy = req.user?.userId || req.user?.fullName || req.user?.id || 'staff';
+      const actor = getAuditActor(req);
+      const uploadedBy = actor.name || actor.id || null;
       const insertRes = await query(
         `INSERT INTO shop_files (
           id, shop_id, module, entity_ref, original_name, stored_name,
           relative_path, public_url, mime_type, file_ext, size_bytes,
-          storage_driver, uploaded_by
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+          storage_driver, uploaded_by, created_by_id, created_by_name
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
         RETURNING *`,
         [
           id,
@@ -166,6 +169,8 @@ export const uploadShopFiles = async (req, res, next) => {
           stored.sizeBytes,
           stored.storageDriver,
           uploadedBy,
+          actor.id,
+          actor.name,
         ]
       );
       savedRecords.push(insertRes.rows[0]);
@@ -370,10 +375,11 @@ export const updateFilesConfig = async (req, res, next) => {
       });
     }
 
+    const cfgActor = getAuditActor(req);
     await query(
       `INSERT INTO shop_storage_configs (
-        shop_id, driver_mode, public_base_url, gcs_bucket, s3_endpoint, s3_bucket, s3_region, s3_public_base_url, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
+        shop_id, driver_mode, public_base_url, gcs_bucket, s3_endpoint, s3_bucket, s3_region, s3_public_base_url, created_by_id, created_by_name, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
       ON CONFLICT (shop_id) DO UPDATE SET
         driver_mode = EXCLUDED.driver_mode,
         public_base_url = EXCLUDED.public_base_url,
@@ -382,8 +388,10 @@ export const updateFilesConfig = async (req, res, next) => {
         s3_bucket = EXCLUDED.s3_bucket,
         s3_region = EXCLUDED.s3_region,
         s3_public_base_url = EXCLUDED.s3_public_base_url,
+        updated_by_id = EXCLUDED.created_by_id,
+        updated_by_name = EXCLUDED.created_by_name,
         updated_at = NOW()`,
-      [shopId, nextDriver, public_base_url, gcs_bucket, s3_endpoint, s3_bucket, s3_region, s3_public_base_url]
+      [shopId, nextDriver, public_base_url, gcs_bucket, s3_endpoint, s3_bucket, s3_region, s3_public_base_url, cfgActor.id, cfgActor.name]
     );
 
     res.json({
