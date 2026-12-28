@@ -44,6 +44,7 @@ export const ensureApprovalMemoTables = async () => {
       due_date DATE,
       party_type VARCHAR(20) NOT NULL DEFAULT 'CLIENT',
       client_id INTEGER,
+      account_id VARCHAR(36),
       client_code VARCHAR(40),
       party_name VARCHAR(255) NOT NULL,
       party_contact VARCHAR(80),
@@ -54,6 +55,9 @@ export const ensureApprovalMemoTables = async () => {
       total_value NUMERIC(14,2) DEFAULT 0,
       pending_value NUMERIC(14,2) DEFAULT 0,
       converted_ref VARCHAR(120),
+      client_action_status VARCHAR(40),
+      client_action_notes TEXT,
+      client_requested_at TIMESTAMP WITH TIME ZONE,
       notes TEXT,
       created_by VARCHAR(100),
       created_at TIMESTAMP DEFAULT NOW(),
@@ -61,6 +65,10 @@ export const ensureApprovalMemoTables = async () => {
       UNIQUE (shop_id, memo_no)
     )
   `);
+  await query(`ALTER TABLE approval_memos ADD COLUMN IF NOT EXISTS account_id VARCHAR(36)`);
+  await query(`ALTER TABLE approval_memos ADD COLUMN IF NOT EXISTS client_action_status VARCHAR(40)`);
+  await query(`ALTER TABLE approval_memos ADD COLUMN IF NOT EXISTS client_action_notes TEXT`);
+  await query(`ALTER TABLE approval_memos ADD COLUMN IF NOT EXISTS client_requested_at TIMESTAMP WITH TIME ZONE`);
   await query(
     `CREATE INDEX IF NOT EXISTS idx_approval_memos_shop_dir_status ON approval_memos (shop_id, direction, status, created_at DESC)`
   );
@@ -139,6 +147,7 @@ const hasMemoDirectionPermission = ({ user, direction, action = 'read' }) => {
       checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'SALES', action }) ||
       checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'Jewellery', action }) ||
       checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'Stones', action }) ||
+      checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'Metals & Components', action }) ||
       checkTabPermission({ user, moduleKey: 'accounting', tabKey: 'vouchers', action })
     );
   }
@@ -146,6 +155,7 @@ const hasMemoDirectionPermission = ({ user, direction, action = 'read' }) => {
     checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'PURCHASES', action }) ||
     checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'Jewellery', action }) ||
     checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'Stones', action }) ||
+    checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'Metals & Components', action }) ||
     checkTabPermission({ user, moduleKey: 'accounting', tabKey: 'vouchers', action })
   );
 };
@@ -402,6 +412,7 @@ export const createApprovalMemo = async (req, res) => {
       memo_date,
       due_date = null,
       client_id = null,
+      account_id = null,
       client_code = '',
       party_name = '',
       party_contact = '',
@@ -428,16 +439,28 @@ export const createApprovalMemo = async (req, res) => {
     await checkIdempotencyOrThrow(client, shopId, idempotency_key);
 
     let resolvedClientId = client_id ? Number(client_id) : null;
+    let resolvedAccountId = account_id ? String(account_id).trim() : null;
     let resolvedClientCode = String(client_code || '').trim().toUpperCase();
     let resolvedPartyName = String(party_name || '').trim();
     let resolvedPartyContact = String(party_contact || '').trim();
 
-    if (cleanDir === 'OUTWARD' && resolvedClientId) {
+    if (cleanDir === 'OUTWARD' && (resolvedClientId || resolvedAccountId || resolvedClientCode)) {
       const custRes = await client.query(
-        `SELECT client_id AS id, account_name AS full_name, mobile AS phone, client_code FROM shop_accounts WHERE client_id = $1 AND shop_id = $2 LIMIT 1`,
-        [resolvedClientId, shopId]
+        `SELECT id AS account_id, client_id AS id, account_name AS full_name, mobile AS phone, client_code
+         FROM shop_accounts
+         WHERE shop_id = $1
+           AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+           AND (
+             ($2::int IS NOT NULL AND client_id = $2)
+             OR ($3 <> '' AND id = $3)
+             OR ($4 <> '' AND UPPER(COALESCE(client_code, '')) = UPPER($4))
+           )
+         LIMIT 1`,
+        [shopId, resolvedClientId, resolvedAccountId || '', resolvedClientCode]
       );
       if (custRes.rowCount > 0) {
+        resolvedClientId = custRes.rows[0].id ? Number(custRes.rows[0].id) : resolvedClientId;
+        resolvedAccountId = custRes.rows[0].account_id || resolvedAccountId;
         resolvedPartyName = custRes.rows[0].full_name || resolvedPartyName;
         resolvedPartyContact = custRes.rows[0].phone || resolvedPartyContact;
         resolvedClientCode = custRes.rows[0].client_code || resolvedClientCode;
@@ -459,12 +482,12 @@ export const createApprovalMemo = async (req, res) => {
     await client.query(
       `INSERT INTO approval_memos (
         id, shop_id, memo_no, direction, memo_date, due_date, party_type,
-        client_id, client_code, party_name, party_contact, party_gstin,
+        client_id, account_id, client_code, party_name, party_contact, party_gstin,
         status, notes, created_by, created_by_id, created_by_name
       ) VALUES (
         $1, $2, $3, $4, COALESCE($5::date, CURRENT_DATE), $6, $7,
-        $8, $9, $10, $11, $12,
-        'PENDING_APPROVAL', $13, $14, $15, $16
+        $8, $9, $10, $11, $12, $13,
+        'PENDING_APPROVAL', $14, $15, $16, $17
       )`,
       [
         memoId,
@@ -475,6 +498,7 @@ export const createApprovalMemo = async (req, res) => {
         due_date || null,
         cleanDir === 'OUTWARD' ? 'CLIENT' : 'VENDOR',
         resolvedClientId,
+        resolvedAccountId,
         resolvedClientCode || null,
         resolvedPartyName,
         resolvedPartyContact,
@@ -511,7 +535,7 @@ export const createApprovalMemo = async (req, res) => {
       if (cleanDir === 'OUTWARD') {
         if (!invItem) {
           await client.query('ROLLBACK');
-          return res.status(400).json({ success: false, message: 'Outward Approval requires selecting existing Jewellery or Stone inventory items.' });
+          return res.status(400).json({ success: false, message: 'Outward Approval requires selecting existing Jewellery, Stone, or Metal inventory items.' });
         }
         const avail = round3(invItem.current_stock || 0);
         if (avail < qty) {

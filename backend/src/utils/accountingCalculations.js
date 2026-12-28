@@ -210,6 +210,7 @@ export const buildAccountingVouchers = ({
         cgst_amount: 0,
         sgst_amount: 0,
         igst_amount: 0,
+        extra_charges: 0,
         total: 0,
         baseline_paid: 0,
         extra_paid: paymentsByRef.get(ref) || 0,
@@ -240,12 +241,14 @@ export const buildAccountingVouchers = ({
       grp.updated_by_name = t.updated_by_name;
       grp.updated_at = t.updated_at || grp.updated_at;
     }
+    const lineExtraAmt = round2(Number(t.voucher_extra_amount || 0));
     grp.subtotal = round2(grp.subtotal + gstSplit.taxable);
     grp.gst_amount = round2(grp.gst_amount + gstSplit.gst_amount);
     grp.cgst_amount = round2(grp.cgst_amount + gstSplit.cgst_amount);
     grp.sgst_amount = round2(grp.sgst_amount + gstSplit.sgst_amount);
     grp.igst_amount = round2(grp.igst_amount + gstSplit.igst_amount);
-    grp.total = round2(grp.total + gstSplit.total);
+    grp.extra_charges = round2(grp.extra_charges + lineExtraAmt);
+    grp.total = round2(grp.total + gstSplit.total + lineExtraAmt);
 
     // Legacy vs explicit baseline settlement
     if (t.paid_amount !== null && t.paid_amount !== undefined) {

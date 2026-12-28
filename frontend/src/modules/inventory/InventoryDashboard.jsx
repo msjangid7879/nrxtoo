@@ -31,6 +31,7 @@ import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { apiRequest } from '../../services/api.js';
 import { ItemFormModal } from './ItemFormModal.jsx';
 import { PurchaseModal } from './PurchaseModal.jsx';
+import { PurchaseWorkspacePanel } from './PurchaseWorkspacePanel.jsx';
 import { SaleModal } from './SaleModal.jsx';
 import { SaleActionModal } from './SaleActionModal.jsx';
 import { ApprovalMemoModal } from './ApprovalMemoModal.jsx';
@@ -176,6 +177,10 @@ export const InventoryDashboard = () => {
   const [modalSelectedItem, setModalSelectedItem] = useState(null);
   const [salesSubTab, setSalesSubTab] = useState('INVOICES');
   const [purchasesSubTab, setPurchasesSubTab] = useState('BILLS');
+  const [purchaseInitialView, setPurchaseInitialView] = useState(() => {
+    const m = String(searchParams.get('mode') || '').toUpperCase();
+    return ['STONE', 'METAL', 'TOOLS', 'REGISTER', 'APPROVAL_MEMO'].includes(m) ? m : 'STONE';
+  });
   const [approvalModal, setApprovalModal] = useState({ open: false, direction: 'OUTWARD', item: null });
   const [showApprovalOpen, setShowApprovalOpen] = useState(false);
   const [pendingInCount, setPendingInCount] = useState(0);
@@ -491,7 +496,7 @@ export const InventoryDashboard = () => {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">Quick Actions</h2>
                 <div className="flex flex-wrap items-center gap-2">
-                  {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones') && (
+                  {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones' || activeCategoryTab === 'Metals & Components') && (
                     <>
                       {canCreateOutwardApproval && (
                         <button
@@ -516,17 +521,32 @@ export const InventoryDashboard = () => {
                     </>
                   )}
                   {canPurchaseStock && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModalSelectedItem(null);
-                        setIsPurchaseModalOpen(true);
-                      }}
-                      className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <ArrowDownLeft className="w-3.5 h-3.5 text-neutral-500" />
-                      <span>Purchase Stock</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPurchaseInitialView('STONE');
+                          setActiveCategoryTab('PURCHASES');
+                        }}
+                        className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ArrowDownLeft className="w-3.5 h-3.5 text-neutral-500" />
+                        <span>Purchase Voucher</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowApprovalOpen(true)}
+                        className="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5" />
+                        <span>Show Approval</span>
+                        {pendingInCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-amber-700 text-white text-[10px] font-bold">
+                            {pendingInCount}
+                          </span>
+                        )}
+                      </button>
+                    </>
                   )}
 
                   {canRecordSale && (
@@ -707,12 +727,21 @@ export const InventoryDashboard = () => {
               </div>
             </div>
           </>
-        ) : activeCategoryTab === 'SALES' || activeCategoryTab === 'PURCHASES' ? (
+        ) : activeCategoryTab === 'PURCHASES' ? (
+          <PurchaseWorkspacePanel
+            initialView={purchaseInitialView}
+            legacyTransactions={transactions}
+            onOpenShowApprovalModal={() => setShowApprovalOpen(true)}
+            onOpenNewInwardMemo={(dir) => setApprovalModal({ open: true, direction: dir || 'INWARD', item: null })}
+            onParentRefresh={fetchData}
+            memoRefreshKey={memoRefreshKey}
+          />
+        ) : activeCategoryTab === 'SALES' ? (
           (() => {
-            const isSales = activeCategoryTab === 'SALES';
-            const txnType = isSales ? 'SALE' : 'PURCHASE';
-            const subTab = isSales ? salesSubTab : purchasesSubTab;
-            const setSubTab = isSales ? setSalesSubTab : setPurchasesSubTab;
+            const isSales = true;
+            const txnType = 'SALE';
+            const subTab = salesSubTab;
+            const setSubTab = setSalesSubTab;
             const rows = transactions.filter((t) => String(t.transaction_type || '').toUpperCase() === txnType);
             return (
               <div className="space-y-4">
@@ -720,26 +749,24 @@ export const InventoryDashboard = () => {
                   <div className="flex flex-wrap items-center gap-4">
                     <div>
                       <h2 className="text-sm font-semibold text-neutral-900">
-                        {isSales ? 'Sales & Outward Approvals' : 'Purchases & Inward Approvals'}
+                        Sales &amp; Outward Approvals
                       </h2>
                       <p className="text-xs text-neutral-500 mt-0.5">
                         {subTab === 'APPROVAL_MEMO'
-                          ? isSales
-                            ? 'Client Approval Out / Memo register with 1-click Convert to Sale & Return'
-                            : 'Vendor Approval In register — use Show Approval to convert matched lots to Purchase'
-                          : `${rows.length} ${isSales ? 'sale' : 'purchase'} record(s) from the shop stock ledger`}
+                          ? 'Client Approval Out / Memo register with 1-click Convert to Sale & Return'
+                          : `${rows.length} sale record(s) from the shop stock ledger`}
                       </p>
                     </div>
 
                     <div className="flex items-center gap-1 bg-neutral-100 p-1 rounded-xl">
                       <button
                         type="button"
-                        onClick={() => setSubTab(isSales ? 'INVOICES' : 'BILLS')}
+                        onClick={() => setSubTab('INVOICES')}
                         className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                           subTab !== 'APPROVAL_MEMO' ? 'bg-white text-neutral-900 shadow-xs' : 'text-neutral-500'
                         }`}
                       >
-                        {isSales ? 'Sale Invoices' : 'Purchase Bills'}
+                        Sale Invoices
                       </button>
                       <button
                         type="button"
@@ -761,70 +788,28 @@ export const InventoryDashboard = () => {
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                     </button>
-                    {!isSales && (
+                    {canCreateOutwardApproval && (
                       <button
                         type="button"
-                        onClick={() => setShowApprovalOpen(true)}
-                        className="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                        onClick={() => setApprovalModal({ open: true, direction: 'OUTWARD', item: null })}
+                        className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                       >
-                        <ClipboardCheck className="w-3.5 h-3.5" />
-                        <span>Show Approval</span>
-                        {pendingInCount > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-full bg-amber-700 text-white text-[10px] font-bold">
-                            {pendingInCount}
-                          </span>
-                        )}
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                        <span>Approval Out / Memo</span>
                       </button>
                     )}
-                    {isSales
-                      ? canCreateOutwardApproval && (
-                          <button
-                            type="button"
-                            onClick={() => setApprovalModal({ open: true, direction: 'OUTWARD', item: null })}
-                            className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <FileCheck2 className="w-3.5 h-3.5" />
-                            <span>Approval Out / Memo</span>
-                          </button>
-                        )
-                      : canCreateInwardApproval && (
-                          <button
-                            type="button"
-                            onClick={() => setApprovalModal({ open: true, direction: 'INWARD', item: null })}
-                            className="px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <FileCheck2 className="w-3.5 h-3.5" />
-                            <span>Approval In / Memo-In</span>
-                          </button>
-                        )}
-                    {isSales ? (
-                      canRecordSale && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModalSelectedItem(null);
-                            setIsSaleModalOpen(true);
-                          }}
-                          className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                          <span>Record Sale</span>
-                        </button>
-                      )
-                    ) : (
-                      canPurchaseStock && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModalSelectedItem(null);
-                            setIsPurchaseModalOpen(true);
-                          }}
-                          className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <ArrowDownLeft className="w-3.5 h-3.5" />
-                          <span>Purchase Stock</span>
-                        </button>
-                      )
+                    {canRecordSale && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalSelectedItem(null);
+                          setIsSaleModalOpen(true);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        <span>Record Sale</span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -1272,7 +1257,7 @@ export const InventoryDashboard = () => {
                       )}
                     </>
                   )}
-                  {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones') && (
+                  {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones' || activeCategoryTab === 'Metals & Components') && (
                     <>
                       {canCreateOutwardApproval && (
                         <button
@@ -1299,8 +1284,19 @@ export const InventoryDashboard = () => {
                   {canPurchaseStock && (
                     <button
                       onClick={() => {
-                        setModalSelectedItem(null);
-                        setIsPurchaseModalOpen(true);
+                        if (activeCategoryTab === 'Stones') {
+                          setPurchaseInitialView('STONE');
+                          setActiveCategoryTab('PURCHASES');
+                        } else if (activeCategoryTab === 'Metals & Components') {
+                          setPurchaseInitialView('METAL');
+                          setActiveCategoryTab('PURCHASES');
+                        } else if (activeCategoryTab === 'Tools & Equipment') {
+                          setPurchaseInitialView('TOOLS');
+                          setActiveCategoryTab('PURCHASES');
+                        } else {
+                          setModalSelectedItem(null);
+                          setIsPurchaseModalOpen(true);
+                        }
                       }}
                       className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
                     >
@@ -1617,7 +1613,7 @@ export const InventoryDashboard = () => {
                             </button>
                           )}
 
-                          {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones') && (
+                          {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones' || activeCategoryTab === 'Metals & Components') && (
                     <>
                       {canCreateOutwardApproval && (
                         <button

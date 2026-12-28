@@ -26,6 +26,11 @@ import {
   createPublicStorefrontInquiry,
   createStorefrontRazorpayOrder,
   verifyStorefrontRazorpayPayment,
+  moveClientApprovalToBag,
+  approveClientMemoToOrder,
+  requestClientMemoReturn,
+  reorderClientOrderToCart,
+  requestClientDesignVariation,
 } from './modules/storefront/storefrontCustomerController.js';
 import paymentsRoutes from './modules/payments/paymentsRoutes.js';
 import familyRoutes from './modules/family/familyRoutes.js';
@@ -103,6 +108,11 @@ app.put('/api/public/shop/:slug/customers/cart', syncStorefrontCustomerCart);
 app.post('/api/public/shop/:slug/customers/checkout', checkoutStorefrontCustomerCart);
 app.post('/api/public/shop/:slug/customers/create-razorpay-order', createStorefrontRazorpayOrder);
 app.post('/api/public/shop/:slug/customers/verify-razorpay-payment', verifyStorefrontRazorpayPayment);
+app.post('/api/public/shop/:slug/customers/approvals/:memoId/move-to-bag', moveClientApprovalToBag);
+app.post('/api/public/shop/:slug/customers/approvals/:memoId/approve-order', approveClientMemoToOrder);
+app.post('/api/public/shop/:slug/customers/approvals/:memoId/request-return', requestClientMemoReturn);
+app.post('/api/public/shop/:slug/customers/orders/reorder', reorderClientOrderToCart);
+app.post('/api/public/shop/:slug/customers/design-variations', requestClientDesignVariation);
 app.post('/api/public/shop/:slug/inquiries', createPublicStorefrontInquiry);
 app.get('/api/public/catalogue/:token', getPublicSharedCatalogue);
 app.use('/api/payments', paymentsRoutes);

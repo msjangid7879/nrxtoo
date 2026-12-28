@@ -21,6 +21,10 @@ export const ALL_AUDIT_DOMAIN_TABLES = [
   'design_request_history',
   // Sales & Purchases
   'stock_transactions',
+  'purchase_vouchers',
+  'purchase_voucher_items',
+  'purchase_voucher_accounts',
+  'purchase_voucher_bills',
   // Approval Memos
   'approval_memos',
   'approval_memo_items',

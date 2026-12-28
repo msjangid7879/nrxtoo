@@ -26,10 +26,16 @@ export const ensureDesignCatalogueTables = async () => {
       is_active BOOLEAN DEFAULT TRUE,
       view_count INTEGER DEFAULT 0,
       created_by VARCHAR(120),
+      client_id INTEGER,
+      account_id VARCHAR(36),
+      client_code VARCHAR(40),
       created_at TIMESTAMP DEFAULT NOW()
     )
   `);
   await query(`ALTER TABLE design_catalogue_shares ADD COLUMN IF NOT EXISTS visibility_mode VARCHAR(40) NOT NULL DEFAULT 'FULL'`);
+  await query(`ALTER TABLE design_catalogue_shares ADD COLUMN IF NOT EXISTS client_id INTEGER`);
+  await query(`ALTER TABLE design_catalogue_shares ADD COLUMN IF NOT EXISTS account_id VARCHAR(36)`);
+  await query(`ALTER TABLE design_catalogue_shares ADD COLUMN IF NOT EXISTS client_code VARCHAR(40)`);
   await query(
     `CREATE INDEX IF NOT EXISTS idx_design_cat_shares_shop ON design_catalogue_shares(shop_id, created_at DESC)`
   );
@@ -110,6 +116,7 @@ export const listCatalogueShares = async (req, res, next) => {
     await ensureDesignCatalogueTables();
     const resRows = await query(
       `SELECT id, shop_id, token, title, COALESCE(visibility_mode, 'FULL') AS visibility_mode, filters_json,
+              client_id, account_id, client_code,
               jsonb_array_length(COALESCE(sku_snapshot, '[]'::jsonb)) AS item_count,
               expires_at, is_active, view_count, created_by, created_by_id, created_by_name, created_at,
               updated_by_id, updated_by_name, updated_at
@@ -141,6 +148,9 @@ export const createCatalogueShare = async (req, res, next) => {
       expires_at = null,
       filters = {},
       sku_ids = null,
+      client_id = null,
+      account_id = null,
+      client_code = '',
     } = req.body || {};
     const resolvedVisibility = normalizeShareVisibilityMode(visibility_mode);
 
@@ -179,11 +189,31 @@ export const createCatalogueShare = async (req, res, next) => {
     const token = crypto.randomBytes(20).toString('hex');
     const actor = getAuditActor(req);
 
+    let targetClientId = client_id ? Number(client_id) : null;
+    let targetAccountId = account_id ? String(account_id).trim() : null;
+    let targetClientCode = String(client_code || '').trim().toUpperCase();
+    if (targetClientId || targetAccountId || targetClientCode) {
+      const custLookup = await query(
+        `SELECT id, client_id, client_code FROM shop_accounts
+         WHERE shop_id = $1
+           AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+           AND (($2::int IS NOT NULL AND client_id = $2) OR ($3 <> '' AND id = $3) OR ($4 <> '' AND UPPER(COALESCE(client_code,'')) = UPPER($4)))
+         LIMIT 1`,
+        [req.shopId, targetClientId, targetAccountId || '', targetClientCode]
+      );
+      if (custLookup.rowCount > 0) {
+        targetClientId = custLookup.rows[0].client_id ? Number(custLookup.rows[0].client_id) : targetClientId;
+        targetAccountId = custLookup.rows[0].id || targetAccountId;
+        targetClientCode = custLookup.rows[0].client_code || targetClientCode;
+      }
+    }
+
     const inserted = await query(
       `INSERT INTO design_catalogue_shares (
-         id, shop_id, token, title, visibility_mode, filters_json, sku_snapshot, expires_at, is_active, created_by, created_by_id, created_by_name
-       ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,TRUE,$9,$10,$11)
-       RETURNING id, shop_id, token, title, visibility_mode, filters_json, expires_at, is_active, view_count, created_by, created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at`,
+         id, shop_id, token, title, visibility_mode, filters_json, sku_snapshot, expires_at, is_active,
+         client_id, account_id, client_code, created_by, created_by_id, created_by_name
+       ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,TRUE,$9,$10,$11,$12,$13,$14)
+       RETURNING id, shop_id, token, title, visibility_mode, filters_json, client_id, account_id, client_code, expires_at, is_active, view_count, created_by, created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at`,
       [
         id,
         req.shopId,
@@ -193,6 +223,9 @@ export const createCatalogueShare = async (req, res, next) => {
         JSON.stringify(filters || {}),
         JSON.stringify(snapshot),
         expiresDate.toISOString(),
+        targetClientId,
+        targetAccountId,
+        targetClientCode || null,
         actor.name || actor.id || null,
         actor.id,
         actor.name,

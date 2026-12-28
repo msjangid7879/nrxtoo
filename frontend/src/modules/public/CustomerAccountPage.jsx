@@ -18,9 +18,21 @@ import {
   ImagePlus,
   User,
   CreditCard,
+  FileCheck2,
+  ExternalLink,
+  ZoomIn,
+  RotateCcw,
+  Wallet,
 } from 'lucide-react';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
 import { launchRazorpayCheckout } from '../../utils/razorpayCheckout.js';
+import {
+  ApprovalsMemosTab,
+  AccountStatementCard,
+  LiveDesignPipelineCard,
+  RenderZoomModal,
+  RequestVariationModal,
+} from './ClientPortalSections.jsx';
 
 const API_BASE = (import.meta.env?.VITE_API_URL || 'http://localhost:5000/api').replace(/\/+$/, '');
 
@@ -31,7 +43,7 @@ export const CustomerAccountPage = () => {
 
   const initialTab = searchParams.get('tab') || 'cart';
   const [activeTab, setActiveTab] = useState(
-    ['cart', 'orders', 'custom_designs', 'exclusive'].includes(initialTab) ? initialTab : 'cart'
+    ['cart', 'orders', 'approvals', 'custom_designs', 'exclusive'].includes(initialTab) ? initialTab : 'cart'
   );
 
   const [shop, setShop] = useState(null);
@@ -42,9 +54,17 @@ export const CustomerAccountPage = () => {
   const [customer, setCustomer] = useState(null);
   const [cart, setCart] = useState([]);
   const [orders, setOrders] = useState([]);
+  const [approvals, setApprovals] = useState([]);
   const [inquiries, setInquiries] = useState([]);
+  const [designRequests, setDesignRequests] = useState([]);
   const [exclusiveDesigns, setExclusiveDesigns] = useState([]);
+  const [privateCatalogues, setPrivateCatalogues] = useState([]);
+  const [accountStatement, setAccountStatement] = useState(null);
   const [activeImgByDesign, setActiveImgByDesign] = useState({});
+  const [showStatement, setShowStatement] = useState(true);
+  const [reorderingId, setReorderingId] = useState('');
+  const [zoomState, setZoomState] = useState({ open: false, images: [], index: 0, title: '' });
+  const [variationModal, setVariationModal] = useState({ open: false, draft: null });
 
   // Auth form when unauthenticated
   const [authMode, setAuthMode] = useState('login');
@@ -119,8 +139,12 @@ export const CustomerAccountPage = () => {
       setCustomer(data.customer);
       setCart(data.cart || []);
       setOrders(data.orders || []);
+      setApprovals(data.approvals || []);
       setInquiries(data.inquiries || []);
+      setDesignRequests(data.design_requests || []);
       setExclusiveDesigns(data.exclusive_designs || []);
+      setPrivateCatalogues(data.private_catalogues || []);
+      setAccountStatement(data.account_statement || null);
       setCustomForm((p) => ({
         ...p,
         phone: p.phone || data.customer.phone || '',
@@ -220,9 +244,138 @@ export const CustomerAccountPage = () => {
     setCustomer(null);
     setCart([]);
     setOrders([]);
+    setApprovals([]);
     setInquiries([]);
+    setDesignRequests([]);
     setExclusiveDesigns([]);
+    setPrivateCatalogues([]);
+    setAccountStatement(null);
     navigate('/', { replace: true });
+  };
+
+  const handleMoveApprovalToBag = async (memoId, lineIds) => {
+    if (!token || !memoId) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/public/shop/${encodeURIComponent(slug)}/customers/approvals/${encodeURIComponent(memoId)}/move-to-bag`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ line_ids: lineIds }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Unable to move approval pieces to bag');
+      await loadAccountData(token);
+      notify(data.message || 'Approval pieces added to your bag.');
+    } catch (err) {
+      notify(err.message || 'Failed to add approval pieces to bag.');
+    }
+  };
+
+  const handleApproveMemoToOrder = async (memoId, lineIds) => {
+    if (!token || !memoId) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/public/shop/${encodeURIComponent(slug)}/customers/approvals/${encodeURIComponent(memoId)}/approve-order`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            line_ids: lineIds,
+            idempotency_key: `client-ord-${memoId}-${Date.now()}`,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Unable to approve memo');
+      await loadAccountData(token);
+      switchTab('orders');
+      notify(data.message || 'Approval memo confirmed to order!');
+    } catch (err) {
+      notify(err.message || 'Failed to confirm approval order.');
+    }
+  };
+
+  const handleRequestMemoReturn = async (memoId, reason) => {
+    if (!token || !memoId) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/public/shop/${encodeURIComponent(slug)}/customers/approvals/${encodeURIComponent(memoId)}/request-return`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ reason }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Unable to send return request');
+      await loadAccountData(token);
+      notify(data.message || 'Return request sent to the boutique.');
+    } catch (err) {
+      notify(err.message || 'Failed to log return request.');
+    }
+  };
+
+  const handleReorderOrder = async (ord) => {
+    if (!token || !ord) return;
+    setReorderingId(ord.id);
+    try {
+      const res = await fetch(`${API_BASE}/public/shop/${encodeURIComponent(slug)}/customers/orders/reorder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ items: ord.items || [] }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Unable to reorder');
+      await loadAccountData(token);
+      if (Number(data.added_count || 0) > 0) switchTab('cart');
+      notify(data.message || 'Reorder processed.');
+    } catch (err) {
+      notify(err.message || 'Failed to reorder items.');
+    } finally {
+      setReorderingId('');
+    }
+  };
+
+  const handleAddExclusiveToBag = async (design) => {
+    if (!token || !design?.linked_item_id) return;
+    setReorderingId(`ex-${design.id}`);
+    try {
+      const res = await fetch(`${API_BASE}/public/shop/${encodeURIComponent(slug)}/customers/orders/reorder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          items: [{ item_id: design.linked_item_id, sku: design.sku, name: design.item_name, quantity: 1 }],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.message || 'Unable to move item to bag');
+      await loadAccountData(token);
+      if (Number(data.added_count || 0) > 0) switchTab('cart');
+      notify(data.message || 'Piece moved to bag.');
+    } catch (err) {
+      notify(err.message || 'Failed to move piece to bag.');
+    } finally {
+      setReorderingId('');
+    }
+  };
+
+  const handleRequestVariation = async (payload) => {
+    if (!token) return;
+    const res = await fetch(`${API_BASE}/public/shop/${encodeURIComponent(slug)}/customers/design-variations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      notify(data.message || 'Unable to submit variation request.');
+      throw new Error(data.message || 'Unable to submit variation request.');
+    }
+    await loadAccountData(token);
+    switchTab('custom_designs');
+    notify(data.message || 'Variation request sent to Design Master.');
   };
 
   const syncCart = async (nextCart) => {
@@ -595,12 +748,33 @@ export const CustomerAccountPage = () => {
             )}
 
             {/* Account Section Tabs */}
+            {actionToast && (
+              <div className="sm:hidden px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium">
+                {actionToast}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2 bg-white p-2 rounded-2xl border border-neutral-200">
               {[
                 { id: 'cart', label: 'Cart', count: cart.reduce((s, c) => s + Number(c.quantity || 1), 0), icon: ShoppingBag },
                 { id: 'orders', label: 'Orders & Purchase History', count: orders.length, icon: PackageCheck },
-                { id: 'custom_designs', label: 'Custom Designs', count: inquiries.length, icon: Sparkles },
-                { id: 'exclusive', label: 'Exclusive / Assigned Designs', count: exclusiveDesigns.length, icon: Lock },
+                {
+                  id: 'approvals',
+                  label: 'Approvals / Memos',
+                  count: approvals.filter((a) => Number(a.pending_qty || 0) > 0).length || approvals.length,
+                  icon: FileCheck2,
+                },
+                {
+                  id: 'custom_designs',
+                  label: 'Custom Designs',
+                  count: Math.max(inquiries.length, designRequests.length),
+                  icon: Sparkles,
+                },
+                {
+                  id: 'exclusive',
+                  label: 'Exclusive / Assigned Designs',
+                  count: exclusiveDesigns.length + privateCatalogues.length,
+                  icon: Lock,
+                },
               ].map((t) => {
                 const Icon = t.icon;
                 const active = activeTab === t.id;
@@ -769,6 +943,22 @@ export const CustomerAccountPage = () => {
             {/* TAB 2: ORDERS & PURCHASE HISTORY */}
             {activeTab === 'orders' && (
               <div className="space-y-4">
+                {accountStatement && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setShowStatement((v) => !v)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700 cursor-pointer"
+                      >
+                        <Wallet className="w-3.5 h-3.5 text-amber-700" />
+                        <span>{showStatement ? 'Hide Account Statement' : 'Show Account Statement & Credit Summary'}</span>
+                      </button>
+                    </div>
+                    {showStatement && <AccountStatementCard statement={accountStatement} currency={currency} />}
+                  </div>
+                )}
+
                 {orders.length === 0 ? (
                   <div className="bg-white rounded-2xl border border-neutral-200 p-12 text-center text-xs text-neutral-500">
                     No storefront orders or showroom purchases recorded under your account yet.
@@ -804,13 +994,24 @@ export const CustomerAccountPage = () => {
                             </span>
                           )}
                         </div>
-                        <div className="text-right">
-                          <span className="font-mono font-semibold text-neutral-900 text-sm">
-                            {currency}{Number(ord.total_amount || 0).toLocaleString('en-IN')}
-                          </span>
-                          <span className="block text-[11px] text-neutral-400">
-                            {ord.created_at ? new Date(ord.created_at).toLocaleString('en-IN') : ''}
-                          </span>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            disabled={reorderingId === ord.id}
+                            onClick={() => handleReorderOrder(ord)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-medium text-[11px] cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>{reorderingId === ord.id ? 'Reordering...' : '1-Click Reorder'}</span>
+                          </button>
+                          <div className="text-right">
+                            <span className="font-mono font-semibold text-neutral-900 text-sm">
+                              {currency}{Number(ord.total_amount || 0).toLocaleString('en-IN')}
+                            </span>
+                            <span className="block text-[11px] text-neutral-400">
+                              {ord.created_at ? new Date(ord.created_at).toLocaleString('en-IN') : ''}
+                            </span>
+                          </div>
                         </div>
                       </div>
 
@@ -833,6 +1034,24 @@ export const CustomerAccountPage = () => {
                               <div className="text-[11px] text-neutral-500 font-mono">
                                 {it.sku} • Qty {it.quantity} • {currency}{Number(it.selling_price || 0).toLocaleString('en-IN')}
                               </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setVariationModal({
+                                    open: true,
+                                    draft: {
+                                      base_sku_id: null,
+                                      base_sku: it.sku || '',
+                                      title: `Variation on ${it.sku || it.name}`,
+                                      design_brief: `Repeat / Variation based on ${ord.order_number} (${it.name}): `,
+                                      reference_images: it.image_url ? [it.image_url] : [],
+                                    },
+                                  })
+                                }
+                                className="mt-1 text-[10px] font-medium text-amber-800 hover:underline cursor-pointer"
+                              >
+                                Request Variation
+                              </button>
                             </div>
                           </div>
                         ))}
@@ -843,24 +1062,47 @@ export const CustomerAccountPage = () => {
               </div>
             )}
 
+            {/* TAB 2B: APPROVALS / MEMOS */}
+            {activeTab === 'approvals' && (
+              <ApprovalsMemosTab
+                approvals={approvals}
+                shop={shop}
+                customer={customer}
+                currency={currency}
+                onMoveToBag={handleMoveApprovalToBag}
+                onApproveToOrder={handleApproveMemoToOrder}
+                onRequestReturn={handleRequestMemoReturn}
+              />
+            )}
+
             {/* TAB 3: CUSTOM DESIGNS & INQUIRIES */}
             {activeTab === 'custom_designs' && (
               <div className="space-y-4">
                 <div className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-sm font-semibold text-neutral-900">Custom Design Requests &amp; Inquiries</h2>
+                    <h2 className="text-sm font-semibold text-neutral-900">Custom Design Requests &amp; Live CAD Pipeline</h2>
                     <p className="text-xs text-neutral-500">
-                      Track boutique responses and live status updates on your custom design briefs.
+                      Track live Design Master stages, inspect 3D CAD renders, and request design variations.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setCustomFormOpen((v) => !v)}
-                    className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>{customFormOpen ? 'Close Form' : '+ New Custom Design Request'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setVariationModal({ open: true, draft: null })}
+                      className="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>+ Request Variation</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCustomFormOpen((v) => !v)}
+                      className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{customFormOpen ? 'Close Form' : '+ New Custom Design Request'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {customFormOpen && (
@@ -950,18 +1192,37 @@ export const CustomerAccountPage = () => {
                   </form>
                 )}
 
-                {inquiries.length === 0 ? (
-                  <div className="bg-white rounded-2xl border border-neutral-200 p-12 text-center text-xs text-neutral-500">
-                    You have not submitted any custom design requests yet.
+                {designRequests.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 px-1">
+                      Live Design Master Pipeline ({designRequests.length})
+                    </h3>
+                    {designRequests.map((dr) => (
+                      <LiveDesignPipelineCard
+                        key={dr.id}
+                        designRequest={dr}
+                        onInspectImage={(images, index, title) =>
+                          setZoomState({ open: true, images, index, title })
+                        }
+                        onRequestVariation={(draft) => setVariationModal({ open: true, draft })}
+                      />
+                    ))}
                   </div>
-                ) : (
+                )}
+
+                {inquiries.length === 0 && designRequests.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-neutral-200 p-12 text-center text-xs text-neutral-500">
+                    No record — you have not submitted any custom design requests yet.
+                  </div>
+                ) : inquiries.length > 0 ? (
                   <div className="space-y-3">
                     {inquiries.map((inq) => {
                       const replied = inq.status === 'REPLIED' || Boolean(inq.owner_reply);
+                      const linkedDr = inq.design_pipeline;
                       return (
                         <div key={inq.id} className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5 space-y-3 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="font-semibold text-neutral-900">{inq.subject || 'Custom Design Request'}</span>
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-semibold inline-flex items-center gap-1 ${
@@ -973,6 +1234,11 @@ export const CustomerAccountPage = () => {
                                 {replied ? <CheckCircle2 className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
                                 <span>{inq.status || (replied ? 'REPLIED' : 'NEW')}</span>
                               </span>
+                              {linkedDr && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[10px] font-semibold">
+                                  {linkedDr.request_no} • {linkedDr.current_stage} ({linkedDr.progress_pct}%)
+                                </span>
+                              )}
                             </div>
                             <span className="text-[11px] text-neutral-400">
                               {new Date(inq.created_at).toLocaleString('en-IN')}
@@ -980,13 +1246,27 @@ export const CustomerAccountPage = () => {
                           </div>
                           <p className="text-neutral-700 leading-relaxed">{inq.message}</p>
                           {inq.reference_image && (
-                            <div className="w-24 h-24 rounded-xl border border-neutral-200 bg-white p-1.5 overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setZoomState({
+                                  open: true,
+                                  images: [inq.reference_image],
+                                  index: 0,
+                                  title: inq.subject || 'Submitted Reference Image',
+                                })
+                              }
+                              className="group relative w-24 h-24 rounded-xl border border-neutral-200 bg-white p-1.5 overflow-hidden cursor-pointer block"
+                            >
                               <img
                                 src={resolveMediaUrl(inq.reference_image)}
                                 alt="Reference design"
                                 className="w-full h-full object-contain"
                               />
-                            </div>
+                              <span className="absolute bottom-1 right-1 p-1 rounded bg-white/90 text-amber-800 shadow-2xs">
+                                <ZoomIn className="w-3 h-3" />
+                              </span>
+                            </button>
                           )}
                           {inq.owner_reply && (
                             <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-neutral-800">
@@ -998,7 +1278,7 @@ export const CustomerAccountPage = () => {
                       );
                     })}
                   </div>
-                )}
+                ) : null}
               </div>
             )}
 
@@ -1011,9 +1291,38 @@ export const CustomerAccountPage = () => {
                     <span>Exclusive &amp; Assigned Private Designs</span>
                   </h2>
                   <p className="text-xs text-neutral-500 mt-0.5">
-                    Bespoke SKUs and private pieces curated specifically for your account by the boutique.
+                    Bespoke SKUs and private curated catalogues mapped specifically for your account by the boutique.
                   </p>
                 </div>
+
+                {privateCatalogues.length > 0 && (
+                  <div className="bg-white rounded-2xl border border-amber-200 p-4 sm:p-5 space-y-3">
+                    <h3 className="text-xs font-semibold text-amber-900 uppercase tracking-wider">
+                      Private Curated Catalogues ({privateCatalogues.length})
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                      {privateCatalogues.map((cat) => (
+                        <Link
+                          key={cat.id}
+                          to={cat.public_path || `/catalogue/${cat.token}`}
+                          className="p-3.5 rounded-xl border border-neutral-200 hover:border-amber-400 bg-neutral-50 hover:bg-amber-50/30 transition-colors flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-neutral-900 truncate">{cat.title}</div>
+                            <div className="text-[11px] text-neutral-500 mt-0.5">
+                              {cat.item_count} design(s) • Valid until{' '}
+                              {cat.expires_at ? new Date(cat.expires_at).toLocaleDateString('en-IN') : '—'}
+                            </div>
+                          </div>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-700 text-white text-[11px] font-medium shrink-0">
+                            <span>Open</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </span>
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {exclusiveDesigns.length === 0 ? (
                   <div className="bg-white rounded-2xl border border-neutral-200 p-12 text-center text-xs text-neutral-500">
@@ -1027,7 +1336,20 @@ export const CustomerAccountPage = () => {
                       const currentImg = imgs[imgIdx] || imgs[0] || '';
                       return (
                         <div key={d.id} className="bg-white rounded-2xl border border-neutral-200 overflow-hidden flex flex-col">
-                          <div className="relative h-56 w-full bg-white p-4 border-b border-neutral-100 flex items-center justify-center">
+                          <div
+                            onClick={() =>
+                              imgs.length > 0 &&
+                              setZoomState({
+                                open: true,
+                                images: imgs,
+                                index: imgIdx,
+                                title: d.item_name || d.sku,
+                              })
+                            }
+                            className={`relative h-56 w-full bg-white p-4 border-b border-neutral-100 flex items-center justify-center ${
+                              imgs.length > 0 ? 'cursor-zoom-in' : ''
+                            }`}
+                          >
                             <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold inline-flex items-center gap-1">
                               <Lock className="w-3 h-3" /> Private Exclusive
                             </span>
@@ -1078,27 +1400,63 @@ export const CustomerAccountPage = () => {
                                 Gr {Number(d.gross_wt || 0).toFixed(2)}g / Net {Number(d.net_wt || 0).toFixed(2)}g
                               </p>
                             </div>
-                            <div className="pt-2.5 border-t border-neutral-100 flex items-center justify-between gap-2">
-                              <span className="font-mono font-semibold text-sm text-neutral-900">
-                                {Number(d.selling_price || 0) > 0
-                                  ? `${currency}${Number(d.selling_price).toLocaleString('en-IN')}`
-                                  : 'Price on Request'}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={submittingCustom}
-                                onClick={() =>
-                                  handleSubmitCustomDesign(null, {
-                                    subject: `Exclusive Design Inquiry: ${d.sku}`,
-                                    phone: customer.phone || '',
-                                    message: `I would like to proceed / discuss my exclusive piece ${d.item_name} (${d.sku}).`,
-                                    reference_image: imgs[0] || '',
-                                  })
-                                }
-                                className="px-3 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-[11px] font-medium cursor-pointer"
-                              >
-                                Request Piece
-                              </button>
+                            <div className="pt-2.5 border-t border-neutral-100 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono font-semibold text-sm text-neutral-900">
+                                  {Number(d.selling_price || 0) > 0
+                                    ? `${currency}${Number(d.selling_price).toLocaleString('en-IN')}`
+                                    : 'Price on Request'}
+                                </span>
+                                {d.in_stock && d.linked_item_id && (
+                                  <button
+                                    type="button"
+                                    disabled={reorderingId === `ex-${d.id}`}
+                                    onClick={() => handleAddExclusiveToBag(d)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                                  >
+                                    <ShoppingBag className="w-3 h-3" />
+                                    <span>{reorderingId === `ex-${d.id}` ? 'Adding...' : 'Move to Bag'}</span>
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setVariationModal({
+                                      open: true,
+                                      draft: {
+                                        base_sku_id: d.id,
+                                        base_sku: d.sku,
+                                        title: `Variation on ${d.sku}`,
+                                        metal: d.metal || 'Gold',
+                                        fineness: d.fineness || '22K (916)',
+                                        color: d.color || 'Yellow',
+                                        size: d.size || '',
+                                        reference_images: imgs,
+                                      },
+                                    })
+                                  }
+                                  className="flex-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-medium cursor-pointer"
+                                >
+                                  Request Variation
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={submittingCustom}
+                                  onClick={() =>
+                                    handleSubmitCustomDesign(null, {
+                                      subject: `Exclusive Design Inquiry: ${d.sku}`,
+                                      phone: customer.phone || '',
+                                      message: `I would like to proceed / discuss my exclusive piece ${d.item_name} (${d.sku}).`,
+                                      reference_image: imgs[0] || '',
+                                    })
+                                  }
+                                  className="flex-1 px-2.5 py-1.5 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-[11px] font-medium cursor-pointer"
+                                >
+                                  Send Concierge Inquiry
+                                </button>
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1111,6 +1469,17 @@ export const CustomerAccountPage = () => {
           </div>
         )}
       </main>
+
+      <RenderZoomModal
+        state={zoomState}
+        onClose={() => setZoomState({ open: false, images: [], index: 0, title: '' })}
+      />
+      <RequestVariationModal
+        isOpen={variationModal.open}
+        initialDraft={variationModal.draft}
+        onClose={() => setVariationModal({ open: false, draft: null })}
+        onSubmit={handleRequestVariation}
+      />
     </div>
   );
 };

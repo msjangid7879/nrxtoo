@@ -1069,3 +1069,220 @@ export const printApprovalMemo = ({
     audit: memo,
   });
 };
+
+export const printPurchaseVoucher = ({
+  shop = {},
+  voucher = {},
+  currencySymbol = '₹',
+}) => {
+  const sym = voucher.currency && voucher.currency !== 'INR' ? `${voucher.currency} ` : currencySymbol || shop.currency_symbol || '₹';
+  const fmt = (n) => `${sym}${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const mode = String(voucher.purchase_mode || 'STONE').toUpperCase();
+  const modeTitle =
+    mode === 'METAL'
+      ? 'METAL PURCHASE VOUCHER'
+      : mode === 'TOOLS'
+      ? 'TOOLS & EQUIPMENT PURCHASE VOUCHER'
+      : 'DIAMOND / STONE PURCHASE VOUCHER';
+
+  const items = Array.isArray(voucher.items || voucher.rows) ? voucher.items || voucher.rows : [];
+  const columns =
+    mode === 'METAL'
+      ? [
+          { key: 'sno', label: '#', align: 'center' },
+          { key: 'code', label: 'Code / Lot' },
+          { key: 'desc', label: 'Metal & Title' },
+          { key: 'pcs', label: 'Pcs', align: 'right' },
+          { key: 'wt', label: 'Wt (g)', align: 'right' },
+          { key: 'fine', label: 'Fine Wt (g)', align: 'right' },
+          { key: 'rate', label: 'Final Rate', align: 'right' },
+          { key: 'amt', label: 'Final Amt', align: 'right' },
+        ]
+      : mode === 'TOOLS'
+      ? [
+          { key: 'sno', label: '#', align: 'center' },
+          { key: 'code', label: 'Lot / Group' },
+          { key: 'desc', label: 'Tool / Equipment' },
+          { key: 'pcs', label: 'Pcs / Qty', align: 'right' },
+          { key: 'wt', label: 'Wt / Unit', align: 'right' },
+          { key: 'loc', label: 'Location' },
+          { key: 'rate', label: 'Final Rate', align: 'right' },
+          { key: 'amt', label: 'Final Amt', align: 'right' },
+        ]
+      : [
+          { key: 'sno', label: '#', align: 'center' },
+          { key: 'code', label: 'Lot / SKU' },
+          { key: 'desc', label: 'Stone / Shape / Color / Quality' },
+          { key: 'pcs', label: 'Pcs', align: 'right' },
+          { key: 'wt', label: 'Wt (Ct / g)', align: 'right' },
+          { key: 'rate', label: 'Cost Rate', align: 'right' },
+          { key: 'disc', label: 'Disc', align: 'right' },
+          { key: 'amt', label: 'Cost Amt', align: 'right' },
+        ];
+
+  const rows = items.map((it, idx) => {
+    if (mode === 'METAL') {
+      return {
+        sno: idx + 1,
+        code: [it.metal_code || it.sku, it.lot_no].filter(Boolean).join(' / ') || '—',
+        desc: `${it.mt_type || ''} • ${it.metal || ''} ${it.title || it.title_purity || ''} (${it.metal_color || ''}) ${it.size_len ? `• ${it.size_len}` : ''}`,
+        pcs: Number(it.pcs || 0),
+        wt: Number(it.weight || 0).toFixed(3),
+        fine: `${Number(it.fine_wt || 0).toFixed(3)} (${Number(it.final_fine_pct || 100).toFixed(1)}%)`,
+        rate: `${fmt(it.final_rate || it.cost_rate || 0)}/${it.rate_in || 'Gms'}`,
+        amt: fmt(it.final_amt ?? it.cost_amt ?? 0),
+      };
+    }
+    if (mode === 'TOOLS') {
+      return {
+        sno: idx + 1,
+        code: [it.lot_no || it.sku, it.tools_group || it.item_group].filter(Boolean).join(' • ') || '—',
+        desc: `${it.tools_name || it.item_name || ''}${it.remark ? ` (${it.remark})` : ''}`,
+        pcs: `${Number(it.pcs || 0)}`,
+        wt: `${Number(it.weight || 0).toFixed(2)} ${it.unit || 'pcs'}`,
+        loc: it.location || it.location_vault || 'MAIN_VAULT',
+        rate: fmt(it.final_rate || it.cost_rate || 0),
+        amt: fmt(it.final_amt ?? it.cost_amt ?? 0),
+      };
+    }
+    return {
+      sno: idx + 1,
+      code: `${it.line_type || 'Actual'} • ${[it.lot_no, it.stone_sku || it.sku].filter(Boolean).join('/') || '—'}`,
+      desc: [it.stone || it.metal_or_stone, it.stone_group || it.item_group, it.shape, it.color, it.quality, it.origin, it.treatment, it.size]
+        .filter(Boolean)
+        .join(' • '),
+      pcs: Number(it.pcs || 0),
+      wt: `${Number(it.weight_cts ?? it.weight ?? 0).toFixed(3)}ct / ${Number(it.weight_gms || 0).toFixed(3)}g`,
+      rate: `${fmt(it.cost_rate || 0)}/${it.rate_in || 'Cts'}`,
+      disc: Number(it.discount_amt || 0) > 0 ? fmt(it.discount_amt) : '—',
+      amt: fmt(it.cost_amt ?? it.final_amt ?? 0),
+    };
+  });
+
+  const accRows = Array.isArray(voucher.accounts_details) ? voucher.accounts_details : [];
+  const billRows = Array.isArray(voucher.bill_wise_details) ? voucher.bill_wise_details : [];
+
+  printDocument({
+    shop,
+    docType: modeTitle,
+    title: `${modeTitle} ${voucher.vr_no || ''}`,
+    docNumber: voucher.vr_no || '',
+    date: voucher.vr_date ? new Date(voucher.vr_date).toLocaleDateString('en-IN') : new Date().toLocaleDateString('en-IN'),
+    party: {
+      name: voucher.supplier_name || 'Supplier / Vendor',
+      phone: voucher.party_contact || '',
+      gstin: voucher.party_gstin || '',
+      paymentMode: `${voucher.pay_mode || 'CREDIT'}${voucher.settlement_mode ? ` • ${voucher.settlement_mode}` : ''}`,
+    },
+    metaLines: [
+      ...(voucher.vendor_name ? [{ label: 'Sub-Vendor', value: voucher.vendor_name }] : []),
+      ...(voucher.ref_no ? [{ label: 'Ref No', value: `${voucher.ref_no}${voucher.ref_date ? ` (${String(voucher.ref_date).slice(0, 10)})` : ''}` }] : []),
+      ...(voucher.po_no ? [{ label: 'Linked PO', value: voucher.po_no }] : []),
+      ...(voucher.approval_memo_no ? [{ label: 'Linked Approval', value: voucher.approval_memo_no }] : []),
+      ...(voucher.salesman_name ? [{ label: 'Salesman', value: voucher.salesman_name }] : []),
+      ...(voucher.associate_name ? [{ label: 'Associate', value: voucher.associate_name }] : []),
+      { label: 'Currency / Exch', value: `${voucher.currency || 'INR'} @ ${Number(voucher.exchange_rate || 1).toFixed(4)}` },
+    ],
+    columns,
+    rows,
+    summary: [
+      { label: 'Items Taxable Subtotal', value: fmt(voucher.subtotal || 0) },
+      ...accRows.map((a) => ({
+        label: `${a.dr_cr} • ${a.ledger_name}${Number(a.pct || 0) > 0 ? ` (${a.pct}%)` : ''}${Number(a.dr_cr_wt || 0) > 0 ? ` [${a.dr_cr_wt}g]` : ''}`,
+        value: `${a.dr_cr === 'Cr' ? '-' : '+'}${fmt(a.amount || 0)}`,
+      })),
+      { label: 'Net Purchase Bill Total', value: fmt(voucher.total_amount || 0), bold: true },
+      ...(billRows.length > 0
+        ? [
+            {
+              label: 'Bill-Wise Refs',
+              value: billRows.map((b) => `${b.ref_type}:${b.ref_no} (${fmt(b.amount)})`).join(' | '),
+            },
+          ]
+        : []),
+    ],
+    footerNote: voucher.remarks || shop.invoice_terms || 'Inward procurement posted atomically to Inventory & Accounting.',
+    audit: voucher,
+  });
+};
+
+export const printPurchaseTags = ({
+  shop = {},
+  voucher = {},
+  currencySymbol = '₹',
+}) => {
+  const sym = voucher.currency && voucher.currency !== 'INR' ? `${voucher.currency} ` : currencySymbol || shop.currency_symbol || '₹';
+  const mode = String(voucher.purchase_mode || 'STONE').toUpperCase();
+  const items = Array.isArray(voucher.items || voucher.rows) ? voucher.items || voucher.rows : [];
+  const tagsHtml = items
+    .map((it, idx) => {
+      const code = it.lot_no || it.stone_sku || it.metal_code || it.sku || `LOT-${idx + 1}`;
+      const title =
+        mode === 'METAL'
+          ? `${it.metal || ''} ${it.title || it.title_purity || ''}`
+          : mode === 'TOOLS'
+          ? `${it.tools_name || it.item_name || ''}`
+          : `${it.stone || it.metal_or_stone || ''} ${it.shape || ''}`;
+      const specLine =
+        mode === 'METAL'
+          ? `Wt: ${Number(it.weight || 0).toFixed(3)}g | Fine: ${Number(it.fine_wt || 0).toFixed(3)}g (${Number(it.final_fine_pct || 100).toFixed(1)}%)`
+          : mode === 'TOOLS'
+          ? `Qty: ${Number(it.pcs || 0)} ${it.unit || 'pcs'} | Loc: ${it.location || it.location_vault || 'MAIN_VAULT'}`
+          : `Pcs: ${Number(it.pcs || 0)} | Ct: ${Number(it.weight_cts ?? it.weight ?? 0).toFixed(3)} | ${it.color || '-'} ${it.quality || '-'}`;
+      const val = Number(it.cost_amt ?? it.final_amt ?? 0);
+      return `
+      <div class="tag">
+        <div class="row">
+          <strong>${escapeHtml(shop.name || 'NRXTOO')}</strong>
+          <span>VR-${escapeHtml(voucher.vr_no || '')}</span>
+        </div>
+        <div class="row">
+          <span class="sku">${escapeHtml(code)}</span>
+          <span class="price">${escapeHtml(sym)}${val.toLocaleString('en-IN')}</span>
+        </div>
+        <div style="font-weight:600;margin-bottom:4px;">${escapeHtml(title)}</div>
+        <div class="row" style="background:#f5f5f5;padding:3px 5px;border-radius:4px;">
+          <span>${escapeHtml(specLine)}</span>
+        </div>
+      </div>`;
+    })
+    .join('\n');
+
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Purchase Lot Tags — ${escapeHtml(voucher.vr_no || '')}</title>
+  <style>
+    @page { size: A4; margin: 12mm; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #171717; margin: 0; display:flex; flex-wrap:wrap; gap:8px; }
+    .tag { width: 72mm; border: 1.5px dashed #262626; border-radius: 6px; padding: 8px 10px; font-size: 10px; page-break-inside: avoid; }
+    .row { display:flex; justify-content:space-between; gap:6px; margin-bottom:3px; }
+    .sku { font-family:monospace; font-weight:700; font-size:12px; }
+    .price { font-family:monospace; font-weight:700; font-size:12px; color:#92400e; }
+  </style>
+</head>
+<body>
+  ${tagsHtml}
+</body>
+</html>`;
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (!doc) return;
+  doc.open();
+  doc.write(html);
+  doc.close();
+  setTimeout(() => {
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+    setTimeout(() => document.body.removeChild(iframe), 1000);
+  }, 250);
+};

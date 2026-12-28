@@ -12,6 +12,21 @@ import {
 } from '../../utils/razorpayHelpers.js';
 import { linkPaidStorefrontOrderToAccounting } from '../payments/paymentsController.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
+import { emitFmsDomainEvent } from '../fms/fmsAutomationService.js';
+import {
+  buildClientAccountStatement,
+  sanitizeDesignRequestForClient,
+  sanitizeOutwardMemoForClient,
+} from '../../utils/clientPortalHelpers.js';
+import {
+  computeApprovalLineState,
+  computeApprovalMemoSummary,
+  computeInventoryApprovalStatus,
+  round2,
+  round3,
+} from '../../utils/approvalMemoUtils.js';
+import { computeDesignPipelineStages, MAX_REFERENCE_IMAGES } from '../../utils/designPipeline.js';
+import { buildAccountingVouchers } from '../../utils/accountingCalculations.js';
 
 import {
   allocateNextClientIntegerId,
@@ -367,6 +382,15 @@ export const getStorefrontCustomerMe = async (req, res) => {
   try {
     await ensureStorefrontCustomerTables();
     await ensureSkuBomTables();
+    await ensureDesignCatalogueTables();
+    const [{ ensureApprovalMemoTables }, { ensureDesignRequestTables }, { ensureAccountingTables }] =
+      await Promise.all([
+        import('../inventory/approvalMemoController.js'),
+        import('../inventory/designRequestsController.js'),
+        import('../accounting/accountingController.js'),
+      ]);
+    await Promise.all([ensureApprovalMemoTables(), ensureDesignRequestTables(), ensureAccountingTables()]);
+
     const decoded = extractCustomerFromAuth(req);
     if (!decoded) {
       return res.status(401).json({ success: false, message: 'Unauthorized' });
@@ -423,9 +447,10 @@ export const getStorefrontCustomerMe = async (req, res) => {
     // 3. Offline / Historical Shop Purchases (from stock_transactions SALE scoped to client_id + shop_id)
     const cleanPhone = normalizePhoneDigits(customer.phone || '');
     const offlineSalesRes = await query(
-      `SELECT t.id, t.invoice_no, t.quantity, t.unit_price, t.total_amount, t.payment_method,
-              t.gst_percent, t.notes, t.transaction_date, t.party_name,
-              i.sku, i.name AS item_name, i.image_url, i.category
+      `SELECT t.id, t.item_id, t.invoice_no, t.quantity, t.unit_price, t.total_amount, t.payment_method,
+              t.gst_percent, t.supply_type, t.paid_amount, t.returned_quantity, t.party_gstin,
+              t.notes, t.transaction_date, t.created_at, t.party_name,
+              i.sku, i.name AS item_name, i.image_url, i.category, i.hsn_code AS item_hsn_code
        FROM stock_transactions t
        LEFT JOIN inventory_items i ON i.id = t.item_id
        WHERE t.shop_id = $1
@@ -459,6 +484,7 @@ export const getStorefrontCustomerMe = async (req, res) => {
       const grp = offlineGroupedMap.get(invKey);
       const lineTotal = Number(row.total_amount || 0);
       grp.items.push({
+        item_id: row.item_id || null,
         sku: row.sku || '',
         name: row.item_name || 'Showroom Piece',
         quantity: Number(row.quantity || 1),
@@ -549,13 +575,184 @@ export const getStorefrontCustomerMe = async (req, res) => {
       };
     });
 
+    // 5. Outward Approval Memos across Jewellery, Stones & Metals (client-safe; never expose cost_price)
+    const cleanCodeUpper = String(customer.client_code || '').trim().toUpperCase();
+    const accIdStr = String(customer.account_id || rawCust.id || '').trim();
+    const approvalsRes = await query(
+      `SELECT id, shop_id, memo_no, direction, memo_date, due_date, status, total_qty, pending_qty,
+              total_value, pending_value, converted_ref, client_action_status, client_action_notes,
+              client_requested_at, notes, created_by_name, updated_by_name, created_at, updated_at
+       FROM approval_memos
+       WHERE shop_id = $1
+         AND direction = 'OUTWARD'
+         AND (
+           client_id = $2
+           OR ($3 <> '' AND account_id = $3)
+           OR ($4 <> '' AND UPPER(COALESCE(client_code, '')) = $4)
+           OR ($5 <> '' AND REGEXP_REPLACE(COALESCE(party_contact, ''), '[^0-9]', '', 'g') = $5)
+         )
+       ORDER BY memo_date DESC, created_at DESC`,
+      [customer.shop_id, customer.id, accIdStr, cleanCodeUpper, cleanPhone]
+    );
+
+    const memoIds = (approvalsRes.rows || []).map((m) => m.id);
+    const itemsByMemo = new Map();
+    if (memoIds.length > 0) {
+      const appItemsRes = await query(
+        `SELECT ami.id, ami.memo_id, ami.inventory_item_id, ami.sku, ami.item_name, ami.category,
+                ami.qty, ami.converted_qty, ami.returned_qty, ami.gross_wt, ami.net_wt, ami.carat_wt,
+                ami.unit, ami.unit_price, ami.selling_price, ami.specs_json, ami.status, ami.converted_voucher_no,
+                i.image_url AS inv_image_url, i.images AS inv_images
+         FROM approval_memo_items ami
+         LEFT JOIN inventory_items i ON i.id = ami.inventory_item_id AND i.shop_id = ami.shop_id
+         WHERE ami.shop_id = $1 AND ami.memo_id = ANY($2::text[])
+         ORDER BY ami.created_at ASC`,
+        [customer.shop_id, memoIds]
+      );
+      for (const it of appItemsRes.rows || []) {
+        if (!itemsByMemo.has(it.memo_id)) itemsByMemo.set(it.memo_id, []);
+        itemsByMemo.get(it.memo_id).push({
+          ...it,
+          image_url: it.inv_image_url || '',
+          images: Array.isArray(it.inv_images) ? it.inv_images : [],
+        });
+      }
+    }
+
+    const approvals = (approvalsRes.rows || []).map((m) =>
+      sanitizeOutwardMemoForClient(m, itemsByMemo.get(m.id) || [])
+    );
+
+    // 6. Live Custom Design Requests (Design Pipeline progress & renders, stripped of internal notes)
+    const inqIdStrings = (inqRes.rows || []).map((r) => String(r.id));
+    const drRes = await query(
+      `SELECT id, request_no, title, request_type, base_sku, source_inquiry_id, is_stone_based,
+              workflow_stages, current_stage, status, category, metal, fineness, color, size,
+              target_gross_wt, target_net_wt, design_brief, reference_images, render_images,
+              resulting_sku, created_at, updated_at
+       FROM design_requests
+       WHERE shop_id = $1
+         AND (
+           client_id = $2
+           OR ($3 <> '' AND UPPER(COALESCE(client_code, '')) = $3)
+           OR (COALESCE(source_inquiry_id, '') <> '' AND source_inquiry_id = ANY($4::varchar[]))
+         )
+       ORDER BY updated_at DESC, created_at DESC`,
+      [customer.shop_id, customer.id, cleanCodeUpper, inqIdStrings.length > 0 ? inqIdStrings : ['__none__']]
+    );
+    const designRequests = (drRes.rows || []).map((r) => sanitizeDesignRequestForClient(r));
+    const drByInqId = new Map(
+      designRequests.filter((d) => d.source_inquiry_id).map((d) => [String(d.source_inquiry_id), d])
+    );
+    const enrichedInquiries = (inqRes.rows || []).map((inq) => ({
+      ...inq,
+      design_pipeline: drByInqId.get(String(inq.id)) || null,
+    }));
+
+    // 7. Client-mapped Private Catalogues (non-expired, client-safe)
+    const privCatRes = await query(
+      `SELECT id, token, title, COALESCE(visibility_mode, 'FULL') AS visibility_mode,
+              jsonb_array_length(COALESCE(sku_snapshot, '[]'::jsonb)) AS item_count,
+              expires_at, created_at
+       FROM design_catalogue_shares
+       WHERE shop_id = $1
+         AND is_active = TRUE
+         AND expires_at > NOW()
+         AND (
+           client_id = $2
+           OR ($3 <> '' AND account_id = $3)
+           OR ($4 <> '' AND UPPER(COALESCE(client_code, '')) = $4)
+         )
+       ORDER BY created_at DESC`,
+      [customer.shop_id, customer.id, accIdStr, cleanCodeUpper]
+    );
+    const privateCatalogues = (privCatRes.rows || []).map((c) => ({
+      ...c,
+      public_path: `/catalogue/${c.token}`,
+    }));
+
+    // 8. Read-only Client Account Statement / Credit & Due Summary
+    const shopInfoRes = await query(`SELECT gstin FROM shops WHERE id = $1 LIMIT 1`, [customer.shop_id]);
+    const shopGstin = shopInfoRes.rows[0]?.gstin || '';
+    const partyKeys = [`CLIENT:client:${Number(customer.id)}`];
+    if (accIdStr) partyKeys.push(`ACCOUNT:${accIdStr}`);
+
+    const [openingsRes, notesRes, paysRes] = await Promise.all([
+      query(
+        `SELECT opening_balance FROM accounting_party_openings WHERE shop_id = $1 AND party_key = ANY($2::varchar[])`,
+        [customer.shop_id, partyKeys]
+      ),
+      query(
+        `SELECT id, note_no, note_type, linked_voucher_ref, total_amount, paid_amount, reason, status, is_return_note, issue_date, created_at
+         FROM accounting_notes
+         WHERE shop_id = $1 AND party_type = 'CLIENT' AND client_id = $2
+         ORDER BY created_at DESC`,
+        [customer.shop_id, customer.id]
+      ),
+      query(
+        `SELECT id, voucher_ref, amount, payment_method, reference_no, payment_date, notes, created_at
+         FROM accounting_voucher_payments
+         WHERE shop_id = $1 AND party_type = 'CLIENT' AND (client_id = $2 OR party_key = ANY($3::varchar[]))
+         ORDER BY created_at DESC`,
+        [customer.shop_id, customer.id, partyKeys]
+      ),
+    ]);
+
+    const offlineSaleVouchers = buildAccountingVouchers({
+      stockTransactions: (offlineSalesRes.rows || []).map((r) => ({
+        ...r,
+        transaction_type: 'SALE',
+        client_id: customer.id,
+        client_code: customer.client_code,
+        hsn_code: r.item_hsn_code || '',
+      })),
+      accountingNotes: [],
+      oldGoldRows: [],
+      payments: paysRes.rows || [],
+      shopGstin,
+      canSeeClientNames: true,
+    }).filter((v) => v.voucher_kind === 'SALE_INVOICE');
+
+    const rawOpening =
+      (openingsRes.rows || []).reduce((s, r) => s + Number(r.opening_balance || 0), 0) ||
+      (String(rawCust.opening_drcr || 'Dr') === 'Cr'
+        ? -Number(rawCust.opening_base_amount || rawCust.opening_amount || 0)
+        : Number(rawCust.opening_base_amount || rawCust.opening_amount || 0));
+
+    const pendingOnlineOrders = (onlineOrdersRes.rows || [])
+      .filter((o) => !o.accounting_invoice_no && String(o.status || '').toUpperCase() !== 'CANCELLED')
+      .map((o) => ({
+        id: o.id,
+        order_number: `ORD-${o.id}`,
+        total_amount: Number(o.total_amount || 0),
+        payment_status: o.payment_status || 'PENDING',
+        status: o.status || 'CONFIRMED',
+        offer_note: o.offer_note || '',
+        created_at: o.created_at,
+      }));
+
+    const accountStatement = buildClientAccountStatement({
+      openingBalance: rawOpening,
+      creditLimit: Number(rawCust.credit_limit || 0),
+      creditDays: Number(rawCust.credit_days || 0),
+      currency: rawCust.currency || 'INR',
+      saleVouchers: offlineSaleVouchers,
+      accountingNotes: notesRes.rows || [],
+      payments: paysRes.rows || [],
+      pendingStorefrontOrders: pendingOnlineOrders,
+    });
+
     res.json({
       success: true,
       customer,
       cart,
       orders,
-      inquiries: inqRes.rows || [],
+      inquiries: enrichedInquiries,
+      design_requests: designRequests,
       exclusive_designs: exclusiveDesigns,
+      private_catalogues: privateCatalogues,
+      approvals,
+      account_statement: accountStatement,
     });
   } catch (err) {
     console.error('[getStorefrontCustomerMe Error]:', err);
@@ -1884,5 +2081,650 @@ export const getEcommerceDashboardOverview = async (req, res) => {
   } catch (err) {
     console.error('[getEcommerceDashboardOverview Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to load ecommerce overview', error: err.message });
+  }
+};
+
+const verifyClientMemoOwnership = async ({ db, slug, req }) => {
+  const decoded = extractCustomerFromAuth(req);
+  if (!decoded) return { errorStatus: 401, errorMessage: 'Unauthorized' };
+  const slugShop = await resolveShopBySlug(slug);
+  if (!slugShop || slugShop.id !== decoded.shopId) {
+    return { errorStatus: 401, errorMessage: 'Unauthorized for this boutique' };
+  }
+  const custRes = await db.query(
+    `SELECT * FROM shop_accounts WHERE client_id = $1 AND shop_id = $2 LIMIT 1`,
+    [decoded.customerId, decoded.shopId]
+  );
+  if (custRes.rowCount === 0) {
+    return { errorStatus: 404, errorMessage: 'Client account not found' };
+  }
+  const rawCust = custRes.rows[0];
+  const customer = sanitizePublicClientRow(rawCust);
+  return { decoded, shop: slugShop, rawCust, customer };
+};
+
+const memoBelongsToClient = (memo, customer, cleanPhone) => {
+  if (!memo || memo.direction !== 'OUTWARD') return false;
+  if (memo.client_id && Number(memo.client_id) === Number(customer.id)) return true;
+  if (memo.account_id && customer.account_id && String(memo.account_id) === String(customer.account_id)) return true;
+  if (memo.client_code && customer.client_code && String(memo.client_code).toUpperCase().trim() === String(customer.client_code).toUpperCase().trim()) return true;
+  const memoPhone = normalizePhoneDigits(memo.party_contact || '');
+  if (cleanPhone && memoPhone && memoPhone === cleanPhone) return true;
+  return false;
+};
+
+export const moveClientApprovalToBag = async (req, res) => {
+  try {
+    await ensureStorefrontCustomerTables();
+    const { ensureApprovalMemoTables } = await import('../inventory/approvalMemoController.js');
+    await ensureApprovalMemoTables();
+
+    const ctx = await verifyClientMemoOwnership({ db: { query }, slug: req.params.slug, req });
+    if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ success: false, message: ctx.errorMessage });
+    const { customer } = ctx;
+    const { memoId } = req.params;
+    const { line_ids = null } = req.body || {};
+
+    const memoRes = await query(`SELECT * FROM approval_memos WHERE id = $1 AND shop_id = $2 LIMIT 1`, [
+      memoId,
+      customer.shop_id,
+    ]);
+    if (memoRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Approval memo not found.' });
+    }
+    const memo = memoRes.rows[0];
+    const cleanPhone = normalizePhoneDigits(customer.phone || '');
+    if (!memoBelongsToClient(memo, customer, cleanPhone)) {
+      return res.status(403).json({ success: false, message: 'This approval memo does not belong to your account.' });
+    }
+
+    const linesRes = await query(
+      `SELECT * FROM approval_memo_items WHERE shop_id = $1 AND memo_id = $2 ORDER BY created_at ASC`,
+      [customer.shop_id, memoId]
+    );
+    const idSet = Array.isArray(line_ids) && line_ids.length > 0 ? new Set(line_ids.map(String)) : null;
+
+    let added = 0;
+    for (const row of linesRes.rows || []) {
+      if (idSet && !idSet.has(String(row.id))) continue;
+      const state = computeApprovalLineState(row);
+      if (state.pending_qty <= 0 || !row.inventory_item_id) continue;
+      const qtyInt = Math.max(1, Math.round(state.pending_qty));
+      await query(
+        `INSERT INTO storefront_customer_carts (shop_id, customer_id, item_id, quantity, selected_variant, updated_at)
+         VALUES ($1, $2, $3, $4, $5, NOW())
+         ON CONFLICT (customer_id, item_id, selected_variant)
+         DO UPDATE SET quantity = EXCLUDED.quantity, updated_at = NOW()`,
+        [customer.shop_id, customer.id, row.inventory_item_id, qtyInt, `Memo:${memo.memo_no}`]
+      );
+      added += 1;
+    }
+
+    if (added === 0) {
+      return res.status(400).json({ success: false, message: 'No open stock-backed approval lines selected to add to bag.' });
+    }
+
+    await query(
+      `UPDATE approval_memos
+       SET client_action_status = COALESCE(NULLIF(client_action_status, ''), 'BAG_ADDED'),
+           updated_by_id = $3,
+           updated_by_name = $4,
+           updated_at = NOW()
+       WHERE id = $1 AND shop_id = $2`,
+      [memo.id, customer.shop_id, `client-${customer.id}`, customer.full_name]
+    );
+
+    const cart = await fetchCustomerCart(customer.id);
+    res.json({ success: true, message: `Added ${added} approval item(s) to your bag.`, cart, added_count: added });
+  } catch (err) {
+    console.error('[moveClientApprovalToBag Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to move approval items to bag', error: err.message });
+  }
+};
+
+export const approveClientMemoToOrder = async (req, res) => {
+  const client = await getClient();
+  try {
+    await ensureStorefrontCustomerTables();
+    const { ensureApprovalMemoTables } = await import('../inventory/approvalMemoController.js');
+    await ensureApprovalMemoTables();
+
+    const ctx = await verifyClientMemoOwnership({ db: client, slug: req.params.slug, req });
+    if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ success: false, message: ctx.errorMessage });
+    const { customer } = ctx;
+    const { memoId } = req.params;
+    const { line_ids = null, notes = '', idempotency_key = '' } = req.body || {};
+
+    await client.query('BEGIN');
+
+    if (idempotency_key) {
+      const dup = await client.query(
+        `SELECT target_ref FROM approval_memo_actions WHERE shop_id = $1 AND idempotency_key = $2 LIMIT 1`,
+        [customer.shop_id, String(idempotency_key).trim()]
+      );
+      if (dup.rowCount > 0) {
+        await client.query('ROLLBACK');
+        return res.json({
+          success: true,
+          idempotent: true,
+          order_number: dup.rows[0].target_ref,
+          message: `Approval already converted to ${dup.rows[0].target_ref}.`,
+        });
+      }
+    }
+
+    const memoRes = await client.query(
+      `SELECT * FROM approval_memos WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [memoId, customer.shop_id]
+    );
+    if (memoRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Approval memo not found.' });
+    }
+    const memo = memoRes.rows[0];
+    const cleanPhone = normalizePhoneDigits(customer.phone || '');
+    if (!memoBelongsToClient(memo, customer, cleanPhone)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ success: false, message: 'Access denied for this approval memo.' });
+    }
+
+    const dbLinesRes = await client.query(
+      `SELECT ami.*, i.image_url AS inv_image_url
+       FROM approval_memo_items ami
+       LEFT JOIN inventory_items i ON i.id = ami.inventory_item_id AND i.shop_id = ami.shop_id
+       WHERE ami.shop_id = $1 AND ami.memo_id = $2
+       ORDER BY ami.created_at ASC
+       FOR UPDATE OF ami`,
+      [customer.shop_id, memoId]
+    );
+
+    const idSet = Array.isArray(line_ids) && line_ids.length > 0 ? new Set(line_ids.map(String)) : null;
+    const picked = [];
+    for (const row of dbLinesRes.rows || []) {
+      if (idSet && !idSet.has(String(row.id))) continue;
+      const state = computeApprovalLineState(row);
+      if (state.pending_qty > 0.0001) {
+        picked.push({ row, state, reqQty: state.pending_qty });
+      }
+    }
+
+    if (picked.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, message: 'No pending items remaining on this approval memo.' });
+    }
+
+    const orderItems = picked.map(({ row, reqQty }) => ({
+      item_id: row.inventory_item_id || null,
+      sku: row.sku || '',
+      name: row.item_name || 'Approved Item',
+      category: row.category || 'Jewellery',
+      quantity: reqQty,
+      selling_price: round2(row.selling_price || row.unit_price || 0),
+      image_url: row.inv_image_url || '',
+      selected_variant: `Memo:${memo.memo_no}`,
+    }));
+    const orderTotal = round2(orderItems.reduce((s, it) => s + Number(it.selling_price || 0) * Number(it.quantity || 1), 0));
+    const noteText = `Client approved ${memo.memo_no}${notes ? ` | ${String(notes).trim()}` : ''}`;
+
+    const ordRes = await client.query(
+      `INSERT INTO storefront_orders (
+         shop_id, customer_id, customer_name, customer_phone, items, total_amount,
+         offer_note, status, payment_method, payment_status, created_by_id, created_by_name
+       ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,'CONFIRMED','APPROVAL_APPROVED','PENDING',$8,$9)
+       RETURNING *`,
+      [
+        customer.shop_id,
+        customer.id,
+        customer.full_name,
+        customer.phone || '',
+        JSON.stringify(orderItems),
+        orderTotal,
+        noteText,
+        `client-${customer.id}`,
+        customer.full_name,
+      ]
+    );
+    const createdOrder = ordRes.rows[0];
+    const orderRef = `ORD-${createdOrder.id}`;
+    const actorId = `client-${customer.id}`;
+
+    for (const { row, state, reqQty } of picked) {
+      const nextConv = round3(state.converted_qty + reqQty);
+      const nextLineState = computeApprovalLineState({
+        ...row,
+        converted_qty: nextConv,
+      });
+      await client.query(
+        `UPDATE approval_memo_items
+         SET converted_qty = $1, status = $2, converted_voucher_no = $3,
+             updated_by_id = $6, updated_by_name = $7, updated_at = NOW()
+         WHERE id = $4 AND shop_id = $5`,
+        [nextConv, nextLineState.status, orderRef, row.id, customer.shop_id, actorId, customer.full_name]
+      );
+
+      if (row.inventory_item_id) {
+        const invRes = await client.query(
+          `SELECT id, current_stock, minimum_stock, approval_reserved_qty FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+          [row.inventory_item_id, customer.shop_id]
+        );
+        if (invRes.rowCount > 0) {
+          const inv = invRes.rows[0];
+          const nextReserved = Math.max(0, round3(Number(inv.approval_reserved_qty || 0) - reqQty));
+          const nextStatus = computeInventoryApprovalStatus({
+            currentStock: inv.current_stock,
+            minimumStock: inv.minimum_stock,
+            approvalReservedQty: nextReserved,
+          });
+          await client.query(
+            `UPDATE inventory_items
+             SET approval_reserved_qty = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW()
+             WHERE id = $3 AND shop_id = $4`,
+            [nextReserved, nextStatus, inv.id, customer.shop_id, actorId, customer.full_name]
+          );
+        }
+      }
+    }
+
+    const updatedLinesRes = await client.query(
+      `SELECT * FROM approval_memo_items WHERE shop_id = $1 AND memo_id = $2`,
+      [customer.shop_id, memo.id]
+    );
+    const summary = computeApprovalMemoSummary(updatedLinesRes.rows || []);
+    await client.query(
+      `UPDATE approval_memos
+       SET status = $1, total_qty = $2, pending_qty = $3, total_value = $4, pending_value = $5,
+           converted_ref = $6, client_action_status = 'APPROVED_TO_ORDER',
+           client_action_notes = $7, client_requested_at = NOW(),
+           updated_by_id = $8, updated_by_name = $9, updated_at = NOW()
+       WHERE id = $10 AND shop_id = $11`,
+      [
+        summary.status,
+        summary.total_qty,
+        summary.pending_qty,
+        summary.total_value,
+        summary.pending_value,
+        orderRef,
+        String(notes || '').trim() || `Approved via Client Portal (${orderRef})`,
+        actorId,
+        customer.full_name,
+        memo.id,
+        customer.shop_id,
+      ]
+    );
+
+    await client.query(
+      `INSERT INTO approval_memo_actions (
+         id, shop_id, memo_id, action_type, idempotency_key, target_ref, total_amount, payload_json, performed_by, created_by_id, created_by_name
+       ) VALUES ($1,$2,$3,'CLIENT_APPROVE_ORDER',$4,$5,$6,$7::jsonb,$8,$9,$10)`,
+      [
+        crypto.randomUUID(),
+        customer.shop_id,
+        memo.id,
+        String(idempotency_key || '').trim() || null,
+        orderRef,
+        orderTotal,
+        JSON.stringify({ line_ids: picked.map((p) => p.row.id) }),
+        actorId,
+        actorId,
+        customer.full_name,
+      ]
+    );
+
+    await client.query('COMMIT');
+
+    await emitFmsDomainEvent({
+      shopId: customer.shop_id,
+      eventKey: `client-app-ord-${memo.id}-${orderRef}`,
+      eventType: 'NEW_ORDER_CREATED',
+      payload: {
+        module_key: 'inventory',
+        entity_type: 'APPROVAL_MEMO',
+        entity_id: memo.id,
+        entity_ref: orderRef,
+        category: picked[0]?.row?.category || 'Jewellery',
+        value_amount: orderTotal,
+        title: `Client Approved Memo ${memo.memo_no} -> ${orderRef}`,
+        summary: `${customer.client_code || customer.full_name} approved ${picked.length} item(s) worth ₹${Math.round(orderTotal).toLocaleString('en-IN')}`,
+        deep_link: '/inventory?tab=SALES',
+      },
+      actor: { userId: actorId, full_name: customer.full_name },
+    }).catch(() => {});
+
+    res.status(201).json({
+      success: true,
+      message: `Approved memo ${memo.memo_no} and created order ${orderRef}.`,
+      order_number: orderRef,
+      order: createdOrder,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[approveClientMemoToOrder Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to approve memo to order', error: err.message });
+  } finally {
+    client.release();
+  }
+};
+
+export const requestClientMemoReturn = async (req, res) => {
+  const client = await getClient();
+  try {
+    await ensureStorefrontCustomerTables();
+    const { ensureApprovalMemoTables } = await import('../inventory/approvalMemoController.js');
+    await ensureApprovalMemoTables();
+
+    const ctx = await verifyClientMemoOwnership({ db: client, slug: req.params.slug, req });
+    if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ success: false, message: ctx.errorMessage });
+    const { customer } = ctx;
+    const { memoId } = req.params;
+    const { reason = '' } = req.body || {};
+
+    await client.query('BEGIN');
+    const memoRes = await client.query(
+      `SELECT * FROM approval_memos WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [memoId, customer.shop_id]
+    );
+    if (memoRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Approval memo not found.' });
+    }
+    const memo = memoRes.rows[0];
+    const cleanPhone = normalizePhoneDigits(customer.phone || '');
+    if (!memoBelongsToClient(memo, customer, cleanPhone)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ success: false, message: 'Access denied for this approval memo.' });
+    }
+    if (Number(memo.pending_qty || 0) <= 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, message: 'No pending items remaining on this memo.' });
+    }
+
+    const cleanReason = String(reason || '').trim() || 'Client requested pickup / return via Client Portal';
+    const actorId = `client-${customer.id}`;
+    await client.query(
+      `UPDATE approval_memos
+       SET client_action_status = 'RETURN_REQUESTED',
+           client_action_notes = $1,
+           client_requested_at = NOW(),
+           updated_by_id = $2,
+           updated_by_name = $3,
+           updated_at = NOW()
+       WHERE id = $4 AND shop_id = $5`,
+      [cleanReason, actorId, customer.full_name, memo.id, customer.shop_id]
+    );
+
+    await client.query(
+      `INSERT INTO approval_memo_actions (
+         id, shop_id, memo_id, action_type, target_ref, total_amount, payload_json, performed_by, created_by_id, created_by_name
+       ) VALUES ($1,$2,$3,'CLIENT_RETURN_REQUESTED',$4,$5,$6::jsonb,$7,$8,$9)`,
+      [
+        crypto.randomUUID(),
+        customer.shop_id,
+        memo.id,
+        memo.memo_no,
+        Number(memo.pending_value || 0),
+        JSON.stringify({ reason: cleanReason }),
+        actorId,
+        actorId,
+        customer.full_name,
+      ]
+    );
+
+    await client.query('COMMIT');
+
+    await emitFmsDomainEvent({
+      shopId: customer.shop_id,
+      eventKey: `client-app-rtn-${memo.id}-${Date.now()}`,
+      eventType: 'APPROVAL_RETURN_REQUESTED',
+      payload: {
+        module_key: 'inventory',
+        entity_type: 'APPROVAL_MEMO',
+        entity_id: memo.id,
+        entity_ref: memo.memo_no,
+        title: `Client Return Requested: ${memo.memo_no}`,
+        summary: `${customer.client_code || customer.full_name}: ${cleanReason}`,
+        deep_link: '/inventory?tab=SALES',
+      },
+      actor: { userId: actorId, full_name: customer.full_name },
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: `Return request logged for ${memo.memo_no}. The boutique team has been notified.`,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[requestClientMemoReturn Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to log return request', error: err.message });
+  } finally {
+    client.release();
+  }
+};
+
+export const reorderClientOrderToCart = async (req, res) => {
+  try {
+    await ensureStorefrontCustomerTables();
+    const ctx = await verifyClientMemoOwnership({ db: { query }, slug: req.params.slug, req });
+    if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ success: false, message: ctx.errorMessage });
+    const { customer } = ctx;
+    const reqItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (reqItems.length === 0) {
+      return res.status(400).json({ success: false, message: 'No items selected to reorder.' });
+    }
+
+    let addedCount = 0;
+    const unavailableSkus = [];
+
+    for (const raw of reqItems) {
+      const lookupId = String(raw.item_id || '').trim();
+      const lookupSku = String(raw.sku || '').trim().toUpperCase();
+      let invRes = null;
+      if (lookupId) {
+        invRes = await query(
+          `SELECT id, sku, name, current_stock FROM inventory_items WHERE shop_id = $1 AND id = $2 LIMIT 1`,
+          [customer.shop_id, lookupId]
+        );
+      }
+      if ((!invRes || invRes.rowCount === 0) && lookupSku) {
+        invRes = await query(
+          `SELECT id, sku, name, current_stock FROM inventory_items WHERE shop_id = $1 AND UPPER(TRIM(sku)) = $2 LIMIT 1`,
+          [customer.shop_id, lookupSku]
+        );
+      }
+
+      if (!invRes || invRes.rowCount === 0 || Number(invRes.rows[0].current_stock || 0) <= 0) {
+        unavailableSkus.push(lookupSku || raw.name || 'Item');
+        continue;
+      }
+
+      const item = invRes.rows[0];
+      const qty = Math.max(1, Math.min(Number(item.current_stock || 1), Math.round(Number(raw.quantity || 1))));
+      await query(
+        `INSERT INTO storefront_customer_carts (shop_id, customer_id, item_id, quantity, selected_variant, updated_at)
+         VALUES ($1, $2, $3, $4, $5, NOW())
+         ON CONFLICT (customer_id, item_id, selected_variant)
+         DO UPDATE SET quantity = storefront_customer_carts.quantity + EXCLUDED.quantity, updated_at = NOW()`,
+        [customer.shop_id, customer.id, item.id, qty, String(raw.selected_variant || '').trim()]
+      );
+      addedCount += 1;
+    }
+
+    const cart = await fetchCustomerCart(customer.id);
+    res.json({
+      success: true,
+      added_count: addedCount,
+      unavailable_skus: unavailableSkus,
+      cart,
+      message:
+        addedCount > 0
+          ? `Added ${addedCount} available piece(s) to your bag.${unavailableSkus.length > 0 ? ` Bespoke request available for: ${unavailableSkus.join(', ')}.` : ''}`
+          : `Pieces (${unavailableSkus.join(', ')}) are made-to-order right now — use Request Variation to reorder as bespoke.`,
+    });
+  } catch (err) {
+    console.error('[reorderClientOrderToCart Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to reorder items', error: err.message });
+  }
+};
+
+export const requestClientDesignVariation = async (req, res) => {
+  try {
+    await ensureStorefrontCustomerTables();
+    const { ensureDesignRequestTables } = await import('../inventory/designRequestsController.js');
+    await ensureDesignRequestTables();
+
+    const ctx = await verifyClientMemoOwnership({ db: { query }, slug: req.params.slug, req });
+    if (ctx.errorStatus) return res.status(ctx.errorStatus).json({ success: false, message: ctx.errorMessage });
+    const { customer } = ctx;
+
+    const {
+      base_sku_id = null,
+      base_sku = '',
+      title = '',
+      metal = '',
+      fineness = '',
+      color = '',
+      size = '',
+      is_stone_based = false,
+      design_brief = '',
+      reference_images = [],
+    } = req.body || {};
+
+    if (!String(design_brief || '').trim() && !String(title || '').trim()) {
+      return res.status(400).json({ success: false, message: 'Please describe the requested variation.' });
+    }
+
+    const cleanSku = String(base_sku || '').trim().toUpperCase();
+    let baseBom = null;
+    if (base_sku_id || cleanSku) {
+      const bomRes = await query(
+        `SELECT * FROM production_sku_boms
+         WHERE shop_id = $1 AND (id = $2 OR ($3 <> '' AND UPPER(TRIM(sku)) = $3))
+         LIMIT 1`,
+        [customer.shop_id, base_sku_id || '__none__', cleanSku]
+      );
+      if (bomRes.rowCount > 0) baseBom = bomRes.rows[0];
+    }
+
+    const requestType = baseBom ? 'VARIATION' : 'NEW_CLIENT';
+    const stoneBased = Boolean(is_stone_based || (Array.isArray(baseBom?.stone_bom) && baseBom.stone_bom.length > 0));
+    const stages = computeDesignPipelineStages({ request_type: requestType, is_stone_based: stoneBased });
+    const initialStage = stages[0];
+
+    const cntRes = await query(
+      `SELECT request_no FROM design_requests WHERE shop_id = $1`,
+      [customer.shop_id]
+    );
+    let seq = 1001;
+    const used = new Set((cntRes.rows || []).map((r) => String(r.request_no || '').toUpperCase()));
+    while (used.has(`DR-${seq}`)) seq += 1;
+    const requestNo = `DR-${seq}`;
+
+    const refList = (
+      Array.isArray(reference_images) && reference_images.length > 0
+        ? reference_images
+        : Array.isArray(baseBom?.images)
+        ? baseBom.images
+        : []
+    )
+      .filter(Boolean)
+      .slice(0, MAX_REFERENCE_IMAGES);
+
+    const actorId = `client-${customer.id}`;
+    const finalTitle =
+      String(title || '').trim() ||
+      (cleanSku ? `Variation on ${cleanSku}` : 'Client Custom Design Request');
+    const finalBrief = String(design_brief || finalTitle).trim();
+
+    // Also record a client-facing inquiry entry so Customer & Concierge share the timeline
+    const inqInsert = await query(
+      `INSERT INTO storefront_inquiries (shop_id, customer_id, customer_name, email, phone, subject, message, reference_image, status, created_by_id, created_by_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'NEW',$9,$10)
+       RETURNING id`,
+      [
+        customer.shop_id,
+        customer.id,
+        customer.full_name,
+        customer.email || '',
+        customer.phone || 'Portal Client',
+        finalTitle,
+        finalBrief,
+        refList[0] || '',
+        actorId,
+        customer.full_name,
+      ]
+    );
+    const inquiryId = inqInsert.rows[0]?.id ? String(inqInsert.rows[0].id) : null;
+
+    const drId = crypto.randomUUID();
+    const drInsert = await query(
+      `INSERT INTO design_requests (
+         id, shop_id, request_no, title, request_type, base_sku_id, base_sku,
+         client_id, client_code, client_name, source_inquiry_id,
+         is_stone_based, workflow_stages, current_stage, status,
+         category, metal, fineness, color, size, target_gross_wt, target_net_wt,
+         design_brief, reference_images, stone_specs,
+         created_by_id, created_by_name, updated_by_id, updated_by_name
+       ) VALUES (
+         $1,$2,$3,$4,$5,$6,$7,
+         $8,$9,$10,$11,
+         $12,$13::jsonb,$14,'IN_PROGRESS',
+         $15,$16,$17,$18,$19,$20,$21,
+         $22,$23::jsonb,$24::jsonb,
+         $25,$26,$25,$26
+       ) RETURNING *`,
+      [
+        drId,
+        customer.shop_id,
+        requestNo,
+        finalTitle,
+        requestType,
+        baseBom?.id || null,
+        baseBom?.sku || cleanSku || null,
+        customer.id,
+        customer.client_code || `CL-${1000 + Number(customer.id)}`,
+        customer.full_name,
+        inquiryId,
+        stoneBased,
+        JSON.stringify(stages),
+        initialStage,
+        baseBom?.category || 'Jewellery',
+        String(metal || baseBom?.metal || 'Gold').trim(),
+        String(fineness || baseBom?.fineness || '22K (916)').trim(),
+        String(color || baseBom?.color || 'Yellow').trim(),
+        String(size || baseBom?.size || '').trim(),
+        Number(baseBom?.gross_wt || 0),
+        Number(baseBom?.net_wt || 0),
+        finalBrief,
+        JSON.stringify(refList),
+        JSON.stringify(Array.isArray(baseBom?.stone_bom) ? baseBom.stone_bom : []),
+        actorId,
+        customer.full_name,
+      ]
+    );
+
+    await emitFmsDomainEvent({
+      shopId: customer.shop_id,
+      eventKey: `client-design-var-${drId}`,
+      eventType: 'DESIGN_PIPELINE_CREATED',
+      payload: {
+        module_key: 'inventory',
+        entity_type: 'DESIGN_REQUEST',
+        entity_id: drId,
+        entity_ref: requestNo,
+        category: requestType,
+        title: `Client Design Variation ${requestNo}`,
+        summary: `${customer.client_code || customer.full_name}: ${finalTitle}`,
+        deep_link: `/inventory?tab=DESIGN_MASTER&subtab=PIPELINE&req=${encodeURIComponent(drId)}`,
+      },
+      actor: { userId: actorId, full_name: customer.full_name },
+    }).catch(() => {});
+
+    res.status(201).json({
+      success: true,
+      message: `Variation request ${requestNo} sent directly to the Design Master pipeline.`,
+      design_request: sanitizeDesignRequestForClient(drInsert.rows[0]),
+    });
+  } catch (err) {
+    console.error('[requestClientDesignVariation Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to submit variation request', error: err.message });
   }
 };

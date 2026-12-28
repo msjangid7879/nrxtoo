@@ -20,10 +20,10 @@ export const ApprovalMemoModal = ({
   const eligibleOutItems = items.filter(
     (it) =>
       Number(it.current_stock || 0) > 0 &&
-      ['Jewellery', 'Stones'].includes(it.category)
+      ['Jewellery', 'Stones', 'Metals & Components'].includes(it.category)
   );
   const allOutItems = eligibleOutItems.length > 0 ? eligibleOutItems : items.filter((it) => Number(it.current_stock || 0) > 0);
-  const supplierCatalogItems = items.filter((it) => ['Jewellery', 'Stones'].includes(it.category));
+  const supplierCatalogItems = items.filter((it) => ['Jewellery', 'Stones', 'Metals & Components'].includes(it.category));
 
   const buildOutRow = (item) => ({
     inventory_item_id: item?.id || (allOutItems[0]?.id || ''),
@@ -59,6 +59,7 @@ export const ApprovalMemoModal = ({
 
   const [clients, setClients] = useState([]);
   const [clientId, setClientId] = useState('');
+  const [accountId, setAccountId] = useState('');
   const [clientCode, setClientCode] = useState('');
   const [partyName, setPartyName] = useState('');
   const [partyContact, setPartyContact] = useState('');
@@ -73,6 +74,7 @@ export const ApprovalMemoModal = ({
     if (!isOpen) return;
     setErrorMsg('');
     setClientId('');
+    setAccountId('');
     setClientCode('');
     setPartyName('');
     setPartyContact('');
@@ -142,7 +144,7 @@ export const ApprovalMemoModal = ({
       }
       if (isOutward) {
         if (!r.inventory_item_id) {
-          setErrorMsg('Select a Jewellery or Stone inventory item for every outward row.');
+          setErrorMsg('Select a Jewellery, Stone, or Metal inventory item for every outward row.');
           return;
         }
         const inv = items.find((x) => x.id === r.inventory_item_id);
@@ -164,6 +166,7 @@ export const ApprovalMemoModal = ({
           direction,
           due_date: dueDate || null,
           client_id: isOutward && clientId ? Number(clientId) : null,
+          account_id: isOutward && accountId ? accountId : null,
           client_code: isOutward ? clientCode : '',
           party_name: partyName.trim() || clientCode.trim(),
           party_contact: partyContact.trim(),
@@ -246,6 +249,7 @@ export const ApprovalMemoModal = ({
                       setClientId(cid);
                       const c = clients.find((x) => String(x.id) === cid);
                       if (c) {
+                        setAccountId(c.account_id || '');
                         setClientCode(c.client_code || `CL-${1000 + Number(c.id)}`);
                         setPartyName(c.full_name || c.client_code || '');
                         setPartyContact(c.phone || '');
@@ -266,6 +270,7 @@ export const ApprovalMemoModal = ({
                     value={canRevealClientNames ? partyName : clientCode || partyName}
                     onChange={(e) => {
                       setClientId('');
+                      setAccountId('');
                       setPartyName(e.target.value);
                     }}
                     placeholder="Or enter Client Ref / Code"

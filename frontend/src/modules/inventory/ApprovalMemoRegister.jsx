@@ -269,10 +269,23 @@ export const ApprovalMemoRegister = ({
                           );
                         })}
                       </td>
-                      <td className="py-3 px-4 align-top">
+                      <td className="py-3 px-4 align-top space-y-1">
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${meta.pillClass}`}>
                           {meta.label}
                         </span>
+                        {m.client_action_status === 'RETURN_REQUESTED' && (
+                          <div
+                            title={m.client_action_notes || 'Client requested return via Client Portal'}
+                            className="px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-semibold w-fit"
+                          >
+                            Client Return Requested
+                          </div>
+                        )}
+                        {m.client_action_status === 'APPROVED_TO_ORDER' && (
+                          <div className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold w-fit">
+                            Client Approved Order
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 align-top text-right font-mono">
                         <span className="font-semibold text-neutral-900">{m.pending_qty}</span>

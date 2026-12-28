@@ -103,12 +103,15 @@ export const DesignMasterPanel = ({
   const [previewImgIdx, setPreviewImgIdx] = useState(0);
 
   // Share Modal state
+  const [clientCodes, setClientCodes] = useState([]);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shareForm, setShareForm] = useState({
     title: 'Curated Jewellery Catalogue',
     visibilityMode: 'FULL',
     preset: '168',
     customExpiresAt: '',
+    clientId: '',
+    clientCode: '',
   });
   const [creatingShare, setCreatingShare] = useState(false);
   const [shareError, setShareError] = useState('');
@@ -131,12 +134,14 @@ export const DesignMasterPanel = ({
     dataInFlightRef.current = true;
     setLoading(true);
     try {
-      const [bomsRes, sharesRes] = await Promise.all([
+      const [bomsRes, sharesRes, clientsRes] = await Promise.all([
         apiRequest('/inventory/sku-boms'),
         apiRequest('/inventory/catalogue-shares'),
+        apiRequest('/inventory/client-codes').catch(() => ({ success: false, clients: [] })),
       ]);
       if (bomsRes.success) setDesigns(bomsRes.boms || []);
       if (sharesRes.success) setShares(sharesRes.shares || []);
+      if (clientsRes.success) setClientCodes(clientsRes.clients || []);
       setLoadError('');
       cooldownUntilRef.current = 0;
     } catch (err) {
@@ -293,6 +298,8 @@ export const DesignMasterPanel = ({
           maxPrice,
         },
         sku_ids: shareTargetDesigns.map((d) => d.id),
+        client_id: shareForm.clientId ? Number(shareForm.clientId) : null,
+        client_code: shareForm.clientCode || '',
       };
       if (shareForm.preset === 'custom') {
         payload.expires_at = new Date(shareForm.customExpiresAt).toISOString();
@@ -983,6 +990,30 @@ export const DesignMasterPanel = ({
                     onChange={(e) => setShareForm((p) => ({ ...p, title: e.target.value }))}
                     className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
                   />
+                </div>
+
+                <div>
+                  <label className="block font-medium text-neutral-700 mb-1">Map to Client Portal (Optional)</label>
+                  <select
+                    value={shareForm.clientId || ''}
+                    onChange={(e) => {
+                      const cid = e.target.value;
+                      const match = clientCodes.find((c) => String(c.id || c.client_id) === cid);
+                      setShareForm((p) => ({
+                        ...p,
+                        clientId: cid,
+                        clientCode: match?.client_code || '',
+                      }));
+                    }}
+                    className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-white"
+                  >
+                    <option value="">Public / Unassigned Token Link</option>
+                    {clientCodes.map((c) => (
+                      <option key={c.id || c.client_id} value={c.id || c.client_id}>
+                        {c.client_code} {c.label && c.label !== c.client_code ? `— ${c.label}` : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>
