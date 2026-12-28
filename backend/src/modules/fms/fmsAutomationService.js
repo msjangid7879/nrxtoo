@@ -115,6 +115,7 @@ export const ensureFmsAutomationTables = async () => {
   await query(`CREATE INDEX IF NOT EXISTS idx_fms_rules_shop_ev ON fms_automation_rules (shop_id, event_type)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_fms_notif_shop_date ON fms_notifications (shop_id, created_at DESC)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_fms_gate_shop_status ON fms_approval_gates (shop_id, status, created_at DESC)`);
+  await query(`CREATE INDEX IF NOT EXISTS idx_fms_gate_shop_date ON fms_approval_gates (shop_id, created_at DESC)`);
   await query(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_fms_gate_unique_pending
      ON fms_approval_gates (shop_id, event_type, entity_id, gate_type)

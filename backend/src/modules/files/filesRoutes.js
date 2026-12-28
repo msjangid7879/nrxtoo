@@ -1,7 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 import { authGuard } from '../../middleware/authGuard.js';
-import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
+import { requireTabPermission, requireAnyTabPermission, requireExportPermission } from '../../middleware/roleGuard.js';
 import {
   deleteShopFile,
   getExportManifest,
@@ -60,7 +60,7 @@ router.post(
 router.get('/config', requireTabPermission('files', '__ANY_READ__', 'read'), getFilesConfig);
 router.put('/config', requireTabPermission('files', 'settings', 'update'), updateFilesConfig);
 router.post('/test-gcs', requireTabPermission('files', 'settings', 'update'), testGcsConnectionHandler);
-router.get('/export-manifest', requireTabPermission('files', 'settings', 'read'), getExportManifest);
+router.get('/export-manifest', requireTabPermission('files', 'settings', 'read'), requireExportPermission(), getExportManifest);
 router.delete('/:id', requireTabPermission('files', 'all', 'delete'), deleteShopFile);
 
 export default router;

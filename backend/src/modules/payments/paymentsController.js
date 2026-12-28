@@ -122,7 +122,7 @@ export const ensurePaymentAndSubscriptionTables = async () => {
       id VARCHAR(36) PRIMARY KEY,
       shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
       order_id INTEGER REFERENCES storefront_orders(id) ON DELETE SET NULL,
-      customer_id INTEGER REFERENCES storefront_customers(id) ON DELETE SET NULL,
+      customer_id INTEGER,
       razorpay_order_id VARCHAR(120),
       razorpay_payment_id VARCHAR(120),
       razorpay_signature TEXT,

@@ -305,7 +305,7 @@ export const listApprovalMemos = async (req, res) => {
     let sql = `
       SELECT m.*, sc.client_code AS resolved_client_code
       FROM approval_memos m
-      LEFT JOIN storefront_customers sc ON sc.id = m.client_id AND sc.shop_id = m.shop_id
+      LEFT JOIN shop_accounts sc ON sc.client_id = m.client_id AND sc.shop_id = m.shop_id
       WHERE m.shop_id = $1
     `;
     const params = [shopId];
@@ -434,7 +434,7 @@ export const createApprovalMemo = async (req, res) => {
 
     if (cleanDir === 'OUTWARD' && resolvedClientId) {
       const custRes = await client.query(
-        `SELECT id, full_name, phone, client_code FROM storefront_customers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        `SELECT client_id AS id, account_name AS full_name, mobile AS phone, client_code FROM shop_accounts WHERE client_id = $1 AND shop_id = $2 LIMIT 1`,
         [resolvedClientId, shopId]
       );
       if (custRes.rowCount > 0) {

@@ -36,8 +36,17 @@ export const SHARE_VISIBILITY_MODES = [
 
 export const VALID_SHARE_VISIBILITY_SET = new Set(SHARE_VISIBILITY_MODES.map((m) => m.key));
 
+const SHARE_VISIBILITY_ALIASES = {
+  IMAGES_ONLY: 'IMAGES_ONLY',
+  IMAGES_WEIGHTS_STONES: 'IMAGES_WEIGHTS_STONES',
+  WEIGHTS_STONES: 'IMAGES_WEIGHTS_STONES',
+  FULL: 'FULL',
+  WITH_PRICING: 'FULL',
+};
+
 export const normalizeShareVisibilityMode = (mode) => {
   const clean = String(mode || 'FULL').trim().toUpperCase();
+  if (SHARE_VISIBILITY_ALIASES[clean]) return SHARE_VISIBILITY_ALIASES[clean];
   return VALID_SHARE_VISIBILITY_SET.has(clean) ? clean : 'FULL';
 };
 

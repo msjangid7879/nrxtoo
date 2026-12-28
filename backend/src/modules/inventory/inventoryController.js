@@ -3,7 +3,13 @@ import { ensureInventoryOpsTables } from './inventoryOpsController.js';
 import { ensureSkuBomTables } from './skuBomController.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
 import { emitFmsDomainEvent } from '../fms/fmsAutomationService.js';
-import { checkTabPermission } from '../../config/modulePermissionsConfig.js';
+import {
+  checkLocationScope,
+  checkTabPermission,
+  getEffectiveSecurityControls,
+  redactCostingAndValuation,
+} from '../../config/modulePermissionsConfig.js';
+import { enforceBackdateWindow } from '../../middleware/roleGuard.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 const hasCategoryPermission = (user, category, action = 'view') => {
@@ -84,8 +90,12 @@ export const getInventoryItems = async (req, res) => {
     const result = await query(sql, params);
     const canSeeNames = isClientPiiAuthorized(req.user);
     const filteredRows = (result.rows || [])
-      .filter((row) => hasCategoryPermission(req.user, row.category, 'view'))
-      .map((row) => maskClientNameForRole(row, canSeeNames));
+      .filter(
+        (row) =>
+          hasCategoryPermission(req.user, row.category, 'view') &&
+          checkLocationScope({ user: req.user, location: row.vault_location || 'MAIN_VAULT' })
+      )
+      .map((row) => redactCostingAndValuation(maskClientNameForRole(row, canSeeNames), req.user));
 
     res.json({
       success: true,
@@ -102,6 +112,8 @@ export const getInventoryItems = async (req, res) => {
 export const getInventoryStats = async (req, res) => {
   try {
     const shopId = req.shopId;
+    const controls = getEffectiveSecurityControls(req.user);
+    const hasLocFilter = Array.isArray(controls.assigned_locations) && controls.assigned_locations.length > 0;
 
     const statsResult = await query(
       `SELECT 
@@ -115,8 +127,9 @@ export const getInventoryStats = async (req, res) => {
         COALESCE(SUM(current_stock * cost_price), 0) as total_cost_valuation,
         COALESCE(SUM(current_stock), 0) as total_units
        FROM inventory_items 
-       WHERE shop_id = $1`,
-      [shopId]
+       WHERE shop_id = $1
+         ${hasLocFilter ? "AND UPPER(COALESCE(vault_location, 'MAIN_VAULT')) = ANY($2::text[])" : ''}`,
+      hasLocFilter ? [shopId, controls.assigned_locations] : [shopId]
     );
 
     const s = statsResult.rows[0];
@@ -129,9 +142,11 @@ export const getInventoryStats = async (req, res) => {
         low_stock_count: parseInt(s.low_stock_count, 10),
         out_of_stock_count: parseInt(s.out_of_stock_count, 10),
         on_approval_count: parseInt(s.on_approval_count || 0, 10),
-        total_valuation: parseFloat(s.total_valuation),
-        total_cost_valuation: parseFloat(s.total_cost_valuation),
+        total_valuation: controls.hide_valuation ? null : parseFloat(s.total_valuation),
+        total_cost_valuation: controls.hide_costing ? null : parseFloat(s.total_cost_valuation),
         total_units: parseFloat(s.total_units),
+        costing_hidden: Boolean(controls.hide_costing),
+        valuation_hidden: Boolean(controls.hide_valuation),
       },
     });
   } catch (err) {
@@ -156,6 +171,13 @@ export const getInventoryItemById = async (req, res) => {
         message: `Access denied: Missing 'read' permission for '${result.rows[0].category}'.`,
       });
     }
+    if (!checkLocationScope({ user: req.user, location: result.rows[0].vault_location || 'MAIN_VAULT' })) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Access denied: Item vault '${result.rows[0].vault_location || 'MAIN_VAULT'}' is outside your assigned location scope.`,
+      });
+    }
 
     const txnRes = await query(
       `SELECT id, transaction_type, quantity, unit_price, total_amount, invoice_no, origin_type, origin_ref, origin_job_no, notes, transaction_date
@@ -169,8 +191,8 @@ export const getInventoryItemById = async (req, res) => {
     const canSeeNames = isClientPiiAuthorized(req.user);
     res.json({
       success: true,
-      item: maskClientNameForRole(result.rows[0], canSeeNames),
-      movements: txnRes.rows || [],
+      item: redactCostingAndValuation(maskClientNameForRole(result.rows[0], canSeeNames), req.user),
+      movements: (txnRes.rows || []).map((m) => redactCostingAndValuation(m, req.user)),
     });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to fetch item', error: err.message });
@@ -218,6 +240,14 @@ export const createInventoryItem = async (req, res) => {
       return res.status(403).json({
         success: false,
         message: `Access denied: Missing 'create' permission for '${category}' items.`,
+      });
+    }
+    const targetVault = req.body?.vault_location || 'MAIN_VAULT';
+    if (!checkLocationScope({ user: req.user, location: targetVault })) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Access denied: You do not have write permission for vault '${targetVault}'.`,
       });
     }
 
@@ -451,6 +481,21 @@ export const updateInventoryItem = async (req, res) => {
         message: `Access denied: Missing 'update' permission for '${existingResult.rows[0].category}' items.`,
       });
     }
+    const existingVault = existingResult.rows[0].vault_location || 'MAIN_VAULT';
+    const nextVault = req.body?.vault_location || existingVault;
+    if (
+      !checkLocationScope({ user: req.user, location: existingVault }) ||
+      !checkLocationScope({ user: req.user, location: nextVault })
+    ) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Access denied: Vault '${nextVault}' is outside your assigned location scope.`,
+      });
+    }
+    if (!enforceBackdateWindow(req.user, existingResult.rows[0].created_at, res)) {
+      return;
+    }
 
     const curStock = current_stock !== undefined ? parseFloat(current_stock) : parseFloat(existingResult.rows[0].current_stock);
     const minStock = minimum_stock !== undefined ? parseFloat(minimum_stock) : parseFloat(existingResult.rows[0].minimum_stock);
@@ -596,7 +641,7 @@ export const deleteInventoryItem = async (req, res) => {
     const { id } = req.params;
     const shopId = req.shopId;
 
-    const existing = await query(`SELECT id, category FROM inventory_items WHERE id = $1 AND shop_id = $2`, [id, shopId]);
+    const existing = await query(`SELECT id, category, vault_location, created_at FROM inventory_items WHERE id = $1 AND shop_id = $2`, [id, shopId]);
     if (existing.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Item not found' });
     }
@@ -605,6 +650,16 @@ export const deleteInventoryItem = async (req, res) => {
         success: false,
         message: `Access denied: Missing 'delete' permission for '${existing.rows[0].category}' items.`,
       });
+    }
+    if (!checkLocationScope({ user: req.user, location: existing.rows[0].vault_location || 'MAIN_VAULT' })) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Access denied: Item vault '${existing.rows[0].vault_location || 'MAIN_VAULT'}' is outside your assigned location scope.`,
+      });
+    }
+    if (!enforceBackdateWindow(req.user, existing.rows[0].created_at, res)) {
+      return;
     }
 
     await query(`DELETE FROM inventory_items WHERE id = $1 AND shop_id = $2`, [id, shopId]);

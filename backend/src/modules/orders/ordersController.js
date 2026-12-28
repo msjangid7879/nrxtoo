@@ -6,6 +6,8 @@ import { ensureStorefrontCustomerTables } from '../storefront/storefrontCustomer
 import { computeOrderTotals } from '../../utils/orderCalculations.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
 import { emitFmsDomainEvent, findMatchingApprovalRules } from '../fms/fmsAutomationService.js';
+import { checkBackdateEditWindow, checkLocationScope, redactCostingAndValuation } from '../../config/modulePermissionsConfig.js';
+import { enforceBackdateWindow } from '../../middleware/roleGuard.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let orderTablesExtended = false;
@@ -117,10 +119,10 @@ export const getOrdersBootstrap = async (req, res) => {
     const [seqInfo, customersRes, cartsRes, bomsRes, invRes, ordersRes] = await Promise.all([
       computeNextSequentialOrderNo(shopId),
       query(
-        `SELECT id, client_code, full_name, phone, email, city, preference
-         FROM storefront_customers
-         WHERE shop_id = $1
-         ORDER BY client_code ASC NULLS LAST, full_name ASC`,
+        `SELECT client_id AS id, client_code, account_name AS full_name, mobile AS phone, email, billing_city AS city, preference
+         FROM shop_accounts
+         WHERE shop_id = $1 AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         ORDER BY client_code ASC NULLS LAST, account_name ASC`,
         [shopId]
       ),
       query(
@@ -219,7 +221,9 @@ export const listOrders = async (req, res) => {
       `SELECT * FROM production_orders WHERE ${where.join(' AND ')} ORDER BY created_at DESC`,
       params
     );
-    const orders = await hydrateOrdersWithItems(shopId, ordRes.rows || [], canSeeNames);
+    const orders = (await hydrateOrdersWithItems(shopId, ordRes.rows || [], canSeeNames)).map((ord) =>
+      redactCostingAndValuation(ord, req.user)
+    );
     res.json({ success: true, can_view_names: canSeeNames, orders });
   } catch (err) {
     console.error('[listOrders Error]:', err);
@@ -239,7 +243,7 @@ export const getOrderById = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
     const [hydrated] = await hydrateOrdersWithItems(req.shopId, ordRes.rows, canSeeNames);
-    res.json({ success: true, can_view_names: canSeeNames, order: hydrated });
+    res.json({ success: true, can_view_names: canSeeNames, order: redactCostingAndValuation(hydrated, req.user) });
   } catch (err) {
     console.error('[getOrderById Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to load order details', error: err.message });
@@ -303,13 +307,13 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
       resolvedClientName = 'Stock';
     } else if (resolvedClientId || resolvedClientCode || resolvedClientName) {
       const custRes = await dbExec(
-        `SELECT id, client_code, full_name
-         FROM storefront_customers
+        `SELECT client_id AS id, client_code, account_name AS full_name
+         FROM shop_accounts
          WHERE shop_id = $1
            AND (
-             ($2 > 0 AND id = $2)
+             ($2 > 0 AND client_id = $2)
              OR ($3 <> '' AND UPPER(COALESCE(client_code, '')) = UPPER($3))
-             OR ($4 <> '' AND LOWER(TRIM(full_name)) = LOWER($4))
+             OR ($4 <> '' AND LOWER(TRIM(account_name)) = LOWER($4))
            )
          LIMIT 1`,
         [shopId, resolvedClientId || 0, resolvedClientCode, resolvedClientName]
@@ -616,6 +620,25 @@ export const createOrderEndpoint = async (req, res) => {
 
 export const updateOrderEndpoint = async (req, res) => {
   try {
+    await ensureExtendedOrderTables();
+    const curOrd = await query(
+      `SELECT id, created_at, order_date, location_vault FROM production_orders WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+      [req.params.id, req.shopId]
+    );
+    if (curOrd.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+    const targetLoc = req.body?.location_vault || curOrd.rows[0].location_vault || 'MAIN_VAULT';
+    if (!checkLocationScope({ user: req.user, location: targetLoc })) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Access denied: Location/Vault '${targetLoc}' is outside your assigned location scope.`,
+      });
+    }
+    if (!enforceBackdateWindow(req.user, curOrd.rows[0].order_date || curOrd.rows[0].created_at, res)) {
+      return;
+    }
     const result = await saveJewelleryOrder({
       shopId: req.shopId,
       body: req.body || {},
@@ -638,12 +661,24 @@ export const deleteOrderEndpoint = async (req, res) => {
     await ensureExtendedOrderTables();
     await client.query('BEGIN');
     const ordRes = await client.query(
-      `SELECT id, order_no FROM production_orders WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      `SELECT id, order_no, created_at, order_date FROM production_orders WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
       [req.params.id, req.shopId]
     );
     if (ordRes.rowCount === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+    const bdChk = checkBackdateEditWindow({
+      user: req.user,
+      recordDate: ordRes.rows[0].order_date || ordRes.rows[0].created_at,
+    });
+    if (!bdChk.allowed) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_EDIT_WINDOW',
+        message: bdChk.reason,
+      });
     }
 
     const jobsRes = await client.query(

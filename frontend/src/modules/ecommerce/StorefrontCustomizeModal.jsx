@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X, Save, Layout, Image, SlidersHorizontal, Share2 } from 'lucide-react';
+import { X, Save, Layout, Image, SlidersHorizontal, Share2, Upload, FolderOpen } from 'lucide-react';
 import { apiRequest } from '../../services/api';
 import { resolveImageUrl } from '../../utils/imageUrl';
+import { uploadShopFile } from '../../utils/filesService';
+import { FilePickerModal } from '../../components/FilePickerModal';
 
 const DEFAULT_CONFIG = {
   nav_mode: 'item_group',
@@ -27,6 +29,8 @@ const DEFAULT_CONFIG = {
 export default function StorefrontCustomizeModal({ isOpen, onClose, initialConfig, onSaved }) {
   const [config, setConfig] = useState(DEFAULT_CONFIG);
   const [saving, setSaving] = useState(false);
+  const [uploadingHero, setUploadingHero] = useState(false);
+  const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -220,14 +224,71 @@ export default function StorefrontCustomizeModal({ isOpen, onClose, initialConfi
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-neutral-700 mb-1">Hero Image URL (optional)</label>
-                  <input
-                    type="url"
-                    placeholder="https://..."
-                    value={config.hero_image_url}
-                    onChange={(e) => updateField('hero_image_url', e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-neutral-200 rounded-lg focus:outline-none focus:border-amber-700"
-                  />
+                  <label className="block text-xs font-medium text-neutral-700 mb-1.5">Hero Image (optional)</label>
+                  <div className="flex flex-wrap items-center gap-3 p-3 rounded-xl border border-neutral-200 bg-neutral-50">
+                    {config.hero_image_url ? (
+                      <div className="w-16 h-12 rounded-lg border border-neutral-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
+                        <img
+                          src={resolveImageUrl(config.hero_image_url)}
+                          alt="Hero preview"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    ) : (
+                      <div className="w-16 h-12 rounded-lg border border-dashed border-neutral-300 bg-white flex items-center justify-center text-[10px] text-neutral-400 shrink-0">
+                        No image
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-amber-700" />
+                        <span>{uploadingHero ? 'Uploading...' : 'Upload Image'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={uploadingHero}
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            setUploadingHero(true);
+                            setError('');
+                            try {
+                              const uploaded = await uploadShopFile({
+                                file,
+                                module: 'branding',
+                                entityRef: 'storefront-hero',
+                              });
+                              updateField('hero_image_url', uploaded.url || uploaded.stored_key || '');
+                            } catch (err) {
+                              setError(err.message || 'Hero image upload failed');
+                            } finally {
+                              setUploadingHero(false);
+                            }
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setFilePickerOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Files</span>
+                      </button>
+                      {config.hero_image_url && (
+                        <button
+                          type="button"
+                          onClick={() => updateField('hero_image_url', '')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-medium text-red-700 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -329,6 +390,18 @@ export default function StorefrontCustomizeModal({ isOpen, onClose, initialConfi
           </button>
         </div>
       </div>
+
+      <FilePickerModal
+        isOpen={filePickerOpen}
+        onClose={() => setFilePickerOpen(false)}
+        onSelect={(url) => {
+          updateField('hero_image_url', url || '');
+          setFilePickerOpen(false);
+        }}
+        module="branding"
+        entityRef="storefront-hero"
+        title="Select Storefront Hero Image"
+      />
     </div>
   );
 }

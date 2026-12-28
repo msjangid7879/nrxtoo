@@ -148,6 +148,11 @@ export const buildAccountingVouchers = ({
 
   const voucherMap = new Map();
   const autoReturnNotes = [];
+  const explicitReturnTxIds = new Set(
+    (accountingNotes || [])
+      .filter((n) => Boolean(n.is_return_note) && n.source_tx_id)
+      .map((n) => String(n.source_tx_id))
+  );
 
   for (const t of stockTransactions || []) {
     const txType = String(t.transaction_type || '').toUpperCase();
@@ -260,7 +265,7 @@ export const buildAccountingVouchers = ({
       line_total_with_gst: gstSplit.total,
     });
 
-    if (isSale && retQty > 0) {
+    if (isSale && retQty > 0 && !explicitReturnTxIds.has(String(t.id))) {
       const retTaxable = round2(retQty * Number(t.unit_price || 0));
       const retSplit = computeGstSplit({
         taxableAmount: retTaxable,
@@ -364,11 +369,12 @@ export const buildAccountingVouchers = ({
     const paidTotal = isZero ? 0 : round2(Number(n.paid_amount || 0) + extraPaid);
     const bal = isZero ? 0 : round2(Math.max(0, total - paidTotal));
 
+    const isReturnNote = Boolean(n.is_return_note);
     vouchers.push({
       id: n.id,
       ref: n.note_no,
       voucher_kind: kind,
-      type_label: kind === 'CREDIT_NOTE' ? 'Credit Note' : 'Debit Note',
+      type_label: isReturnNote ? 'Credit Note (Sale Return)' : kind === 'CREDIT_NOTE' ? 'Credit Note' : 'Debit Note',
       transaction_type: kind,
       party_type: partyType,
       party_key: normalizePartyKey({
@@ -420,8 +426,9 @@ export const buildAccountingVouchers = ({
         },
       ],
       source_table: 'accounting_notes',
-      affects_revenue: true,
-      is_return_note: false,
+      affects_revenue: !isReturnNote,
+      is_return_note: isReturnNote,
+      source_tx_id: n.source_tx_id || null,
       notes: n.reason || '',
     });
   }

@@ -12,11 +12,10 @@ import {
   saveCustomerCartOffer,
   createOrderFromCustomerCart,
   getEcommerceDashboardOverview,
-  createUnifiedClient,
-  updateUnifiedClient,
   updateClientCredentials,
   getClientPassport,
 } from '../storefront/storefrontCustomerController.js';
+import { saveClientAccount } from '../accounts/accountsController.js';
 import {
   listShopFamilyEmployees,
   upsertShopFamilyEmployee,
@@ -58,11 +57,12 @@ router.get(
     { moduleKey: 'clients', tabKey: 'catalogues', action: 'read' },
     { moduleKey: 'ecommerce', tabKey: 'orders', action: 'read' },
     { moduleKey: 'inventory', tabKey: 'SALES', action: 'create' },
+    { moduleKey: 'admin', tabKey: 'accounts', action: 'read' },
   ]),
   getShopStorefrontCustomers
 );
-router.post('/current/clients', requireTabPermission('clients', 'clients', 'create'), createUnifiedClient);
-router.put('/current/clients/:customerId', requireTabPermission('clients', 'clients', 'update'), updateUnifiedClient);
+router.post('/current/clients', requireTabPermission('clients', 'clients', 'create'), saveClientAccount);
+router.put('/current/clients/:id', requireTabPermission('clients', 'clients', 'update'), saveClientAccount);
 router.put('/current/clients/:customerId/credentials', requireTabPermission('clients', 'clients', 'update'), updateClientCredentials);
 router.get('/current/clients/:customerId/passport', requireTabPermission('clients', 'passport', 'read'), getClientPassport);
 router.get(

@@ -52,7 +52,11 @@ import {
   returnApprovalItems,
 } from './approvalMemoController.js';
 import { authGuard } from '../../middleware/authGuard.js';
-import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
+import {
+  requireTabPermission,
+  requireAnyTabPermission,
+  requireVoucherPermission,
+} from '../../middleware/roleGuard.js';
 
 const router = Router();
 
@@ -92,12 +96,12 @@ router.post(
   ]),
   returnToolFromDepartment
 );
-router.get('/audits', requireTabPermission('inventory', 'STOCK_AUDIT', 'read'), listAuditSessions);
-router.post('/audits', requireTabPermission('inventory', 'STOCK_AUDIT', 'create'), createAuditSession);
-router.get('/transfers', requireTabPermission('inventory', 'VAULT_TRANSFERS', 'read'), listVaultTransfers);
-router.post('/transfers', requireTabPermission('inventory', 'VAULT_TRANSFERS', 'create'), createVaultTransfer);
-router.get('/old-gold', requireTabPermission('inventory', 'OLD_GOLD', 'read'), listOldGoldIntake);
-router.post('/old-gold', requireTabPermission('inventory', 'OLD_GOLD', 'create'), createOldGoldIntake);
+router.get('/audits', requireTabPermission('inventory', 'STOCK_AUDIT', 'read'), requireVoucherPermission('STOCK_AUDIT_SESSION', 'read'), listAuditSessions);
+router.post('/audits', requireTabPermission('inventory', 'STOCK_AUDIT', 'create'), requireVoucherPermission('STOCK_AUDIT_SESSION', 'create'), createAuditSession);
+router.get('/transfers', requireTabPermission('inventory', 'VAULT_TRANSFERS', 'read'), requireVoucherPermission('VAULT_TRANSFER', 'read'), listVaultTransfers);
+router.post('/transfers', requireTabPermission('inventory', 'VAULT_TRANSFERS', 'create'), requireVoucherPermission('VAULT_TRANSFER', 'create'), createVaultTransfer);
+router.get('/old-gold', requireTabPermission('inventory', 'OLD_GOLD', 'read'), requireVoucherPermission('OLD_GOLD_VOUCHER', 'read'), listOldGoldIntake);
+router.post('/old-gold', requireTabPermission('inventory', 'OLD_GOLD', 'create'), requireVoucherPermission('OLD_GOLD_VOUCHER', 'create'), createOldGoldIntake);
 router.patch('/old-gold/:id/status', requireTabPermission('inventory', 'OLD_GOLD', 'update'), updateOldGoldStatus);
 router.get(
   '/sku-boms',
@@ -209,6 +213,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'Stones', action: 'update' },
     { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
   ]),
+  requireVoucherPermission((req) => (String(req.body?.direction || '').toUpperCase() === 'INWARD' ? 'APPROVAL_MEMO_IN' : 'APPROVAL_MEMO_OUT'), 'create'),
   createApprovalMemo
 );
 router.post(
@@ -217,6 +222,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'SALES', action: 'create' },
     { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
   ]),
+  requireVoucherPermission('SALE_INVOICE', 'create'),
   convertOutwardMemoToSale
 );
 router.post(
@@ -225,6 +231,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'create' },
     { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
   ]),
+  requireVoucherPermission('PURCHASE_BILL', 'create'),
   convertInwardApprovalsToPurchase
 );
 router.post(
@@ -233,6 +240,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'create' },
     { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
   ]),
+  requireVoucherPermission('PURCHASE_BILL', 'create'),
   convertInwardApprovalsToPurchase
 );
 router.post(

@@ -70,7 +70,7 @@ const STATUS_LABEL = {
 
 export const AccountingModulePage = () => {
   const { activeShop } = useAuth();
-  const { isAdmin, canTab } = useModulePermissions('accounting');
+  const { isAdmin, canTab, canPrint, canExport, allowDataExport } = useModulePermissions('accounting');
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -1373,24 +1373,28 @@ export const AccountingModulePage = () => {
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={hsnRows.length === 0}
-                  onClick={handlePrintHsnSchedule}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-neutral-200 hover:bg-neutral-50 text-neutral-700 text-xs font-medium rounded-xl disabled:opacity-40 cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={hsnRows.length === 0}
-                  onClick={handleDownloadHsnCsv}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl disabled:opacity-40 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>CSV / Excel</span>
-                </button>
+                {canPrint('hsn') && (
+                  <button
+                    type="button"
+                    disabled={hsnRows.length === 0}
+                    onClick={handlePrintHsnSchedule}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-neutral-200 hover:bg-neutral-50 text-neutral-700 text-xs font-medium rounded-xl disabled:opacity-40 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Print</span>
+                  </button>
+                )}
+                {allowDataExport && canExport('gst_hsn_report') && (
+                  <button
+                    type="button"
+                    disabled={hsnRows.length === 0}
+                    onClick={handleDownloadHsnCsv}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium rounded-xl disabled:opacity-40 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>CSV / Excel</span>
+                  </button>
+                )}
               </div>
             </div>
 

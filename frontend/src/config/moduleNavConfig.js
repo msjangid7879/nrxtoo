@@ -28,6 +28,7 @@ import {
   ShieldCheck,
   KeyRound,
   Database,
+  BookUser,
   FolderOpen,
   Image,
   Factory,
@@ -145,6 +146,7 @@ export const MODULE_NAV_CONFIG = {
     { id: 'users', label: 'Users & Roles', icon: Users },
     { id: 'permissions', label: 'Granular Permissions', icon: KeyRound },
     { id: 'masters', label: 'Masters Registry', icon: Database },
+    { id: 'accounts', label: 'Account Master', icon: BookUser },
     { id: 'modules', label: 'Module Visibility', icon: ShieldCheck },
   ],
   files: [

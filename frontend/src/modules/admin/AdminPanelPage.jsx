@@ -1,20 +1,12 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   ShieldCheck,
-  UserPlus,
   Users,
-  Sliders,
   ToggleLeft,
   ToggleRight,
-  Edit3,
-  Trash2,
-  Check,
   Building2,
   X,
-  ChevronDown,
-  ChevronRight,
-  Lock,
-  ShieldAlert,
   CreditCard,
   KeyRound,
   CheckCircle2,
@@ -22,26 +14,12 @@ import {
   HardDrive,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
-import {
-  MODULE_PERMISSIONS_REGISTRY,
-  applyMasterFlagWithCoupling,
-  applyTabFlagWithCoupling,
-  buildRolePresetMatrix,
-  clearModuleAccess,
-  clearModuleMastersAccess,
-  deriveLegacyPermissionsFromMatrix,
-  getModuleMasterTypes,
-  normalizeMatrixWithRegistry,
-  setModuleFullAccess,
-  setModuleMastersFullAccess,
-  setModuleMastersReadAll,
-  setModuleReadAll,
-  toggleModuleSpecialFlag,
-} from '../../config/modulePermissionsConfig.js';
 import { MastersManagerPanel } from '../../components/MastersManagerPanel.jsx';
+import { AccountMasterPanel } from './AccountMasterPanel.jsx';
+import { UserMasterPermissionsPanel } from './UserMasterPermissionsPanel.jsx';
+import { useModulePermissions } from '../../hooks/usePermission.js';
 import {
   ALL_BUNDLE_DISCOUNT_PCT,
   DEFAULT_STORAGE_TIERS,
@@ -53,40 +31,24 @@ import {
 import { apiRequest } from '../../services/api.js';
 import { launchRazorpayCheckout } from '../../utils/razorpayCheckout.js';
 import { ShopProfileModal } from '../inventory/ShopProfileModal.jsx';
-import { AuditBadge } from '../../components/AuditBadge.jsx';
 
 export const AdminPanelPage = () => {
   const { user, activeShop, refreshUserProfile } = useAuth();
+  const { canTab } = useModulePermissions('admin');
+  const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState('users');
 
-  const [users, setUsers] = useState([]);
-  const [roleTemplates, setRoleTemplates] = useState({});
+  useEffect(() => {
+    const urlTab = searchParams.get('tab');
+    if (urlTab && ['users', 'permissions', 'masters', 'accounts', 'modules'].includes(urlTab)) {
+      setActiveTab(urlTab);
+    }
+  }, [searchParams]);
+
+  const [usersCount, setUsersCount] = useState(0);
   const [shopModules, setShopModules] = useState([]);
   const [modulePricing, setModulePricing] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState(null);
-
-  // Selected user for Permissions Matrix tab
-  const [selectedUserId, setSelectedUserId] = useState(null);
-  const [editingMatrix, setEditingMatrix] = useState(() => buildRolePresetMatrix('STAFF', []));
-  const [expandedModules, setExpandedModules] = useState({ inventory: true, clients: true });
-  const [savingPerms, setSavingPerms] = useState(false);
-  const [savingRoleTpl, setSavingRoleTpl] = useState(false);
-
-  // Add / Edit User Modal
-  const [isUserModalOpen, setIsUserModalOpen] = useState(false);
-  const [editingUser, setEditingUser] = useState(null);
-  const [userForm, setUserForm] = useState({
-    full_name: '',
-    user_id: '',
-    email: '',
-    password: '',
-    role: 'STAFF',
-    hr_level: 'NONE',
-    designation: '',
-    phone: '',
-    is_active: true,
-  });
 
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
 
@@ -219,36 +181,23 @@ export const AdminPanelPage = () => {
   };
 
   const loadAdminData = async () => {
-    setLoading(true);
     try {
       const [usersRes, shopRes] = await Promise.all([
-        apiRequest('/users'),
-        apiRequest('/shops/current'),
+        canTab('users', 'read') || canTab('permissions', 'read')
+          ? apiRequest('/users').catch(() => ({ success: false }))
+          : Promise.resolve({ success: false }),
+        apiRequest('/shops/current').catch(() => ({ success: false })),
       ]);
 
-      if (usersRes.success) {
-        const fetchedUsers = usersRes.users || [];
-        setUsers(fetchedUsers);
-        setRoleTemplates(usersRes.role_templates || {});
-        if (fetchedUsers.length > 0 && !selectedUserId) {
-          const first = fetchedUsers[0];
-          setSelectedUserId(first.id);
-          setEditingMatrix(normalizeMatrixWithRegistry(first.tab_permissions, first.role, first.permissions || []));
-        } else if (selectedUserId) {
-          const current = fetchedUsers.find((u) => u.id === selectedUserId);
-          if (current) {
-            setEditingMatrix(normalizeMatrixWithRegistry(current.tab_permissions, current.role, current.permissions || []));
-          }
-        }
+      if (usersRes?.success) {
+        setUsersCount((usersRes.users || []).length);
       }
 
-      if (shopRes.success) {
+      if (shopRes?.success) {
         setShopModules(shopRes.modules || []);
       }
     } catch (err) {
       showFeedback(err.message || 'Failed to load admin settings', 'error');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -261,148 +210,6 @@ export const AdminPanelPage = () => {
       })
       .catch(() => {});
   }, []);
-
-  const handleSelectUserForPerms = (u) => {
-    setSelectedUserId(u.id);
-    setEditingMatrix(normalizeMatrixWithRegistry(u.tab_permissions, u.role, u.permissions || []));
-  };
-
-  const handleApplyRolePreset = (roleName) => {
-    const savedTpl = roleTemplates[roleName];
-    if (savedTpl) {
-      setEditingMatrix(normalizeMatrixWithRegistry(savedTpl, roleName, []));
-    } else {
-      setEditingMatrix(buildRolePresetMatrix(roleName, []));
-    }
-  };
-
-  const handleSavePermissions = async () => {
-    if (!selectedUserId) return;
-    setSavingPerms(true);
-    try {
-      const legacyPerms = deriveLegacyPermissionsFromMatrix(editingMatrix);
-      await apiRequest(`/users/${selectedUserId}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          tab_permissions: editingMatrix,
-          permissions: legacyPerms,
-        }),
-      });
-      if (selectedUserId === user?.id) {
-        await refreshUserProfile();
-      }
-      showFeedback('Granular tab permissions updated and enforced.');
-      await loadAdminData();
-    } catch (err) {
-      showFeedback(err.message || 'Failed to save permissions', 'error');
-    } finally {
-      setSavingPerms(false);
-    }
-  };
-
-  const handleSaveRoleTemplate = async (applyToAllRoleUsers = false) => {
-    if (!selectedPermUser) return;
-    setSavingRoleTpl(true);
-    try {
-      const res = await apiRequest('/users/role-templates', {
-        method: 'PUT',
-        body: JSON.stringify({
-          role: selectedPermUser.role,
-          tab_permissions: editingMatrix,
-          apply_to_users: applyToAllRoleUsers,
-        }),
-      });
-      showFeedback(res.message || `Saved ${selectedPermUser.role} template.`);
-      await loadAdminData();
-    } catch (err) {
-      showFeedback(err.message || 'Failed to save role template', 'error');
-    } finally {
-      setSavingRoleTpl(false);
-    }
-  };
-
-  const openCreateModal = () => {
-    setEditingUser(null);
-    setUserForm({
-      full_name: '',
-      user_id: '',
-      email: '',
-      password: '',
-      role: 'STAFF',
-      hr_level: 'NONE',
-      designation: '',
-      phone: '',
-      is_active: true,
-    });
-    setIsUserModalOpen(true);
-  };
-
-  const openEditModal = (u) => {
-    setEditingUser(u);
-    setUserForm({
-      full_name: u.full_name || '',
-      user_id: u.user_id || '',
-      email: u.email || '',
-      password: '',
-      role: u.role || 'STAFF',
-      hr_level: u.hr_level || 'NONE',
-      designation: u.designation || '',
-      phone: u.phone || '',
-      is_active: u.is_active !== false,
-    });
-    setIsUserModalOpen(true);
-  };
-
-  const handleSaveUser = async (e) => {
-    e.preventDefault();
-    try {
-      if (editingUser) {
-        const payload = {
-          full_name: userForm.full_name,
-          email: userForm.email,
-          role: userForm.role,
-          hr_level: userForm.hr_level,
-          designation: userForm.designation,
-          phone: userForm.phone,
-          is_active: userForm.is_active,
-        };
-        if (userForm.password.trim()) {
-          payload.password = userForm.password;
-        }
-        await apiRequest(`/users/${editingUser.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
-        showFeedback(`Updated ${userForm.full_name}.`);
-      } else {
-        await apiRequest('/users', {
-          method: 'POST',
-          body: JSON.stringify(userForm),
-        });
-        showFeedback(`Created user '${userForm.user_id}'.`);
-      }
-      setIsUserModalOpen(false);
-      await loadAdminData();
-    } catch (err) {
-      showFeedback(err.message || 'Failed to save user', 'error');
-    }
-  };
-
-  const handleDeleteUser = async (targetUser) => {
-    if (!window.confirm(`Remove user '${targetUser.full_name}' (${targetUser.user_id})?`)) {
-      return;
-    }
-    try {
-      await apiRequest(`/users/${targetUser.id}`, { method: 'DELETE' });
-      showFeedback(`Removed user '${targetUser.user_id}'.`);
-      if (selectedUserId === targetUser.id) {
-        setSelectedUserId(null);
-      }
-      await loadAdminData();
-    } catch (err) {
-      showFeedback(err.message || 'Failed to remove user', 'error');
-    }
-  };
 
   const handleToggleModule = async (mod) => {
     try {
@@ -423,8 +230,6 @@ export const AdminPanelPage = () => {
     }
   };
 
-  const selectedPermUser = users.find((u) => u.id === selectedUserId);
-
   return (
     <ModuleShell
       moduleName="Admin Panel"
@@ -438,25 +243,19 @@ export const AdminPanelPage = () => {
         {/* Compact Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-neutral-500">
-            Manage staff accounts, roles, permissions, and module visibility.
+            Manage staff accounts, roles, granular permissions, Account Master, Masters Registry, and module visibility.
           </p>
 
           <div className="flex items-center gap-2 ml-auto">
-            <button
-              onClick={() => setIsProfileModalOpen(true)}
-              className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-            >
-              <Building2 className="w-3.5 h-3.5 text-neutral-500" />
-              <span>Shop Settings</span>
-            </button>
-
-            <button
-              onClick={openCreateModal}
-              className="h-9 px-4 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Add User</span>
-            </button>
+            {canTab('modules', 'update') && (
+              <button
+                onClick={() => setIsProfileModalOpen(true)}
+                className="h-9 px-3.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Building2 className="w-3.5 h-3.5 text-neutral-500" />
+                <span>Shop Settings</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -476,459 +275,13 @@ export const AdminPanelPage = () => {
           </div>
         )}
 
-        {/* Tab 1: Users & Roles */}
-        {activeTab === 'users' && (
-          <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
-                    <th className="py-3.5 px-5">User</th>
-                    <th className="py-3.5 px-4">User ID</th>
-                    <th className="py-3.5 px-4">Role</th>
-                    <th className="py-3.5 px-4">HR Level</th>
-                    <th className="py-3.5 px-4">Status</th>
-                    <th className="py-3.5 px-4">Audit</th>
-                    <th className="py-3.5 px-5 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-neutral-100 text-xs">
-                  {loading ? (
-                    <tr>
-                      <td colSpan={7} className="py-10 text-center text-neutral-400">
-                        Loading staff accounts...
-                      </td>
-                    </tr>
-                  ) : users.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-10 text-center text-neutral-400">
-                        No users found.
-                      </td>
-                    </tr>
-                  ) : (
-                    users.map((u) => (
-                      <tr key={u.id} className="hover:bg-neutral-50/70 transition-colors">
-                        <td className="py-3.5 px-5">
-                          <div className="font-medium text-neutral-900">{u.full_name}</div>
-                          <div className="text-[11px] text-neutral-500">{u.designation || 'Showroom Staff'}</div>
-                        </td>
-                        <td className="py-3.5 px-4 font-mono text-neutral-700">
-                          {u.user_id}
-                        </td>
-                        <td className="py-3.5 px-4 font-medium text-neutral-800">
-                          {u.role}
-                        </td>
-                        <td className="py-3.5 px-4 text-neutral-600">
-                          {u.hr_level || 'NONE'}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`text-[11px] font-medium ${
-                              u.is_active !== false ? 'text-emerald-700' : 'text-neutral-400'
-                            }`}
-                          >
-                            {u.is_active !== false ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <AuditBadge variant="table" record={u} />
-                        </td>
-                        <td className="py-3.5 px-5 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              onClick={() => openEditModal(u)}
-                              className="p-1.5 rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 cursor-pointer"
-                              title="Edit user"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            {u.id !== user?.id && (
-                              <button
-                                onClick={() => handleDeleteUser(u)}
-                                className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                                title="Remove user"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* Tab 2: Granular Permissions (Access Panel Matrix) */}
-        {activeTab === 'permissions' && (
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
-            {/* User Selector List */}
-            <div className="lg:col-span-1 bg-white rounded-2xl border border-neutral-200 p-4 space-y-2 h-fit">
-              <h3 className="text-xs font-semibold text-neutral-500 uppercase tracking-wider px-2 pb-2 border-b border-neutral-100">
-                Select Staff Account
-              </h3>
-              {users.map((u) => {
-                const effMatrix = normalizeMatrixWithRegistry(u.tab_permissions, u.role, u.permissions || []);
-                const readableCount = MODULE_PERMISSIONS_REGISTRY.reduce(
-                  (sum, m) =>
-                    sum + m.tabs.filter((t) => effMatrix[m.key]?.tabs?.[t.key]?.read).length,
-                  0
-                );
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => handleSelectUserForPerms(u)}
-                    className={`w-full text-left px-3 py-2.5 rounded-xl border text-xs transition-colors cursor-pointer flex items-center justify-between ${
-                      selectedUserId === u.id
-                        ? 'border-amber-700/40 bg-amber-50/60 text-neutral-900'
-                        : 'border-transparent hover:bg-neutral-50 text-neutral-700'
-                    }`}
-                  >
-                    <div className="min-w-0 pr-2">
-                      <div className="font-medium truncate">{u.full_name}</div>
-                      <div className="text-[11px] text-neutral-500 font-mono truncate">
-                        {u.user_id} • {u.role}
-                      </div>
-                    </div>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 shrink-0">
-                      {u.role === 'ADMIN' ? 'ALL' : `${readableCount} tabs`}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Per-Module, Per-Tab CRUD Accordion Matrix */}
-            <div className="lg:col-span-3 bg-white rounded-2xl border border-neutral-200 p-5 sm:p-6 space-y-5">
-              {selectedPermUser ? (
-                <>
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-neutral-100">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-base font-semibold text-neutral-900">
-                          {selectedPermUser.full_name}
-                        </h3>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-neutral-100 text-neutral-700">
-                          {selectedPermUser.role}
-                        </span>
-                      </div>
-                      <p className="text-xs text-neutral-500 mt-0.5">
-                        Configure per-module, per-tab Read, Create, Edit / Update, and Delete access.
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const allOpen = MODULE_PERMISSIONS_REGISTRY.every((m) => expandedModules[m.key]);
-                          const next = {};
-                          MODULE_PERMISSIONS_REGISTRY.forEach((m) => {
-                            next[m.key] = !allOpen;
-                          });
-                          setExpandedModules(next);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg border border-neutral-200 text-xs text-neutral-600 hover:bg-neutral-50 cursor-pointer"
-                      >
-                        {MODULE_PERMISSIONS_REGISTRY.every((m) => expandedModules[m.key]) ? 'Collapse All' : 'Expand All'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleApplyRolePreset(selectedPermUser.role)}
-                        className="px-3 py-1.5 rounded-lg border border-neutral-200 text-xs text-neutral-600 hover:text-neutral-900 hover:bg-neutral-50 cursor-pointer"
-                      >
-                        Reset to Role Default
-                      </button>
-
-                      {selectedPermUser.role !== 'ADMIN' && (
-                        <button
-                          type="button"
-                          onClick={() => handleSaveRoleTemplate(false)}
-                          disabled={savingRoleTpl}
-                          className="px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer disabled:opacity-50"
-                          title="Save this matrix as default template for this Role"
-                        >
-                          {savingRoleTpl ? 'Saving...' : `Save ${selectedPermUser.role} Preset`}
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={handleSavePermissions}
-                        disabled={savingPerms}
-                        className="px-4 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>{savingPerms ? 'Saving...' : 'Save Permissions'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {selectedPermUser.role === 'ADMIN' && (
-                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2.5">
-                      <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
-                      <span>
-                        <strong>Owner / Admin Safety Guard:</strong> Accounts with role <code className="font-mono">ADMIN</code> automatically retain full bypass access to prevent accidental tenant lockout. Select a non-admin role account (<code className="font-mono">STAFF</code>, <code className="font-mono">JUNIOR_HR</code>, <code className="font-mono">SENIOR_HR</code>) to enforce restricted CRUD matrices.
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="space-y-3">
-                    {MODULE_PERMISSIONS_REGISTRY.map((mod) => {
-                      const isExpanded = Boolean(expandedModules[mod.key]);
-                      const shopModRow = shopModules.find((sm) => sm.module_key === mod.key);
-                      const isShopEnabled = shopModRow ? shopModRow.is_enabled !== false : true;
-                      const modState = editingMatrix[mod.key] || { flags: {}, tabs: {} };
-                      const readCount = mod.tabs.filter((t) => modState.tabs?.[t.key]?.read).length;
-
-                      return (
-                        <div key={mod.key} className="border border-neutral-200 rounded-2xl overflow-hidden bg-white">
-                          {/* Accordion Header */}
-                          <div className="px-4 py-3 bg-neutral-50/80 flex flex-wrap items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedModules((prev) => ({ ...prev, [mod.key]: !prev[mod.key] }))
-                              }
-                              className="flex items-center gap-2.5 text-left cursor-pointer"
-                            >
-                              {isExpanded ? (
-                                <ChevronDown className="w-4 h-4 text-neutral-500" />
-                              ) : (
-                                <ChevronRight className="w-4 h-4 text-neutral-500" />
-                              )}
-                              <span className="text-xs font-semibold text-neutral-900">{mod.label}</span>
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-white border border-neutral-200 text-neutral-600">
-                                {readCount}/{mod.tabs.length} Read
-                              </span>
-                              {!isShopEnabled && (
-                                <span className="px-2 py-0.5 rounded-full text-[10px] bg-neutral-200 text-neutral-600">
-                                  Shop Module Off
-                                </span>
-                              )}
-                            </button>
-
-                            <div className="flex items-center gap-1.5 text-[11px]">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingMatrix((prev) => setModuleReadAll(prev, mod.key));
-                                  setExpandedModules((prev) => ({ ...prev, [mod.key]: true }));
-                                }}
-                                className="px-2.5 py-1 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-700 font-medium cursor-pointer"
-                              >
-                                Read All
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingMatrix((prev) => setModuleFullAccess(prev, mod.key));
-                                  setExpandedModules((prev) => ({ ...prev, [mod.key]: true }));
-                                }}
-                                className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 font-medium cursor-pointer"
-                              >
-                                Full Access
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingMatrix((prev) => clearModuleAccess(prev, mod.key))}
-                                className="px-2.5 py-1 rounded-lg border border-neutral-200 bg-white hover:bg-rose-50 text-neutral-500 hover:text-rose-700 cursor-pointer"
-                              >
-                                Clear All
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Accordion Body */}
-                          {isExpanded && (
-                            <div className="border-t border-neutral-200">
-                              {Array.isArray(mod.specialFlags) && mod.specialFlags.length > 0 && (
-                                <div className="px-4 py-3 bg-amber-50/50 border-b border-neutral-200 space-y-2">
-                                  {mod.specialFlags.map((flag) => {
-                                    const flagVal = Boolean(modState.flags?.[flag.key]);
-                                    return (
-                                      <label
-                                        key={flag.key}
-                                        className="flex flex-wrap items-center justify-between gap-3 text-xs cursor-pointer"
-                                      >
-                                        <div className="flex items-start gap-2">
-                                          <Lock className="w-3.5 h-3.5 text-amber-700 mt-0.5 shrink-0" />
-                                          <div>
-                                            <div className="font-semibold text-neutral-900">{flag.label}</div>
-                                            <div className="text-[11px] text-neutral-500">{flag.description}</div>
-                                          </div>
-                                        </div>
-                                        <input
-                                          type="checkbox"
-                                          checked={flagVal}
-                                          onChange={(e) =>
-                                            setEditingMatrix((prev) =>
-                                              toggleModuleSpecialFlag(prev, mod.key, flag.key, e.target.checked)
-                                            )
-                                          }
-                                          className="accent-amber-700 w-4 h-4 rounded"
-                                        />
-                                      </label>
-                                    );
-                                  })}
-                                </div>
-                              )}
-
-                              <div className="overflow-x-auto">
-                                <table className="w-full text-left border-collapse text-xs">
-                                  <thead>
-                                    <tr className="bg-neutral-50/60 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase">
-                                      <th className="py-2.5 px-4">Tab / View</th>
-                                      <th className="py-2.5 px-3 text-center w-24">Read</th>
-                                      <th className="py-2.5 px-3 text-center w-24">Create</th>
-                                      <th className="py-2.5 px-3 text-center w-28">Edit / Update</th>
-                                      <th className="py-2.5 px-3 text-center w-24">Delete</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-neutral-100">
-                                    {mod.tabs.map((tab) => {
-                                      const flags = modState.tabs?.[tab.key] || {
-                                        read: false,
-                                        create: false,
-                                        update: false,
-                                        delete: false,
-                                      };
-                                      return (
-                                        <tr key={tab.key} className="hover:bg-neutral-50/70">
-                                          <td className="py-2.5 px-4 font-medium text-neutral-800">
-                                            {tab.label}
-                                          </td>
-                                          {['read', 'create', 'update', 'delete'].map((act) => (
-                                            <td key={act} className="py-2.5 px-3 text-center">
-                                              <input
-                                                type="checkbox"
-                                                aria-label={`${mod.label} ${tab.label} ${act}`}
-                                                checked={Boolean(flags[act])}
-                                                onChange={(e) =>
-                                                  setEditingMatrix((prev) =>
-                                                    applyTabFlagWithCoupling(
-                                                      prev,
-                                                      mod.key,
-                                                      tab.key,
-                                                      act,
-                                                      e.target.checked
-                                                    )
-                                                  )
-                                                }
-                                                className="accent-amber-700 w-4 h-4 rounded cursor-pointer"
-                                              />
-                                            </td>
-                                          ))}
-                                        </tr>
-                                      );
-                                    })}
-                                  </tbody>
-                                </table>
-                              </div>
-
-                              {/* Masters RBAC Section per Module */}
-                              {getModuleMasterTypes(mod.key).length > 0 && (
-                                <div className="border-t border-neutral-200 bg-neutral-50/40">
-                                  <div className="px-4 py-2.5 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-700">
-                                      Masters RBAC ({mod.label})
-                                    </span>
-                                    <div className="flex items-center gap-1.5 text-[11px]">
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingMatrix((prev) => setModuleMastersReadAll(prev, mod.key))}
-                                        className="px-2 py-0.5 rounded border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-700 cursor-pointer"
-                                      >
-                                        Masters Read All
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingMatrix((prev) => setModuleMastersFullAccess(prev, mod.key))}
-                                        className="px-2 py-0.5 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer"
-                                      >
-                                        Masters Full
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingMatrix((prev) => clearModuleMastersAccess(prev, mod.key))}
-                                        className="px-2 py-0.5 rounded border border-neutral-200 bg-white hover:bg-rose-50 text-neutral-500 hover:text-rose-700 cursor-pointer"
-                                      >
-                                        Clear Masters
-                                      </button>
-                                    </div>
-                                  </div>
-                                  <div className="overflow-x-auto">
-                                    <table className="w-full text-left border-collapse text-xs">
-                                      <thead>
-                                        <tr className="bg-neutral-50 border-b border-neutral-200 text-[10px] font-semibold text-neutral-500 uppercase">
-                                          <th className="py-2 px-4">Master Type</th>
-                                          <th className="py-2 px-3 text-center w-24">master_read</th>
-                                          <th className="py-2 px-3 text-center w-24">master_create</th>
-                                          <th className="py-2 px-3 text-center w-28">master_update</th>
-                                          <th className="py-2 px-3 text-center w-24">master_delete</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody className="divide-y divide-neutral-100 bg-white">
-                                        {getModuleMasterTypes(mod.key).map((mt) => {
-                                          const mFlags = modState.masters?.[mt.key] || {
-                                            master_read: true,
-                                            master_create: false,
-                                            master_update: false,
-                                            master_delete: false,
-                                          };
-                                          return (
-                                            <tr key={mt.key} className="hover:bg-neutral-50/70">
-                                              <td className="py-2 px-4 font-medium text-neutral-800">
-                                                <div>{mt.label}</div>
-                                              </td>
-                                              {['master_read', 'master_create', 'master_update', 'master_delete'].map((mAct) => (
-                                                <td key={mAct} className="py-2 px-3 text-center">
-                                                  <input
-                                                    type="checkbox"
-                                                    aria-label={`${mod.label} ${mt.label} ${mAct}`}
-                                                    checked={Boolean(mFlags[mAct])}
-                                                    onChange={(e) =>
-                                                      setEditingMatrix((prev) =>
-                                                        applyMasterFlagWithCoupling(
-                                                          prev,
-                                                          mod.key,
-                                                          mt.key,
-                                                          mAct,
-                                                          e.target.checked
-                                                        )
-                                                      )
-                                                    }
-                                                    className="accent-amber-700 w-4 h-4 rounded cursor-pointer"
-                                                  />
-                                                </td>
-                                              ))}
-                                            </tr>
-                                          );
-                                        })}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </>
-              ) : (
-                <div className="py-12 text-center text-xs text-neutral-400">
-                  Select a staff account to manage permissions.
-                </div>
-              )}
-            </div>
-          </div>
+        {/* Tabs 1 & 2 Unified: User Master & Granular Permission Matrix */}
+        {(activeTab === 'users' || activeTab === 'permissions') && (
+          <UserMasterPermissionsPanel
+            initialView={activeTab === 'permissions' ? 'permissions' : 'users'}
+            shopModules={shopModules}
+            onFeedback={showFeedback}
+          />
         )}
 
         {/* Tab 2.5: Centralized Masters Registry (admin?tab=masters) */}
@@ -943,6 +296,9 @@ export const AdminPanelPage = () => {
             <MastersManagerPanel fixedModuleKey={null} compact={false} />
           </div>
         )}
+
+        {/* Tab 2.6: Master Account Manager (admin?tab=accounts) */}
+        {activeTab === 'accounts' && <AccountMasterPanel />}
 
         {/* Tab 3: Module Visibility & Settings */}
         {activeTab === 'modules' && (
@@ -1146,7 +502,7 @@ export const AdminPanelPage = () => {
                         Staff Accounts Usage
                       </span>
                       <div className="font-semibold text-neutral-900 mt-1 font-mono">
-                        {usage.created_users ?? users.length} / {usage.allowed_user_limit ?? activeUserTier.maxUsers} users
+                        {usage.created_users ?? usersCount} / {usage.allowed_user_limit ?? activeUserTier.maxUsers} users
                       </div>
                       <span className="text-[11px] text-neutral-500 block mt-0.5">Active staff logins</span>
                     </div>
@@ -1407,160 +763,6 @@ export const AdminPanelPage = () => {
           </div>
         )}
       </main>
-
-      {/* Add / Edit User Modal */}
-      {isUserModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/40 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-neutral-200 shadow-xl">
-            <div className="flex items-center justify-between pb-4 border-b border-neutral-100">
-              <h3 className="text-base font-semibold text-neutral-900">
-                {editingUser ? `Edit ${editingUser.full_name}` : 'Create Staff Account'}
-              </h3>
-              <button
-                onClick={() => setIsUserModalOpen(false)}
-                className="text-neutral-400 hover:text-neutral-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveUser} className="pt-4 space-y-3.5 text-xs">
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1">Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={userForm.full_name}
-                  onChange={(e) => setUserForm({ ...userForm, full_name: e.target.value })}
-                  placeholder="e.g. Rahul Sharma"
-                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                />
-              </div>
-
-              {!editingUser && (
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Unique User ID *</label>
-                  <input
-                    type="text"
-                    required
-                    value={userForm.user_id}
-                    onChange={(e) => setUserForm({ ...userForm, user_id: e.target.value })}
-                    placeholder="e.g. rahul_sales"
-                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl font-mono focus:outline-none focus:border-amber-700"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1">
-                  {editingUser ? 'New Password (leave blank to keep current)' : 'Password *'}
-                </label>
-                <input
-                  type="password"
-                  required={!editingUser}
-                  value={userForm.password}
-                  onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-                  placeholder="••••••••"
-                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Role *</label>
-                  <select
-                    value={userForm.role}
-                    onChange={(e) => {
-                      const nextRole = e.target.value;
-                      const autoHr =
-                        nextRole === 'ADMIN'
-                          ? 'DIRECTOR'
-                          : nextRole === 'SENIOR_HR'
-                          ? 'SENIOR'
-                          : nextRole === 'JUNIOR_HR'
-                          ? 'JUNIOR'
-                          : 'NONE';
-                      setUserForm({ ...userForm, role: nextRole, hr_level: autoHr });
-                    }}
-                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                  >
-                    <option value="ADMIN">Admin</option>
-                    <option value="SENIOR_HR">Senior HR</option>
-                    <option value="JUNIOR_HR">Junior HR</option>
-                    <option value="STAFF">Staff</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">HR Level</label>
-                  <select
-                    value={userForm.hr_level}
-                    onChange={(e) => setUserForm({ ...userForm, hr_level: e.target.value })}
-                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                  >
-                    <option value="NONE">None</option>
-                    <option value="JUNIOR">Junior</option>
-                    <option value="SENIOR">Senior</option>
-                    <option value="DIRECTOR">Director</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Designation</label>
-                  <input
-                    type="text"
-                    value={userForm.designation}
-                    onChange={(e) => setUserForm({ ...userForm, designation: e.target.value })}
-                    placeholder="e.g. Store Cashier"
-                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Phone</label>
-                  <input
-                    type="text"
-                    value={userForm.phone}
-                    onChange={(e) => setUserForm({ ...userForm, phone: e.target.value })}
-                    placeholder="+91 98..."
-                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                  />
-                </div>
-              </div>
-
-              {editingUser && (
-                <label className="flex items-center gap-2 pt-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={userForm.is_active}
-                    onChange={(e) => setUserForm({ ...userForm, is_active: e.target.checked })}
-                    className="accent-amber-700 w-4 h-4 rounded"
-                  />
-                  <span className="text-neutral-700 font-medium">Account Active</span>
-                </label>
-              )}
-
-              <div className="pt-4 border-t border-neutral-100 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsUserModalOpen(false)}
-                  className="px-4 py-2 font-medium text-neutral-600 hover:text-neutral-900 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-amber-700 hover:bg-amber-800 text-white font-medium rounded-xl cursor-pointer"
-                >
-                  {editingUser ? 'Save Changes' : 'Create User'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {isProfileModalOpen && (
         <ShopProfileModal

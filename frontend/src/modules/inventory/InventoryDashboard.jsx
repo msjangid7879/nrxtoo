@@ -17,8 +17,9 @@ import {
   X,
   FileCheck2,
   ClipboardCheck,
+  RotateCcw,
 } from 'lucide-react';
-import { printInventoryItemDetails } from '../../utils/printDocument.js';
+import { printAccountingVoucher, printInventoryItemDetails } from '../../utils/printDocument.js';
 import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
@@ -31,6 +32,7 @@ import { apiRequest } from '../../services/api.js';
 import { ItemFormModal } from './ItemFormModal.jsx';
 import { PurchaseModal } from './PurchaseModal.jsx';
 import { SaleModal } from './SaleModal.jsx';
+import { SaleActionModal } from './SaleActionModal.jsx';
 import { ApprovalMemoModal } from './ApprovalMemoModal.jsx';
 import { ShowApprovalModal } from './ShowApprovalModal.jsx';
 import { ApprovalMemoRegister } from './ApprovalMemoRegister.jsx';
@@ -151,7 +153,11 @@ export const InventoryDashboard = () => {
     isAdmin: isPermAdmin,
     canTab,
     canAnyTab,
+    canPrint,
     canRevealClientNames,
+    allowDataExport,
+    hideCosting,
+    hideValuation,
   } = useModulePermissions('inventory');
   const { canTab: canAdminTab } = useModulePermissions('admin');
   const isAdmin =
@@ -166,6 +172,7 @@ export const InventoryDashboard = () => {
   const [editingItem, setEditingItem] = useState(null);
   const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
   const [isSaleModalOpen, setIsSaleModalOpen] = useState(false);
+  const [saleActionModal, setSaleActionModal] = useState({ open: false, mode: 'edit', txn: null });
   const [modalSelectedItem, setModalSelectedItem] = useState(null);
   const [salesSubTab, setSalesSubTab] = useState('INVOICES');
   const [purchasesSubTab, setPurchasesSubTab] = useState('BILLS');
@@ -189,6 +196,9 @@ export const InventoryDashboard = () => {
   const canCreateBom = canTab('DESIGN_MASTER', 'create');
   const canPurchaseStock = canTab('PURCHASES', 'create');
   const canRecordSale = canTab('SALES', 'create');
+  const canUpdateSale = canTab('SALES', 'update');
+  const canDeleteSale = canTab('SALES', 'delete');
+  const canPrintSale = canPrint('SALES');
   const canCreateOutwardApproval =
     canTab('SALES', 'create') || canTab('Jewellery', 'update') || canTab('Stones', 'update');
   const canCreateInwardApproval =
@@ -264,6 +274,79 @@ export const InventoryDashboard = () => {
     } catch (err) {
       alert(err.message || 'Failed to delete item.');
     }
+  };
+
+  const handleDeleteSale = async (txn) => {
+    const refLabel = txn.invoice_no || txn.id;
+    if (
+      !window.confirm(
+        `Delete sale invoice ${refLabel} (${txn.item_name} × ${txn.quantity})? Stock will be restored automatically.`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await apiRequest(`/transactions/sale/${encodeURIComponent(txn.id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.success) {
+        window.alert(res.message || 'Cannot delete this sale invoice.');
+        return;
+      }
+      fetchData();
+    } catch (err) {
+      window.alert(err.message || 'Cannot delete this sale invoice.');
+    }
+  };
+
+  const handlePrintSaleRow = (txn) => {
+    const ref = txn.invoice_no || txn.id;
+    const qty = Number(txn.quantity || 0);
+    const retQty = Number(txn.returned_quantity || 0);
+    const netRatio = qty > 0 ? Math.max(0, (qty - retQty) / qty) : 1;
+    const sub = Math.round((Number(txn.total_amount || 0) * netRatio + Number.EPSILON) * 100) / 100;
+    const rate = Number(txn.gst_percent || 0);
+    const gstAmt = Math.round(((sub * rate) / 100 + Number.EPSILON) * 100) / 100;
+    const isInter = String(txn.supply_type || 'INTRA').toUpperCase() === 'INTER';
+    printAccountingVoucher({
+      shop: activeShop || {},
+      currency,
+      includeAudit: true,
+      voucher: {
+        ref,
+        voucher_kind: 'SALE_INVOICE',
+        type_label: 'Sale Invoice',
+        created_at: txn.transaction_date || txn.created_at,
+        party: txn.party_name || txn.client_code || 'Walk-in Customer',
+        client_code: txn.client_code || '',
+        phone: txn.party_contact || '',
+        party_gstin: txn.party_gstin || '',
+        mode: txn.payment_method || 'CASH',
+        gst_percent: rate,
+        supply_type: txn.supply_type || 'INTRA',
+        subtotal: sub,
+        gst_amount: gstAmt,
+        cgst_amount: isInter ? 0 : gstAmt / 2,
+        sgst_amount: isInter ? 0 : gstAmt / 2,
+        igst_amount: isInter ? gstAmt : 0,
+        total: sub + gstAmt,
+        notes: txn.notes || '',
+        created_by_name: txn.created_by_name,
+        created_at_audit: txn.created_at,
+        updated_by_name: txn.updated_by_name,
+        updated_at: txn.updated_at,
+        lines: [
+          {
+            item_name: txn.item_name || txn.item_sku || 'Jewellery Item',
+            hsn_code: txn.hsn_code || '7113',
+            quantity: txn.quantity,
+            returned_quantity: txn.returned_quantity || 0,
+            unit_price: txn.unit_price || 0,
+            taxable_amount: sub,
+          },
+        ],
+      },
+    });
   };
 
   const filteredItems = items.filter((item) => {
@@ -385,7 +468,9 @@ export const InventoryDashboard = () => {
               <div className="bg-white p-4 rounded-2xl border border-neutral-200">
                 <span className="text-[11px] font-medium text-neutral-500 block">Vault Valuation</span>
                 <span className="text-xl font-semibold text-neutral-900 font-mono mt-1 block">
-                  {currency}{(stats.total_valuation || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                  {hideValuation || stats.valuation_hidden
+                    ? 'Restricted'
+                    : `${currency}${(stats.total_valuation || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
                 </span>
               </div>
 
@@ -780,10 +865,15 @@ export const InventoryDashboard = () => {
                             <th className="py-3 px-4">Total Amount</th>
                             <th className="py-3 px-4">Mode</th>
                             <th className="py-3 px-4">Audit</th>
+                            {isSales && <th className="py-3 px-4 text-right">Actions</th>}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-neutral-100">
-                          {rows.map((txn) => (
+                          {rows.map((txn) => {
+                            const soldQty = Number(txn.quantity || 0);
+                            const returnedQty = Number(txn.returned_quantity || 0);
+                            const canReturnMore = soldQty > returnedQty;
+                            return (
                             <tr key={txn.id} className="hover:bg-neutral-50/70">
                               <td className="py-3 px-4 text-neutral-500 whitespace-nowrap">
                                 {(txn.transaction_date || txn.created_at) ? new Date(txn.transaction_date || txn.created_at).toLocaleDateString('en-IN') : '—'}
@@ -799,7 +889,14 @@ export const InventoryDashboard = () => {
                                 {txn.origin_type ? renderOriginBadge({ origin_type: txn.origin_type, origin_ref: txn.origin_ref }) : '—'}
                               </td>
                               <td className="py-3 px-4 text-neutral-700">{txn.party_name || txn.client_code || '—'}</td>
-                              <td className="py-3 px-4 font-mono text-neutral-800">{txn.quantity}</td>
+                              <td className="py-3 px-4 font-mono text-neutral-800">
+                                <div>{txn.quantity}</div>
+                                {returnedQty > 0 && (
+                                  <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px]">
+                                    Ret: {returnedQty}
+                                  </span>
+                                )}
+                              </td>
                               <td className="py-3 px-4 font-mono font-semibold text-neutral-900">
                                 {currency}{Number(txn.total_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                               </td>
@@ -807,8 +904,59 @@ export const InventoryDashboard = () => {
                               <td className="py-3 px-4">
                                 <AuditBadge variant="table" record={txn} />
                               </td>
+                              {isSales && (
+                                <td className="py-3 px-4 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    {canPrintSale && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePrintSaleRow(txn)}
+                                        title="Print Invoice"
+                                        className="p-1.5 rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 cursor-pointer"
+                                      >
+                                        <Printer className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {canUpdateSale && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSaleActionModal({ open: true, mode: 'edit', txn })}
+                                        title="Edit / Update Sale"
+                                        className="p-1.5 rounded-lg text-neutral-600 hover:text-amber-800 hover:bg-amber-50 cursor-pointer"
+                                      >
+                                        <Edit className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {canUpdateSale && canReturnMore && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSaleActionModal({ open: true, mode: 'return', txn })}
+                                        title="Sale Return"
+                                        className="p-1.5 rounded-lg text-amber-700 hover:text-amber-900 hover:bg-amber-50 cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {canDeleteSale && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteSale(txn)}
+                                        title={returnedQty > 0 ? 'Locked: Sale has returns recorded' : 'Delete Sale'}
+                                        className={`p-1.5 rounded-lg cursor-pointer ${
+                                          returnedQty > 0
+                                            ? 'text-neutral-300 hover:text-neutral-500 hover:bg-neutral-50'
+                                            : 'text-red-500 hover:text-red-700 hover:bg-red-50'
+                                        }`}
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              )}
                             </tr>
-                          ))}
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -1425,9 +1573,11 @@ export const InventoryDashboard = () => {
 
                       <td className="py-4 px-4 align-top">
                         <div className="font-mono font-semibold text-neutral-900">
-                          {currency}{Number(item.selling_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          {hideValuation || item.valuation_hidden
+                            ? 'Restricted'
+                            : `${currency}${Number(item.selling_price || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
                         </div>
-                        {item.cost_price > 0 && (
+                        {!hideCosting && !item.costing_hidden && item.cost_price > 0 && (
                           <div className="text-[11px] text-neutral-400 font-mono mt-0.5">
                             Cost: {currency}{Number(item.cost_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                           </div>
@@ -1449,21 +1599,23 @@ export const InventoryDashboard = () => {
                             <Eye className="w-4 h-4" />
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() =>
-                              printInventoryItemDetails({
-                                shop: activeShop || {},
-                                item,
-                                canRevealClientNames: canShowNames,
-                                currencySymbol: currency,
-                              })
-                            }
-                            className="p-1.5 rounded-lg text-neutral-500 hover:text-amber-800 hover:bg-amber-50 transition-colors cursor-pointer"
-                            title="Print Item Sheet"
-                          >
-                            <Printer className="w-4 h-4" />
-                          </button>
+                          {canPrint(item.category || activeCategoryTab) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                printInventoryItemDetails({
+                                  shop: activeShop || {},
+                                  item,
+                                  canRevealClientNames: canShowNames,
+                                  currencySymbol: currency,
+                                })
+                              }
+                              className="p-1.5 rounded-lg text-neutral-500 hover:text-amber-800 hover:bg-amber-50 transition-colors cursor-pointer"
+                              title="Print Item Sheet"
+                            >
+                              <Printer className="w-4 h-4" />
+                            </button>
+                          )}
 
                           {(activeCategoryTab === 'Jewellery' || activeCategoryTab === 'Stones') && (
                     <>
@@ -1637,6 +1789,16 @@ export const InventoryDashboard = () => {
           onSuccess={fetchData}
           items={items}
           preselectedItem={modalSelectedItem}
+        />
+      )}
+
+      {saleActionModal.open && (
+        <SaleActionModal
+          isOpen={saleActionModal.open}
+          mode={saleActionModal.mode}
+          txn={saleActionModal.txn}
+          onClose={() => setSaleActionModal({ open: false, mode: 'edit', txn: null })}
+          onSuccess={fetchData}
         />
       )}
 

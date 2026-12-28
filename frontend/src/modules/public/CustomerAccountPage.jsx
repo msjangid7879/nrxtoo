@@ -901,18 +901,11 @@ export const CustomerAccountPage = () => {
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <label className="block font-medium text-neutral-700">Reference Image URL or Attachment (optional)</label>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          value={customForm.reference_image}
-                          onChange={(e) => setCustomForm((p) => ({ ...p, reference_image: e.target.value }))}
-                          placeholder="Paste reference URL or choose image file..."
-                          className="flex-1 min-w-[200px] px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
-                        />
+                      <label className="block font-medium text-neutral-700">Reference Image (optional)</label>
+                      <div className="flex flex-wrap items-center gap-3">
                         <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 cursor-pointer">
                           <ImagePlus className="w-3.5 h-3.5 text-amber-700" />
-                          <span>Attach File</span>
+                          <span>{customForm.reference_image ? 'Change Image' : 'Upload Image'}</span>
                           <input
                             type="file"
                             accept="image/*"
@@ -928,6 +921,22 @@ export const CustomerAccountPage = () => {
                             }}
                           />
                         </label>
+                        {customForm.reference_image && (
+                          <div className="inline-flex items-center gap-2">
+                            <img
+                              src={resolveMediaUrl(customForm.reference_image)}
+                              alt="Reference preview"
+                              className="h-12 w-12 rounded-lg border border-neutral-200 object-contain bg-neutral-50 p-0.5"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setCustomForm((p) => ({ ...p, reference_image: '' }))}
+                              className="px-2 py-1 rounded-lg border border-red-200 bg-red-50 text-red-700 text-[11px] font-medium cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="flex justify-end gap-2">

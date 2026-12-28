@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { query } from '../../database/db.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
+import { redactCostingAndValuation } from '../../config/modulePermissionsConfig.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let skuBomTablesEnsured = false;
@@ -69,19 +70,19 @@ export const ensureSkuBomTables = async () => {
     await query(
       `UPDATE production_sku_boms b
        SET assigned_client_code = sc.client_code
-       FROM storefront_customers sc
-       WHERE b.assigned_client_id = sc.id AND b.shop_id = sc.shop_id
+       FROM shop_accounts sc
+       WHERE b.assigned_client_id = sc.client_id AND b.shop_id = sc.shop_id
          AND sc.client_code IS NOT NULL AND COALESCE(b.assigned_client_code, '') = ''`
     );
     await query(
       `UPDATE inventory_items i
        SET assigned_client_code = sc.client_code
-       FROM storefront_customers sc
-       WHERE i.assigned_client_id = sc.id AND i.shop_id = sc.shop_id
+       FROM shop_accounts sc
+       WHERE i.assigned_client_id = sc.client_id AND i.shop_id = sc.shop_id
          AND sc.client_code IS NOT NULL AND COALESCE(i.assigned_client_code, '') = ''`
     );
   } catch {
-    // storefront_customers may not exist yet during earliest init
+    // shop_accounts client columns may not exist yet during earliest init
   }
   await ensureAuditColumnsForTables(['production_sku_boms', 'inventory_items']);
   skuBomTablesEnsured = true;
@@ -342,9 +343,9 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {}, user = null 
   if (resolvedClientId || resolvedClientCode) {
     try {
       const custRes = await query(
-        `SELECT id, client_code, full_name
-         FROM storefront_customers
-         WHERE shop_id = $1 AND (id = $2 OR ($3 <> '' AND UPPER(COALESCE(client_code, '')) = UPPER($3)))
+        `SELECT client_id AS id, client_code, account_name AS full_name
+         FROM shop_accounts
+         WHERE shop_id = $1 AND (client_id = $2 OR ($3 <> '' AND UPPER(COALESCE(client_code, '')) = UPPER($3)))
          LIMIT 1`,
         [shopId, resolvedClientId || 0, resolvedClientCode || '']
       );
@@ -354,7 +355,7 @@ export const upsertSharedSkuBomRecord = async ({ shopId, body = {}, user = null 
         resolvedClientName = custRes.rows[0].full_name || resolvedClientName;
       }
     } catch {
-      // ignore if storefront_customers absent
+      // ignore if shop_accounts absent
     }
   } else {
     resolvedClientId = null;
@@ -561,7 +562,7 @@ export const queryEnrichedShopSkuBoms = async (shopId, { includeClientNames = tr
   const resRows = await query(
     `SELECT b.*,
             sc.client_code AS joined_client_code,
-            sc.full_name AS joined_client_name,
+            sc.account_name AS joined_client_name,
             inv.id AS linked_item_id,
             inv.current_stock AS inv_current_stock,
             inv.status AS inv_stock_status,
@@ -571,8 +572,8 @@ export const queryEnrichedShopSkuBoms = async (shopId, { includeClientNames = tr
             inv.vault_location AS inv_vault_location,
             inv.huid_hallmark AS inv_huid_hallmark
      FROM production_sku_boms b
-     LEFT JOIN storefront_customers sc
-       ON sc.id = b.assigned_client_id AND sc.shop_id = b.shop_id
+     LEFT JOIN shop_accounts sc
+       ON sc.client_id = b.assigned_client_id AND sc.shop_id = b.shop_id
      LEFT JOIN LATERAL (
        SELECT id, current_stock, status, selling_price, image_url, images, vault_location, huid_hallmark
        FROM inventory_items i
@@ -611,7 +612,8 @@ export const queryEnrichedShopSkuBoms = async (shopId, { includeClientNames = tr
 export const listShopSkuBoms = async (req, res, next) => {
   try {
     const canSeeNames = isClientPiiAuthorized(req.user);
-    const boms = await queryEnrichedShopSkuBoms(req.shopId, { includeClientNames: canSeeNames });
+    const rawBoms = await queryEnrichedShopSkuBoms(req.shopId, { includeClientNames: canSeeNames });
+    const boms = rawBoms.map((b) => redactCostingAndValuation(b, req.user));
     res.json({ success: true, boms, can_view_names: canSeeNames });
   } catch (err) {
     next(err);
@@ -623,9 +625,9 @@ export const listShopClientCodes = async (req, res, next) => {
     await ensureSkuBomTables();
     const canSeeNames = isClientPiiAuthorized(req.user);
     const rowsRes = await query(
-      `SELECT id, client_code, client_source, full_name
-       FROM storefront_customers
-       WHERE shop_id = $1 AND client_code IS NOT NULL AND TRIM(client_code) <> ''
+      `SELECT client_id AS id, client_code, COALESCE(client_source, 'OFFLINE') AS client_source, account_name AS full_name
+       FROM shop_accounts
+       WHERE shop_id = $1 AND client_id IS NOT NULL AND client_code IS NOT NULL AND TRIM(client_code) <> ''
        ORDER BY client_code ASC`,
       [req.shopId]
     );

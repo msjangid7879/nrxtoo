@@ -13,165 +13,19 @@ import {
 import { linkPaidStorefrontOrderToAccounting } from '../payments/paymentsController.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
+import {
+  allocateNextClientIntegerId,
+  ensureCanonicalAccountsSchema,
+  generateNextAccountSeqAndCode,
+  generateNextClientCode,
+} from '../accounts/accountsSchema.js';
+
 const JWT_SECRET = process.env.JWT_SECRET || 'nrxtoo_dev_secret_key_change_me';
 
-let tablesEnsured = false;
+export { generateNextClientCode };
 
 export const ensureStorefrontCustomerTables = async () => {
-  if (tablesEnsured) return;
-  await query(`
-    CREATE TABLE IF NOT EXISTS storefront_customers (
-      id SERIAL PRIMARY KEY,
-      shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
-      full_name VARCHAR(150) NOT NULL,
-      email VARCHAR(180),
-      user_id VARCHAR(120),
-      phone VARCHAR(40),
-      city VARCHAR(120),
-      preference TEXT,
-      client_source VARCHAR(30) DEFAULT 'ONLINE',
-      password_hash TEXT,
-      created_at TIMESTAMP DEFAULT NOW()
-    )
-  `);
-  await query(`ALTER TABLE storefront_customers ADD COLUMN IF NOT EXISTS user_id VARCHAR(120)`);
-  await query(`ALTER TABLE storefront_customers ADD COLUMN IF NOT EXISTS client_code VARCHAR(40)`);
-  await query(`ALTER TABLE storefront_customers ADD COLUMN IF NOT EXISTS city VARCHAR(120)`);
-  await query(`ALTER TABLE storefront_customers ADD COLUMN IF NOT EXISTS preference TEXT`);
-  await query(`ALTER TABLE storefront_customers ADD COLUMN IF NOT EXISTS client_source VARCHAR(30) DEFAULT 'ONLINE'`);
-  await query(`ALTER TABLE storefront_customers ALTER COLUMN email DROP NOT NULL`);
-  await query(`ALTER TABLE storefront_customers ALTER COLUMN password_hash DROP NOT NULL`);
-  await query(
-    `UPDATE storefront_customers SET user_id = email WHERE (user_id IS NULL OR user_id = '') AND email IS NOT NULL AND email <> ''`
-  );
-  await query(
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_storefront_customers_shop_user_id
-     ON storefront_customers (shop_id, LOWER(user_id))
-     WHERE user_id IS NOT NULL AND user_id <> ''`
-  );
-  await query(
-    `CREATE UNIQUE INDEX IF NOT EXISTS idx_storefront_customers_shop_client_code
-     ON storefront_customers (shop_id, UPPER(client_code))
-     WHERE client_code IS NOT NULL AND client_code <> ''`
-  );
-  await query(`ALTER TABLE storefront_customers ADD COLUMN IF NOT EXISTS offer_note TEXT`);
-  await query(`ALTER TABLE storefront_customers ADD COLUMN IF NOT EXISTS offer_updated_at TIMESTAMP`);
-
-  await query(`
-    CREATE TABLE IF NOT EXISTS storefront_customer_carts (
-      id SERIAL PRIMARY KEY,
-      shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
-      customer_id INTEGER NOT NULL REFERENCES storefront_customers(id) ON DELETE CASCADE,
-      item_id VARCHAR(36) NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
-      quantity INTEGER NOT NULL DEFAULT 1,
-      selected_variant VARCHAR(120) DEFAULT '',
-      updated_at TIMESTAMP DEFAULT NOW(),
-      UNIQUE(customer_id, item_id, selected_variant)
-    )
-  `);
-  await query(`
-    CREATE TABLE IF NOT EXISTS storefront_inquiries (
-      id SERIAL PRIMARY KEY,
-      shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
-      customer_id INTEGER NULL REFERENCES storefront_customers(id) ON DELETE SET NULL,
-      customer_name VARCHAR(150) NOT NULL,
-      email VARCHAR(180),
-      phone VARCHAR(40) NOT NULL,
-      item_id VARCHAR(36) NULL REFERENCES inventory_items(id) ON DELETE SET NULL,
-      subject VARCHAR(255),
-      message TEXT NOT NULL,
-      status VARCHAR(40) DEFAULT 'NEW',
-      owner_reply TEXT,
-      reference_image TEXT,
-      created_at TIMESTAMP DEFAULT NOW()
-    )
-  `);
-  await query(`ALTER TABLE storefront_inquiries ADD COLUMN IF NOT EXISTS reference_image TEXT`);
-  await query(`
-    CREATE TABLE IF NOT EXISTS storefront_orders (
-      id SERIAL PRIMARY KEY,
-      shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
-      customer_id INTEGER NULL REFERENCES storefront_customers(id) ON DELETE SET NULL,
-      customer_name VARCHAR(150),
-      customer_phone VARCHAR(40),
-      items JSONB NOT NULL,
-      total_amount NUMERIC(12,2) DEFAULT 0,
-      offer_note TEXT,
-      status VARCHAR(40) DEFAULT 'CONFIRMED',
-      payment_method VARCHAR(40) DEFAULT 'INQUIRY',
-      payment_status VARCHAR(40) DEFAULT 'PENDING',
-      razorpay_order_id VARCHAR(120),
-      razorpay_payment_id VARCHAR(120),
-      accounting_invoice_no VARCHAR(80),
-      created_at TIMESTAMP DEFAULT NOW()
-    )
-  `);
-  await query(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS payment_method VARCHAR(40) DEFAULT 'INQUIRY'`);
-  await query(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS payment_status VARCHAR(40) DEFAULT 'PENDING'`);
-  await query(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS razorpay_order_id VARCHAR(120)`);
-  await query(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS razorpay_payment_id VARCHAR(120)`);
-  await query(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS accounting_invoice_no VARCHAR(80)`);
-  await query(`
-    CREATE TABLE IF NOT EXISTS storefront_payment_transactions (
-      id VARCHAR(36) PRIMARY KEY,
-      shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
-      customer_id INTEGER NOT NULL REFERENCES storefront_customers(id) ON DELETE CASCADE,
-      storefront_order_id INTEGER NULL REFERENCES storefront_orders(id) ON DELETE SET NULL,
-      razorpay_order_id VARCHAR(120) NOT NULL,
-      razorpay_payment_id VARCHAR(120),
-      razorpay_signature TEXT,
-      amount_inr NUMERIC(12,2) NOT NULL DEFAULT 0,
-      amount_paise BIGINT NOT NULL DEFAULT 0,
-      currency VARCHAR(10) DEFAULT 'INR',
-      items_json JSONB DEFAULT '[]'::jsonb,
-      notes TEXT,
-      status VARCHAR(30) DEFAULT 'CREATED',
-      paid_at TIMESTAMP,
-      created_at TIMESTAMP DEFAULT NOW()
-    )
-  `);
-  await query(`CREATE INDEX IF NOT EXISTS idx_store_pay_shop ON storefront_payment_transactions (shop_id, created_at DESC)`);
-  await query(`CREATE INDEX IF NOT EXISTS idx_store_pay_rzp_order ON storefront_payment_transactions (razorpay_order_id)`);
-  await query(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS client_id INTEGER`);
-  await query(
-    `CREATE INDEX IF NOT EXISTS idx_stock_txns_shop_client ON stock_transactions (shop_id, client_id)`
-  );
-  await backfillMissingClientCodes();
-  await ensureAuditColumnsForTables(['storefront_customers', 'storefront_inquiries', 'storefront_orders']);
-  tablesEnsured = true;
-};
-
-export const generateNextClientCode = async (shopId, dbQuery = query) => {
-  const res = await dbQuery(
-    `SELECT client_code FROM storefront_customers WHERE shop_id = $1 AND client_code IS NOT NULL`,
-    [shopId]
-  );
-  const used = new Set((res.rows || []).map((r) => String(r.client_code || '').toUpperCase().trim()));
-  let seq = 1001;
-  for (const code of used) {
-    const m = code.match(/^CL-(\d+)$/);
-    if (m) {
-      const n = parseInt(m[1], 10);
-      if (n >= seq) seq = n + 1;
-    }
-  }
-  while (used.has(`CL-${seq}`)) {
-    seq += 1;
-  }
-  return `CL-${seq}`;
-};
-
-const backfillMissingClientCodes = async () => {
-  const missing = await query(
-    `SELECT id, shop_id FROM storefront_customers WHERE client_code IS NULL OR TRIM(client_code) = '' ORDER BY shop_id, id ASC`
-  );
-  for (const row of missing.rows || []) {
-    const nextCode = await generateNextClientCode(row.shop_id);
-    await query(
-      `UPDATE storefront_customers SET client_code = $1 WHERE id = $2 AND (client_code IS NULL OR TRIM(client_code) = '')`,
-      [nextCode, row.id]
-    );
-  }
+  await ensureCanonicalAccountsSchema();
 };
 
 const hashPassword = (password) => {
@@ -218,16 +72,21 @@ const resolveShopBySlug = async (rawSlug) => {
 
 const sanitizePublicClientRow = (row) => {
   if (!row) return null;
-  const hasCreds = Boolean(row.password_hash && (row.user_id || row.email));
+  const loginVal = row.login_id || row.user_id || '';
+  const hasCreds = Boolean(row.password_hash && (loginVal || row.email));
+  const numericId = row.client_id !== undefined && row.client_id !== null ? Number(row.client_id) : row.id;
   return {
-    id: row.id,
+    id: numericId,
+    account_id: typeof row.id === 'string' ? row.id : row.account_id || '',
+    account_code: row.account_code || '',
     shop_id: row.shop_id,
     client_code: row.client_code || '',
-    full_name: row.full_name,
+    full_name: row.account_name || row.full_name || '',
     email: row.email || '',
-    user_id: row.user_id || '',
-    phone: row.phone || '',
-    city: row.city || '',
+    user_id: loginVal,
+    login_id: loginVal,
+    phone: row.mobile || row.phone || '',
+    city: row.billing_city || row.city || '',
     preference: row.preference || '',
     client_source: row.client_source || 'ONLINE',
     offer_note: row.offer_note || '',
@@ -251,7 +110,7 @@ export const ensureClientForOfflineSale = async ({
 
   if (clientId) {
     const existingById = await dbQuery(
-      `SELECT id FROM storefront_customers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+      `SELECT client_id AS id FROM shop_accounts WHERE client_id = $1 AND shop_id = $2 LIMIT 1`,
       [Number(clientId), shopId]
     );
     if (existingById.rowCount > 0) return existingById.rows[0].id;
@@ -265,37 +124,65 @@ export const ensureClientForOfflineSale = async ({
     return null;
   }
 
+  const ensureClientIdOnRow = async (accRow) => {
+    if (accRow.client_id) return Number(accRow.client_id);
+    const cid = await allocateNextClientIntegerId(dbQuery);
+    const ccode = accRow.client_code || (await generateNextClientCode(shopId, dbQuery));
+    await dbQuery(
+      `UPDATE shop_accounts SET client_id = COALESCE(client_id, $1), client_code = COALESCE(NULLIF(client_code, ''), $2) WHERE id = $3`,
+      [cid, ccode, accRow.id]
+    );
+    return cid;
+  };
+
   if (digits.length >= 6) {
     const byPhone = await dbQuery(
-      `SELECT id FROM storefront_customers
+      `SELECT id, client_id, client_code FROM shop_accounts
        WHERE shop_id = $1
-         AND REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = $2
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         AND REGEXP_REPLACE(COALESCE(mobile, ''), '[^0-9]', '', 'g') = $2
        ORDER BY created_at ASC
        LIMIT 1`,
       [shopId, digits]
     );
-    if (byPhone.rowCount > 0) return byPhone.rows[0].id;
+    if (byPhone.rowCount > 0) return ensureClientIdOnRow(byPhone.rows[0]);
   }
 
   if (cleanName && cleanName.toLowerCase() !== 'walk-in customer') {
     const byName = await dbQuery(
-      `SELECT id FROM storefront_customers
-       WHERE shop_id = $1 AND LOWER(TRIM(full_name)) = LOWER($2)
+      `SELECT id, client_id, client_code FROM shop_accounts
+       WHERE shop_id = $1
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         AND LOWER(TRIM(account_name)) = LOWER($2)
        ORDER BY created_at ASC
        LIMIT 1`,
       [shopId, cleanName]
     );
-    if (byName.rowCount > 0) return byName.rows[0].id;
+    if (byName.rowCount > 0) return ensureClientIdOnRow(byName.rows[0]);
   }
 
   const nextClientCode = await generateNextClientCode(shopId, dbQuery);
+  const nextClientId = await allocateNextClientIntegerId(dbQuery);
+  const { nextSeq, nextCode } = await generateNextAccountSeqAndCode(shopId, dbQuery);
   const inserted = await dbQuery(
-    `INSERT INTO storefront_customers (shop_id, full_name, phone, client_code, client_source)
-     VALUES ($1, $2, $3, $4, 'OFFLINE')
-     RETURNING id`,
-    [shopId, cleanName || `Client ${cleanPhone}`, cleanPhone || null, nextClientCode]
+    `INSERT INTO shop_accounts (
+       id, shop_id, account_seq, account_code, account_name, account_group, account_type,
+       client_id, client_code, mobile, client_source, is_active
+     )
+     VALUES ($1,$2,$3,$4,$5,'SUNDRY_DEBTORS','CLIENT',$6,$7,$8,'OFFLINE',TRUE)
+     RETURNING client_id AS id`,
+    [
+      crypto.randomUUID(),
+      shopId,
+      nextSeq,
+      nextCode,
+      cleanName || `Client ${cleanPhone}`,
+      nextClientId,
+      nextClientCode,
+      cleanPhone || null,
+    ]
   );
-  return inserted.rows[0]?.id || null;
+  return inserted.rows[0]?.id || nextClientId;
 };
 
 export const syncOfflineSalesIntoClients = async (shopId) => {
@@ -372,9 +259,10 @@ export const registerStorefrontCustomer = async (req, res) => {
     const cleanUserId = String(user_id || normalizedEmail).trim();
 
     const existing = await query(
-      `SELECT id FROM storefront_customers
+      `SELECT id FROM shop_accounts
        WHERE shop_id = $1
-         AND (LOWER(COALESCE(email, '')) = $2 OR LOWER(COALESCE(user_id, '')) = LOWER($3))`,
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         AND (LOWER(COALESCE(email, '')) = $2 OR LOWER(COALESCE(login_id, '')) = LOWER($3))`,
       [shop.id, normalizedEmail, cleanUserId]
     );
     if (existing.rowCount > 0) {
@@ -383,11 +271,32 @@ export const registerStorefrontCustomer = async (req, res) => {
 
     const passwordHash = hashPassword(password);
     const nextClientCode = await generateNextClientCode(shop.id);
+    const nextClientId = await allocateNextClientIntegerId();
+    const { nextSeq, nextCode } = await generateNextAccountSeqAndCode(shop.id);
+    const trimmedName = String(full_name).trim();
     const insertRes = await query(
-      `INSERT INTO storefront_customers (shop_id, full_name, email, user_id, client_code, phone, client_source, password_hash)
-       VALUES ($1, $2, $3, $4, $5, $6, 'ONLINE', $7)
+      `INSERT INTO shop_accounts (
+         id, shop_id, account_seq, account_code, account_name, account_group, account_type,
+         client_id, client_code, email, login_id, mobile, client_source, password_hash, is_active,
+         created_by_id, created_by_name
+       )
+       VALUES ($1,$2,$3,$4,$5,'SUNDRY_DEBTORS','CLIENT',$6,$7,$8,$9,$10,'ONLINE',$11,TRUE,$12,$13)
        RETURNING *`,
-      [shop.id, String(full_name).trim(), normalizedEmail, cleanUserId, nextClientCode, String(phone || '').trim(), passwordHash]
+      [
+        crypto.randomUUID(),
+        shop.id,
+        nextSeq,
+        nextCode,
+        trimmedName,
+        nextClientId,
+        nextClientCode,
+        normalizedEmail,
+        cleanUserId,
+        String(phone || '').trim() || null,
+        passwordHash,
+        'storefront-self',
+        trimmedName,
+      ]
     );
 
     const customer = sanitizePublicClientRow(insertRes.rows[0]);
@@ -420,10 +329,12 @@ export const loginStorefrontCustomer = async (req, res) => {
     }
 
     const custRes = await query(
-      `SELECT * FROM storefront_customers
+      `SELECT * FROM shop_accounts
        WHERE shop_id = $1
-         AND (LOWER(COALESCE(user_id, '')) = $2 OR LOWER(COALESCE(email, '')) = $2)
-       ORDER BY id ASC
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         AND COALESCE(is_active, TRUE) = TRUE
+         AND (LOWER(COALESCE(login_id, '')) = $2 OR LOWER(COALESCE(email, '')) = $2)
+       ORDER BY created_at ASC
        LIMIT 1`,
       [shop.id, rawLogin]
     );
@@ -469,7 +380,7 @@ export const getStorefrontCustomerMe = async (req, res) => {
     }
 
     const custRes = await query(
-      `SELECT * FROM storefront_customers WHERE id = $1 AND shop_id = $2`,
+      `SELECT * FROM shop_accounts WHERE client_id = $1 AND shop_id = $2`,
       [decoded.customerId, decoded.shopId]
     );
     if (custRes.rowCount === 0) {
@@ -700,7 +611,8 @@ export const checkoutStorefrontCustomerCart = async (req, res) => {
     }
 
     const custRes = await query(
-      `SELECT id, shop_id, full_name, phone, offer_note FROM storefront_customers WHERE id = $1 AND shop_id = $2`,
+      `SELECT id AS account_id, client_id AS id, shop_id, account_name AS full_name, mobile AS phone, offer_note
+       FROM shop_accounts WHERE client_id = $1 AND shop_id = $2`,
       [decoded.customerId, decoded.shopId]
     );
     if (custRes.rowCount === 0) {
@@ -775,7 +687,8 @@ export const createStorefrontRazorpayOrder = async (req, res) => {
     }
 
     const custRes = await query(
-      `SELECT id, shop_id, full_name, email, phone, offer_note FROM storefront_customers WHERE id = $1 AND shop_id = $2`,
+      `SELECT id AS account_id, client_id AS id, shop_id, account_name AS full_name, email, mobile AS phone, offer_note
+       FROM shop_accounts WHERE client_id = $1 AND shop_id = $2`,
       [decoded.customerId, slugShop.id]
     );
     if (custRes.rowCount === 0) {
@@ -911,7 +824,8 @@ export const verifyStorefrontRazorpayPayment = async (req, res) => {
     }
 
     const custRes = await client.query(
-      `SELECT id, shop_id, full_name, phone, offer_note FROM storefront_customers WHERE id = $1 AND shop_id = $2`,
+      `SELECT id AS account_id, client_id AS id, shop_id, account_name AS full_name, mobile AS phone, offer_note
+       FROM shop_accounts WHERE client_id = $1 AND shop_id = $2`,
       [decoded.customerId, slugShop.id]
     );
     const customer = custRes.rows[0];
@@ -996,11 +910,14 @@ export const getShopStorefrontCustomers = async (req, res) => {
     const canSeeNames = isClientPiiAuthorized(req.user);
 
     const customersRes = await query(
-      `SELECT id, shop_id, client_code, full_name, email, user_id, phone, city, preference, client_source,
+      `SELECT id AS account_id, client_id, account_code, shop_id, client_code,
+              account_name, email, login_id, mobile, billing_city, preference, client_source,
+              opening_amount, opening_base_amount, opening_drcr, gstin, is_active,
               offer_note, offer_updated_at, created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at,
-              (password_hash IS NOT NULL AND (COALESCE(user_id, '') <> '' OR COALESCE(email, '') <> '')) AS has_portal_credentials
-       FROM storefront_customers
+              (password_hash IS NOT NULL AND (COALESCE(login_id, '') <> '' OR COALESCE(email, '') <> '')) AS has_portal_credentials
+       FROM shop_accounts
        WHERE shop_id = $1
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
        ORDER BY created_at DESC`,
       [shopId]
     );
@@ -1042,23 +959,54 @@ export const getShopStorefrontCustomers = async (req, res) => {
       cartsByCustomer[row.customer_id].push(row);
     });
 
-    const customers = (customersRes.rows || []).map((cust) => {
-      const cartItems = cartsByCustomer[cust.id] || [];
+    const customers = [];
+    for (const cust of customersRes.rows || []) {
+      let cid = cust.client_id ? Number(cust.client_id) : null;
+      let cCode = cust.client_code || '';
+      if (!cid) {
+        cid = await allocateNextClientIntegerId();
+        cCode = cCode || (await generateNextClientCode(shopId));
+        await query(
+          `UPDATE shop_accounts SET client_id = COALESCE(client_id, $1), client_code = COALESCE(NULLIF(client_code, ''), $2) WHERE id = $3`,
+          [cid, cCode, cust.account_id]
+        );
+      }
+      const cartItems = cartsByCustomer[cid] || [];
       const cartTotal = cartItems.reduce(
         (sum, item) => sum + Number(item.selling_price || 0) * Number(item.quantity || 1),
         0
       );
       const lastUpdated = cartItems.length > 0 ? cartItems[0].updated_at : null;
-      const off = offlineStatsMap.get(Number(cust.id)) || { purchase_count: 0, total_spent: 0 };
-      const onl = onlineStatsMap.get(Number(cust.id)) || { order_count: 0, total_spent: 0 };
-      const code = cust.client_code || `CL-${1000 + Number(cust.id)}`;
-      return {
-        ...cust,
+      const off = offlineStatsMap.get(cid) || { purchase_count: 0, total_spent: 0 };
+      const onl = onlineStatsMap.get(cid) || { order_count: 0, total_spent: 0 };
+      const code = cCode || `CL-${1000 + cid}`;
+      customers.push({
+        id: cid,
+        account_id: cust.account_id,
+        account_code: cust.account_code || '',
+        shop_id: cust.shop_id,
         client_code: code,
-        full_name: canSeeNames ? cust.full_name : code,
+        full_name: canSeeNames ? cust.account_name : code,
         email: canSeeNames ? cust.email || '' : '',
-        phone: canSeeNames ? cust.phone || '' : '',
-        user_id: canSeeNames ? cust.user_id || '' : '',
+        phone: canSeeNames ? cust.mobile || '' : '',
+        city: cust.billing_city || '',
+        preference: cust.preference || '',
+        client_source: cust.client_source || 'OFFLINE',
+        user_id: canSeeNames ? cust.login_id || '' : '',
+        login_id: canSeeNames ? cust.login_id || '' : '',
+        opening_amount: Number(cust.opening_amount || 0),
+        opening_base_amount: Number(cust.opening_base_amount || 0),
+        opening_drcr: cust.opening_drcr || 'Dr',
+        gstin: canSeeNames ? cust.gstin || '' : '',
+        is_active: cust.is_active !== false,
+        offer_note: cust.offer_note || '',
+        offer_updated_at: cust.offer_updated_at || null,
+        created_by_id: cust.created_by_id,
+        created_by_name: cust.created_by_name,
+        created_at: cust.created_at,
+        updated_by_id: cust.updated_by_id,
+        updated_by_name: cust.updated_by_name,
+        updated_at: cust.updated_at,
         has_portal_credentials: Boolean(cust.has_portal_credentials),
         cart_items: cartItems,
         cart_total: cartTotal,
@@ -1067,8 +1015,8 @@ export const getShopStorefrontCustomers = async (req, res) => {
         offline_purchase_count: Number(off.purchase_count || 0),
         online_order_count: Number(onl.order_count || 0),
         lifetime_value: Number(off.total_spent || 0) + Number(onl.total_spent || 0),
-      };
-    });
+      });
+    }
 
     const suggested_next_client_code = await generateNextClientCode(shopId);
     res.json({ success: true, customers, suggested_next_client_code, can_view_names: canSeeNames });
@@ -1103,7 +1051,7 @@ export const createUnifiedClient = async (req, res) => {
       : await generateNextClientCode(shopId);
 
     const dupCode = await query(
-      `SELECT id FROM storefront_customers WHERE shop_id = $1 AND UPPER(COALESCE(client_code, '')) = UPPER($2)`,
+      `SELECT id FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(client_code, '')) = UPPER($2)`,
       [shopId, cleanCode]
     );
     if (dupCode.rowCount > 0) {
@@ -1118,12 +1066,14 @@ export const createUnifiedClient = async (req, res) => {
 
     if (cleanUserId) {
       const dup = await query(
-        `SELECT id FROM storefront_customers
-         WHERE shop_id = $1 AND (LOWER(COALESCE(user_id, '')) = LOWER($2) OR LOWER(COALESCE(email, '')) = LOWER($2))`,
+        `SELECT id FROM shop_accounts
+         WHERE shop_id = $1
+           AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+           AND (LOWER(COALESCE(login_id, '')) = LOWER($2) OR LOWER(COALESCE(email, '')) = LOWER($2))`,
         [shopId, cleanUserId]
       );
       if (dup.rowCount > 0) {
-        return res.status(409).json({ success: false, message: 'A client with this User ID / Email already exists in this shop.' });
+        return res.status(409).json({ success: false, message: 'A client with this Client Portal Login / Email already exists in this shop.' });
       }
     }
 
@@ -1132,18 +1082,25 @@ export const createUnifiedClient = async (req, res) => {
     }
 
     const passwordHash = password ? hashPassword(password) : null;
+    const nextClientId = await allocateNextClientIntegerId();
+    const { nextSeq, nextCode } = await generateNextAccountSeqAndCode(shopId);
 
     const actor = getAuditActor(req);
     const inserted = await query(
-      `INSERT INTO storefront_customers (
-         shop_id, client_code, full_name, email, user_id, phone, city, preference, client_source, password_hash,
+      `INSERT INTO shop_accounts (
+         id, shop_id, account_seq, account_code, account_name, account_group, account_type,
+         client_id, client_code, email, login_id, mobile, billing_city, preference, client_source, password_hash, is_active,
          created_by_id, created_by_name
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       ) VALUES ($1,$2,$3,$4,$5,'SUNDRY_DEBTORS','CLIENT',$6,$7,$8,$9,$10,$11,$12,$13,$14,TRUE,$15,$16)
        RETURNING *`,
       [
+        crypto.randomUUID(),
         shopId,
-        cleanCode,
+        nextSeq,
+        nextCode,
         String(full_name).trim(),
+        nextClientId,
+        cleanCode,
         cleanEmail,
         cleanUserId,
         String(phone || '').trim() || null,
@@ -1172,17 +1129,23 @@ export const updateUnifiedClient = async (req, res) => {
     await ensureSkuBomTables();
     await ensureProductionTables();
     const shopId = req.shopId;
-    const customerId = Number(req.params.customerId);
+    const rawParam = String(req.params.customerId || '').trim();
+    const numericCid = /^\d+$/.test(rawParam) ? Number(rawParam) : null;
     const { client_code, full_name, phone, email, city, preference } = req.body || {};
 
     const curRes = await query(
-      `SELECT * FROM storefront_customers WHERE id = $1 AND shop_id = $2`,
-      [customerId, shopId]
+      `SELECT * FROM shop_accounts
+       WHERE shop_id = $1
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         AND (id = $2 OR ($3::int IS NOT NULL AND client_id = $3))
+       LIMIT 1`,
+      [shopId, rawParam, numericCid]
     );
     if (curRes.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Client not found in this shop.' });
     }
     const cur = curRes.rows[0];
+    const customerId = cur.client_id ? Number(cur.client_id) : await allocateNextClientIntegerId();
     const nextCode =
       client_code !== undefined && String(client_code).trim() !== ''
         ? String(client_code).toUpperCase().trim().replace(/\s+/g, '-')
@@ -1190,9 +1153,9 @@ export const updateUnifiedClient = async (req, res) => {
 
     if (nextCode) {
       const dupCode = await query(
-        `SELECT id FROM storefront_customers
+        `SELECT id FROM shop_accounts
          WHERE shop_id = $1 AND id <> $2 AND UPPER(COALESCE(client_code, '')) = UPPER($3)`,
-        [shopId, customerId, nextCode]
+        [shopId, cur.id, nextCode]
       );
       if (dupCode.rowCount > 0) {
         return res.status(409).json({
@@ -1205,16 +1168,17 @@ export const updateUnifiedClient = async (req, res) => {
     const nextName =
       full_name !== undefined && String(full_name).trim() !== ''
         ? String(full_name).trim()
-        : cur.full_name;
+        : cur.account_name;
 
     const updActor = getAuditActor(req);
     const updated = await query(
-      `UPDATE storefront_customers
-       SET client_code = $1,
-           full_name = $2,
-           phone = COALESCE($3, phone),
+      `UPDATE shop_accounts
+       SET client_id = COALESCE(client_id, $11),
+           client_code = $1,
+           account_name = $2,
+           mobile = COALESCE($3, mobile),
            email = COALESCE($4, email),
-           city = COALESCE($5, city),
+           billing_city = COALESCE($5, billing_city),
            preference = COALESCE($6, preference),
            updated_by_id = $9,
            updated_by_name = $10,
@@ -1228,10 +1192,11 @@ export const updateUnifiedClient = async (req, res) => {
         email !== undefined ? (String(email).trim().toLowerCase() || null) : null,
         city !== undefined ? (String(city).trim() || null) : null,
         preference !== undefined ? (String(preference).trim() || null) : null,
-        customerId,
+        cur.id,
         shopId,
         updActor.id,
         updActor.name,
+        customerId,
       ]
     );
 
@@ -1276,31 +1241,40 @@ export const getClientPassport = async (req, res) => {
     await ensureProductionTables();
 
     const shopId = req.shopId;
-    const customerId = Number(req.params.customerId);
+    const rawParam = String(req.params.customerId || '').trim();
+    const numericCid = /^\d+$/.test(rawParam) ? Number(rawParam) : null;
     const canSeeNames = isClientPiiAuthorized(req.user);
 
     const custRes = await query(
       `SELECT *,
-              (password_hash IS NOT NULL AND (COALESCE(user_id, '') <> '' OR COALESCE(email, '') <> '')) AS has_portal_credentials
-       FROM storefront_customers
-       WHERE id = $1 AND shop_id = $2`,
-      [customerId, shopId]
+              (password_hash IS NOT NULL AND (COALESCE(login_id, '') <> '' OR COALESCE(email, '') <> '')) AS has_portal_credentials
+       FROM shop_accounts
+       WHERE shop_id = $1
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         AND (id = $2 OR ($3::int IS NOT NULL AND client_id = $3))
+       LIMIT 1`,
+      [shopId, rawParam, numericCid]
     );
     if (custRes.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Client not found in this shop.' });
     }
 
     const rawCust = custRes.rows[0];
-    const cleanCode = rawCust.client_code || `CL-${1000 + Number(rawCust.id)}`;
+    const clientId = rawCust.client_id ? Number(rawCust.client_id) : await allocateNextClientIntegerId();
+    const cleanCode = rawCust.client_code || `CL-${1000 + clientId}`;
+    const fullName = rawCust.account_name || '';
     const clientSummary = {
-      id: rawCust.id,
+      id: clientId,
+      account_id: rawCust.id,
+      account_code: rawCust.account_code || '',
       shop_id: rawCust.shop_id,
       client_code: cleanCode,
-      full_name: canSeeNames ? rawCust.full_name : cleanCode,
+      full_name: canSeeNames ? fullName : cleanCode,
       email: canSeeNames ? rawCust.email || '' : '',
-      phone: canSeeNames ? rawCust.phone || '' : '',
-      user_id: canSeeNames ? rawCust.user_id || '' : '',
-      city: rawCust.city || '',
+      phone: canSeeNames ? rawCust.mobile || '' : '',
+      user_id: canSeeNames ? rawCust.login_id || '' : '',
+      login_id: canSeeNames ? rawCust.login_id || '' : '',
+      city: rawCust.billing_city || '',
       preference: rawCust.preference || '',
       client_source: rawCust.client_source || 'OFFLINE',
       offer_note: rawCust.offer_note || '',
@@ -1309,17 +1283,17 @@ export const getClientPassport = async (req, res) => {
     };
 
     // 1. Cart
-    const cart = await fetchCustomerCart(rawCust.id);
+    const cart = await fetchCustomerCart(clientId);
 
     // 2. Orders & Purchase History
-    const cleanPhone = normalizePhoneDigits(rawCust.phone || '');
+    const cleanPhone = normalizePhoneDigits(rawCust.mobile || '');
     const [onlineOrdRes, offlineSalesRes] = await Promise.all([
       query(
         `SELECT id, items, total_amount, offer_note, status, created_at
          FROM storefront_orders
          WHERE shop_id = $1 AND customer_id = $2
          ORDER BY created_at DESC`,
-        [shopId, rawCust.id]
+        [shopId, clientId]
       ),
       query(
         `SELECT t.id, t.invoice_no, t.quantity, t.unit_price, t.total_amount, t.payment_method,
@@ -1334,7 +1308,7 @@ export const getClientPassport = async (req, res) => {
              OR ($4 <> '' AND LOWER(TRIM(COALESCE(t.party_name, ''))) = LOWER(TRIM($4)))
            )
          ORDER BY t.transaction_date DESC`,
-        [shopId, rawCust.id, cleanPhone, rawCust.full_name || '']
+        [shopId, clientId, cleanPhone, fullName]
       ),
     ]);
 
@@ -1391,7 +1365,7 @@ export const getClientPassport = async (req, res) => {
              OR ($4 <> '' AND LOWER(TRIM(COALESCE(client_name, ''))) = LOWER(TRIM($4)))
            )
          ORDER BY created_at DESC`,
-        [shopId, rawCust.id, cleanCode, rawCust.full_name || '']
+        [shopId, clientId, cleanCode, fullName]
       ),
       query(
         `SELECT j.* FROM production_jobs j
@@ -1402,7 +1376,7 @@ export const getClientPassport = async (req, res) => {
              OR ($4 <> '' AND LOWER(TRIM(COALESCE(j.client_name, ''))) = LOWER(TRIM($4)))
            )
          ORDER BY j.created_at DESC`,
-        [shopId, rawCust.id, cleanCode, rawCust.full_name || '']
+        [shopId, clientId, cleanCode, fullName]
       ),
     ]);
 
@@ -1426,7 +1400,7 @@ export const getClientPassport = async (req, res) => {
           current_karigar: j.current_karigar || '',
           del_date: j.del_date || null,
           client_code: j.client_code || cleanCode,
-          client_name: canSeeNames ? j.client_name || rawCust.full_name : cleanCode,
+          client_name: canSeeNames ? j.client_name || fullName : cleanCode,
           created_at: j.created_at,
         };
       }),
@@ -1446,7 +1420,7 @@ export const getClientPassport = async (req, res) => {
           process_sequence: [],
           del_date: po.del_date || null,
           client_code: po.client_code || cleanCode,
-          client_name: canSeeNames ? po.client_name || rawCust.full_name : cleanCode,
+          client_name: canSeeNames ? po.client_name || fullName : cleanCode,
           created_at: po.created_at,
         })),
     ];
@@ -1462,7 +1436,7 @@ export const getClientPassport = async (req, res) => {
            OR ($4 <> '' AND REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = $4)
          )
        ORDER BY created_at DESC`,
-      [shopId, rawCust.id, rawCust.email || '', cleanPhone]
+      [shopId, clientId, rawCust.email || '', cleanPhone]
     );
 
     const custom_designs = (inqRes.rows || []).map((inq) => ({
@@ -1494,7 +1468,7 @@ export const getClientPassport = async (req, res) => {
            OR UPPER(COALESCE(b.assigned_client_code, '')) = UPPER($3)
          )
        ORDER BY b.updated_at DESC`,
-      [shopId, rawCust.id, cleanCode]
+      [shopId, clientId, cleanCode]
     );
 
     const assigned_skus = (assignedSkuRes.rows || []).map((r) => ({
@@ -1511,7 +1485,7 @@ export const getClientPassport = async (req, res) => {
       in_stock: Number(r.current_stock || 0) > 0,
       is_public: r.is_public !== false,
       assigned_client_code: r.assigned_client_code || cleanCode,
-      assigned_client_name: canSeeNames ? r.assigned_client_name || rawCust.full_name : cleanCode,
+      assigned_client_name: canSeeNames ? r.assigned_client_name || fullName : cleanCode,
       images: Array.from(
         new Set(
           [
@@ -1574,39 +1548,46 @@ export const updateClientCredentials = async (req, res) => {
   try {
     await ensureStorefrontCustomerTables();
     const shopId = req.shopId;
-    const customerId = Number(req.params.customerId);
-    const { user_id, password } = req.body || {};
+    const rawParam = String(req.params.customerId || req.params.id || '').trim();
+    const numericCid = /^\d+$/.test(rawParam) ? Number(rawParam) : null;
+    const { user_id, login_id, password } = req.body || {};
 
-    if (!customerId) {
+    if (!rawParam) {
       return res.status(400).json({ success: false, message: 'Invalid client ID.' });
     }
 
     const existingRes = await query(
-      `SELECT * FROM storefront_customers WHERE id = $1 AND shop_id = $2`,
-      [customerId, shopId]
+      `SELECT * FROM shop_accounts
+       WHERE shop_id = $1
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         AND (id = $2 OR ($3::int IS NOT NULL AND client_id = $3))
+       LIMIT 1`,
+      [shopId, rawParam, numericCid]
     );
     if (existingRes.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Client not found in this shop.' });
     }
 
     const existing = existingRes.rows[0];
+    const requestedLogin = login_id !== undefined ? login_id : user_id;
     const nextUserId =
-      user_id !== undefined && String(user_id).trim() !== ''
-        ? String(user_id).trim()
-        : existing.user_id || existing.email || '';
+      requestedLogin !== undefined && String(requestedLogin).trim() !== ''
+        ? String(requestedLogin).trim()
+        : existing.login_id || existing.email || '';
 
     if (!nextUserId) {
-      return res.status(400).json({ success: false, message: 'User ID is required for client login.' });
+      return res.status(400).json({ success: false, message: 'Client Portal Login is required for client login.' });
     }
 
     const dup = await query(
-      `SELECT id FROM storefront_customers
+      `SELECT id FROM shop_accounts
        WHERE shop_id = $1 AND id <> $2
-         AND (LOWER(COALESCE(user_id, '')) = LOWER($3) OR LOWER(COALESCE(email, '')) = LOWER($3))`,
-      [shopId, customerId, nextUserId]
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         AND (LOWER(COALESCE(login_id, '')) = LOWER($3) OR LOWER(COALESCE(email, '')) = LOWER($3))`,
+      [shopId, existing.id, nextUserId]
     );
     if (dup.rowCount > 0) {
-      return res.status(409).json({ success: false, message: 'This User ID is already assigned to another client.' });
+      return res.status(409).json({ success: false, message: 'This Client Portal Login is already assigned to another client.' });
     }
 
     let nextPasswordHash = existing.password_hash;
@@ -1621,11 +1602,11 @@ export const updateClientCredentials = async (req, res) => {
 
     const credActor = getAuditActor(req);
     const updated = await query(
-      `UPDATE storefront_customers
-       SET user_id = $1, password_hash = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW()
+      `UPDATE shop_accounts
+       SET login_id = $1, password_hash = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW()
        WHERE id = $3 AND shop_id = $4
        RETURNING *`,
-      [nextUserId, nextPasswordHash, customerId, shopId, credActor.id, credActor.name]
+      [nextUserId, nextPasswordHash, existing.id, shopId, credActor.id, credActor.name]
     );
 
     res.json({
@@ -1734,10 +1715,10 @@ export const saveCustomerCartOffer = async (req, res) => {
     const { offer_note = '' } = req.body || {};
     const offerActor = getAuditActor(req);
     const updated = await query(
-      `UPDATE storefront_customers
+      `UPDATE shop_accounts
        SET offer_note = $1, offer_updated_at = NOW(), updated_by_id = $4, updated_by_name = $5, updated_at = NOW()
-       WHERE id = $2 AND shop_id = $3
-       RETURNING id, offer_note, offer_updated_at, updated_by_id, updated_by_name, updated_at`,
+       WHERE client_id = $2 AND shop_id = $3
+       RETURNING client_id AS id, id AS account_id, offer_note, offer_updated_at, updated_by_id, updated_by_name, updated_at`,
       [String(offer_note || '').trim(), Number(customerId), req.shopId, offerActor.id, offerActor.name]
     );
     if (updated.rowCount === 0) {
@@ -1755,7 +1736,8 @@ export const createOrderFromCustomerCart = async (req, res) => {
     await ensureStorefrontCustomerTables();
     const { customerId } = req.params;
     const custRes = await query(
-      `SELECT id, full_name, phone, offer_note FROM storefront_customers WHERE id = $1 AND shop_id = $2`,
+      `SELECT id AS account_id, client_id AS id, account_name AS full_name, mobile AS phone, offer_note
+       FROM shop_accounts WHERE client_id = $1 AND shop_id = $2`,
       [Number(customerId), req.shopId]
     );
     if (custRes.rowCount === 0) {
@@ -1822,7 +1804,9 @@ export const getEcommerceDashboardOverview = async (req, res) => {
     );
 
     const custRes = await query(
-      `SELECT COUNT(*)::int AS total_customers FROM storefront_customers WHERE shop_id = $1`,
+      `SELECT COUNT(*)::int AS total_customers
+       FROM shop_accounts
+       WHERE shop_id = $1 AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)`,
       [shopId]
     );
 

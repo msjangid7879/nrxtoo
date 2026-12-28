@@ -1618,13 +1618,6 @@ export const PublicStorefrontPage = () => {
                 </div>
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-neutral-700">Reference Image (Optional)</label>
-                  <input
-                    type="text"
-                    placeholder="Paste image URL (Google Drive or direct link)..."
-                    value={inquiryForm.reference_image.startsWith('data:') ? '' : inquiryForm.reference_image}
-                    onChange={(e) => setInquiryForm((p) => ({ ...p, reference_image: resolveImageUrl(e.target.value) }))}
-                    className="w-full px-3 py-1.5 text-xs border border-neutral-200 rounded-lg focus:outline-none focus:border-amber-700"
-                  />
                   <div className="flex items-center gap-2">
                     <input
                       type="file"
@@ -1638,7 +1631,7 @@ export const PublicStorefrontPage = () => {
                         };
                         reader.readAsDataURL(file);
                       }}
-                      className="text-[11px] text-neutral-500 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border file:border-neutral-200 file:text-[11px] file:bg-neutral-50 file:text-neutral-700 hover:file:bg-neutral-100 cursor-pointer"
+                      className="text-[11px] text-neutral-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-neutral-200 file:text-[11px] file:bg-neutral-50 file:text-neutral-700 hover:file:bg-neutral-100 cursor-pointer"
                     />
                   </div>
                   {inquiryForm.reference_image && (

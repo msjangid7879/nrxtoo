@@ -8,7 +8,7 @@ import {
   deleteSale,
 } from './transactionsController.js';
 import { authGuard } from '../../middleware/authGuard.js';
-import { requireAnyTabPermission } from '../../middleware/roleGuard.js';
+import { requireAnyTabPermission, requireVoucherPermission } from '../../middleware/roleGuard.js';
 
 const router = Router();
 
@@ -30,6 +30,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'PURCHASES', action: 'create' },
     { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
   ]),
+  requireVoucherPermission('PURCHASE_BILL', 'create'),
   recordPurchase
 );
 router.post(
@@ -38,6 +39,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'SALES', action: 'create' },
     { moduleKey: 'accounting', tabKey: 'vouchers', action: 'create' },
   ]),
+  requireVoucherPermission('SALE_INVOICE', 'create'),
   recordSale
 );
 router.put(
@@ -46,6 +48,7 @@ router.put(
     { moduleKey: 'inventory', tabKey: 'SALES', action: 'update' },
     { moduleKey: 'accounting', tabKey: 'vouchers', action: 'update' },
   ]),
+  requireVoucherPermission('SALE_INVOICE', 'update'),
   updateSale
 );
 router.post(
@@ -54,6 +57,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'SALES', action: 'update' },
     { moduleKey: 'accounting', tabKey: 'vouchers', action: 'update' },
   ]),
+  requireVoucherPermission('SALE_INVOICE', 'update'),
   returnSale
 );
 router.delete(
@@ -62,6 +66,7 @@ router.delete(
     { moduleKey: 'inventory', tabKey: 'SALES', action: 'delete' },
     { moduleKey: 'accounting', tabKey: 'vouchers', action: 'delete' },
   ]),
+  requireVoucherPermission('SALE_INVOICE', 'delete'),
   deleteSale
 );
 

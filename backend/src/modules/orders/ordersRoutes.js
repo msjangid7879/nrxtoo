@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authGuard } from '../../middleware/authGuard.js';
-import { requireAnyTabPermission } from '../../middleware/roleGuard.js';
+import { requireAnyTabPermission, requireVoucherPermission } from '../../middleware/roleGuard.js';
 import {
   createOrderEndpoint,
   deleteOrderEndpoint,
@@ -39,11 +39,11 @@ const DELETE_ORDER_PERMS = [
   { moduleKey: 'clients', tabKey: 'orders', action: 'delete' },
 ];
 
-router.get('/bootstrap', requireAnyTabPermission(READ_ORDER_PERMS), getOrdersBootstrap);
-router.get('/', requireAnyTabPermission(READ_ORDER_PERMS), listOrders);
-router.get('/:id', requireAnyTabPermission(READ_ORDER_PERMS), getOrderById);
-router.post('/', requireAnyTabPermission(CREATE_ORDER_PERMS), createOrderEndpoint);
-router.put('/:id', requireAnyTabPermission(UPDATE_ORDER_PERMS), updateOrderEndpoint);
-router.delete('/:id', requireAnyTabPermission(DELETE_ORDER_PERMS), deleteOrderEndpoint);
+router.get('/bootstrap', requireAnyTabPermission(READ_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'read'), getOrdersBootstrap);
+router.get('/', requireAnyTabPermission(READ_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'read'), listOrders);
+router.get('/:id', requireAnyTabPermission(READ_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'read'), getOrderById);
+router.post('/', requireAnyTabPermission(CREATE_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'create'), createOrderEndpoint);
+router.put('/:id', requireAnyTabPermission(UPDATE_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'update'), updateOrderEndpoint);
+router.delete('/:id', requireAnyTabPermission(DELETE_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'delete'), deleteOrderEndpoint);
 
 export default router;

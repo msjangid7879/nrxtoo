@@ -34,6 +34,7 @@ import {
   BadgeCheck,
   KeyRound,
   Database,
+  BookUser,
   Image,
   PackageCheck,
   Calculator,
@@ -110,6 +111,7 @@ export const STATIC_DASHBOARD_SHORTCUTS = [
   { id: 'admin:users', moduleKey: 'admin', moduleLabel: 'Admin Panel', tabKey: 'users', label: 'Users & Roles', description: 'Manage showroom staff logins & designations', path: '/admin?tab=users', icon: Users },
   { id: 'admin:permissions', moduleKey: 'admin', moduleLabel: 'Admin Panel', tabKey: 'permissions', label: 'Granular Permissions', description: 'Configure per-tab & master CRUD access', path: '/admin?tab=permissions', icon: KeyRound },
   { id: 'admin:masters', moduleKey: 'admin', moduleLabel: 'Admin Panel', tabKey: 'masters', label: 'Masters Registry', description: 'Centralized metals, purities, HSN & dept masters', path: '/admin?tab=masters', icon: Database },
+  { id: 'admin:accounts', moduleKey: 'admin', moduleLabel: 'Admin Panel', tabKey: 'accounts', label: 'Account Master', description: 'Unified ledger master for clients, vendors, karigars, banks & openings', path: '/admin?tab=accounts', icon: BookUser },
   { id: 'admin:modules', moduleKey: 'admin', moduleLabel: 'Admin Panel', tabKey: 'modules', label: 'Module Visibility', description: 'Enable or turn off suite modules per shop', path: '/admin?tab=modules', icon: ShieldCheck },
 ];
 

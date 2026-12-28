@@ -13,9 +13,12 @@ import {
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let mastersTablesEnsured = false;
+let mastersEnsurePromise = null;
 
 export const ensureMastersTables = async () => {
   if (mastersTablesEnsured) return;
+  if (mastersEnsurePromise) return mastersEnsurePromise;
+  mastersEnsurePromise = (async () => {
 
   await query(`
     CREATE TABLE IF NOT EXISTS shop_masters (
@@ -57,14 +60,25 @@ export const ensureMastersTables = async () => {
 
   mastersTablesEnsured = true;
   await ensureAuditColumnsForTables(['shop_masters']);
+  })();
+  try {
+    await mastersEnsurePromise;
+  } finally {
+    mastersEnsurePromise = null;
+  }
 };
 
 export const ensureShopMastersSeeded = async (shopId) => {
   if (!shopId) return;
   await ensureMastersTables();
 
-  const seedCheck = await query(`SELECT 1 FROM shop_master_seeds WHERE shop_id = $1 LIMIT 1`, [shopId]);
-  if (seedCheck.rowCount > 0) return;
+  const existingTypesRes = await query(
+    `SELECT DISTINCT module_key, master_type FROM shop_masters WHERE shop_id = $1`,
+    [shopId]
+  );
+  const existingTypeSet = new Set(
+    (existingTypesRes.rows || []).map((r) => `${r.module_key}::${r.master_type}`)
+  );
 
   await query(
     `INSERT INTO shop_master_seeds (shop_id) VALUES ($1) ON CONFLICT (shop_id) DO NOTHING`,
@@ -73,6 +87,7 @@ export const ensureShopMastersSeeded = async (shopId) => {
 
   for (const [moduleKey, types] of Object.entries(MASTER_TYPES_REGISTRY)) {
     for (const mt of types) {
+      if (existingTypeSet.has(`${moduleKey}::${mt.key}`)) continue;
       for (const def of mt.defaults || []) {
         await query(
           `INSERT INTO shop_masters (
@@ -146,6 +161,10 @@ export const checkMasterUsageCount = async ({ shopId, moduleKey, masterType, cod
         `SELECT COUNT(*)::int AS cnt FROM vault_transfer_ledger WHERE shop_id = $1 AND (UPPER(COALESCE(location,'')) = UPPER($2) OR UPPER(COALESCE(counterparty_location,'')) = UPPER($2))`,
         [shopId, c]
       );
+      total += await safeCount(
+        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(location,'')) IN (UPPER($2), UPPER($3))`,
+        [shopId, c, l]
+      );
     } else if (masterType === 'measurement_unit') {
       total += await safeCount(
         `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND LOWER(COALESCE(unit,'')) IN (LOWER($2), LOWER($3))`,
@@ -197,12 +216,12 @@ export const checkMasterUsageCount = async ({ shopId, moduleKey, masterType, cod
   } else if (moduleKey === 'clients') {
     if (masterType === 'client_preference') {
       total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM storefront_customers WHERE shop_id = $1 AND LOWER(COALESCE(preference,'')) IN (LOWER($2), LOWER($3))`,
+        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL) AND LOWER(COALESCE(preference,'')) IN (LOWER($2), LOWER($3))`,
         [shopId, c, l]
       );
     } else if (masterType === 'client_city') {
       total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM storefront_customers WHERE shop_id = $1 AND LOWER(COALESCE(city,'')) IN (LOWER($2), LOWER($3))`,
+        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL) AND LOWER(COALESCE(billing_city,'')) IN (LOWER($2), LOWER($3))`,
         [shopId, c, l]
       );
     }
@@ -218,6 +237,10 @@ export const checkMasterUsageCount = async ({ shopId, moduleKey, masterType, cod
       );
       total += await safeCount(
         `SELECT COUNT(*)::int AS cnt FROM department_tool_movements WHERE shop_id = $1 AND LOWER(COALESCE(department,'')) IN (LOWER($2), LOWER($3))`,
+        [shopId, c, l]
+      );
+      total += await safeCount(
+        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND LOWER(COALESCE(department,'')) IN (LOWER($2), LOWER($3))`,
         [shopId, c, l]
       );
     } else if (masterType === 'leave_type') {
@@ -270,6 +293,31 @@ export const checkMasterUsageCount = async ({ shopId, moduleKey, masterType, cod
     } else if (masterType === 'challan_type') {
       total += await safeCount(
         `SELECT COUNT(*)::int AS cnt FROM delivery_challans WHERE shop_id = $1 AND UPPER(COALESCE(challan_type,'')) IN (UPPER($2), UPPER($3))`,
+        [shopId, c, l]
+      );
+    } else if (masterType === 'account_group') {
+      total += await safeCount(
+        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(account_group,'')) IN (UPPER($2), UPPER($3))`,
+        [shopId, c, l]
+      );
+    } else if (masterType === 'account_type') {
+      total += await safeCount(
+        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(account_type,'')) IN (UPPER($2), UPPER($3))`,
+        [shopId, c, l]
+      );
+    } else if (masterType === 'currency') {
+      total += await safeCount(
+        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(currency,'')) IN (UPPER($2), UPPER($3))`,
+        [shopId, c, l]
+      );
+    } else if (masterType === 'indian_state') {
+      total += await safeCount(
+        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND LOWER(COALESCE(billing_state,'')) IN (LOWER($2), LOWER($3))`,
+        [shopId, c, l]
+      );
+    } else if (masterType === 'price_type') {
+      total += await safeCount(
+        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(price_type,'')) IN (UPPER($2), UPPER($3))`,
         [shopId, c, l]
       );
     }

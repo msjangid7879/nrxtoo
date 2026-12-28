@@ -3,6 +3,13 @@ import {
   checkModuleAnyRead,
   checkMasterPermission,
   checkAnyMasterPermission,
+  checkReportPermission,
+  checkExportPermission,
+  checkVoucherPermission,
+  checkDepartmentPermission,
+  checkLocationScope,
+  checkBackdateEditWindow,
+  getEffectiveSecurityControls,
 } from '../config/modulePermissionsConfig.js';
 
 export const requireRole = (allowedRoles) => {
@@ -201,4 +208,158 @@ export const requireMasterPermission = (moduleOrResolver, masterTypeOrResolver, 
       next(err);
     }
   };
+};
+
+export const requireReportPermission = (reportOrResolver, action = 'read') => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+      }
+      if (req.user.role === 'ADMIN' || req.user.role === 'PLATFORM_SUPER_ADMIN') return next();
+      const reportKey =
+        typeof reportOrResolver === 'function' ? await reportOrResolver(req) : reportOrResolver;
+      if (!checkReportPermission({ user: req.user, reportKey, action })) {
+        return res.status(403).json({
+          success: false,
+          code: action === 'export' ? 'FORBIDDEN_EXPORT_PERMISSION' : 'FORBIDDEN_REPORT_PERMISSION',
+          report: reportKey,
+          action,
+          message: `Forbidden: Missing '${action}' permission for report '${reportKey}'.`,
+        });
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+};
+
+export const requireExportPermission = (reportOrResolver = null) => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+      }
+      if (req.user.role === 'ADMIN' || req.user.role === 'PLATFORM_SUPER_ADMIN') return next();
+      const reportKey =
+        typeof reportOrResolver === 'function' ? await reportOrResolver(req) : reportOrResolver;
+      if (!checkExportPermission({ user: req.user, reportKey })) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_EXPORT_PERMISSION',
+          report: reportKey,
+          message: 'Forbidden: Data export is disabled or report export permission is missing for your account.',
+        });
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+};
+
+export const requireVoucherPermission = (voucherOrResolver, action = 'read') => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+      }
+      if (req.user.role === 'ADMIN' || req.user.role === 'PLATFORM_SUPER_ADMIN') return next();
+      const voucherKey =
+        typeof voucherOrResolver === 'function' ? await voucherOrResolver(req) : voucherOrResolver;
+      if (!checkVoucherPermission({ user: req.user, voucherKey, action })) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_VOUCHER_PERMISSION',
+          voucher: voucherKey,
+          action,
+          message: `Forbidden: Missing '${action}' voucher permission for '${voucherKey}'.`,
+        });
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+};
+
+export const requireDepartmentPermission = (deptOrResolver, action = 'read') => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+      }
+      if (req.user.role === 'ADMIN' || req.user.role === 'PLATFORM_SUPER_ADMIN') return next();
+      const deptKey =
+        typeof deptOrResolver === 'function' ? await deptOrResolver(req) : deptOrResolver;
+      if (deptKey && !checkDepartmentPermission({ user: req.user, deptKey, action })) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_DEPARTMENT_PERMISSION',
+          department: deptKey,
+          action,
+          message: `Forbidden: Missing '${action}' permission for department '${deptKey}'.`,
+        });
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+};
+
+export const requireNotHiddenCosting = () => {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+    }
+    const controls = getEffectiveSecurityControls(req.user);
+    if (controls.hide_costing) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_COSTING_HIDDEN',
+        message: 'Forbidden: Costing access is restricted for your user account.',
+      });
+    }
+    next();
+  };
+};
+
+export const requireLocationAccess = (locationOrResolver) => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+      }
+      const loc =
+        typeof locationOrResolver === 'function' ? await locationOrResolver(req) : locationOrResolver;
+      if (loc && !checkLocationScope({ user: req.user, location: loc })) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_LOCATION_SCOPE',
+          location: loc,
+          message: `Forbidden: Your account does not have access to vault/location '${loc}'.`,
+        });
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+};
+
+export const enforceBackdateWindow = (user, recordDate, res) => {
+  const chk = checkBackdateEditWindow({ user, recordDate });
+  if (!chk.allowed) {
+    res.status(403).json({
+      success: false,
+      code: 'FORBIDDEN_EDIT_WINDOW',
+      allow_edit_days: chk.allow_edit_days,
+      age_days: chk.age_days,
+      message: chk.reason,
+    });
+    return false;
+  }
+  return true;
 };

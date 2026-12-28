@@ -68,7 +68,7 @@ export const getSuperAdminOverview = async (req, res) => {
     const invRes = await query(`SELECT COUNT(*)::int AS total FROM inventory_items`);
     let custTotal = 0;
     try {
-      const custRes = await query(`SELECT COUNT(*)::int AS total FROM storefront_customers`);
+      const custRes = await query(`SELECT COUNT(*)::int AS total FROM shop_accounts WHERE UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL`);
       custTotal = custRes.rows[0]?.total || 0;
     } catch {
       custTotal = 0;

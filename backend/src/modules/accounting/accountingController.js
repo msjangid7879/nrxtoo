@@ -13,7 +13,12 @@ import {
   resolveHsnCode,
 } from '../../utils/accountingCalculations.js';
 import { isClientPiiAuthorized } from '../../utils/clientMasking.js';
-import { checkTabPermission } from '../../config/modulePermissionsConfig.js';
+import {
+  checkTabPermission,
+  getEffectiveSecurityControls,
+  redactCostingAndValuation,
+} from '../../config/modulePermissionsConfig.js';
+import { enforceBackdateWindow } from '../../middleware/roleGuard.js';
 import { ensureInventoryOpsTables } from '../inventory/inventoryOpsController.js';
 import { ensureStorefrontCustomerTables } from '../storefront/storefrontCustomerController.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
@@ -112,6 +117,8 @@ export const ensureAccountingTables = async () => {
       created_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await query(`ALTER TABLE accounting_notes ADD COLUMN IF NOT EXISTS is_return_note BOOLEAN DEFAULT FALSE`);
+  await query(`ALTER TABLE accounting_notes ADD COLUMN IF NOT EXISTS source_tx_id VARCHAR(80)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_acc_notes_shop ON accounting_notes (shop_id, created_at DESC)`);
 
   await query(`
@@ -188,7 +195,7 @@ const loadShopAccountingBundle = async (shopId, user) => {
                 sc.client_code
          FROM stock_transactions t
          JOIN inventory_items i ON i.id = t.item_id
-         LEFT JOIN storefront_customers sc ON sc.id = t.client_id AND sc.shop_id = t.shop_id
+         LEFT JOIN shop_accounts sc ON sc.client_id = t.client_id AND sc.shop_id = t.shop_id
          WHERE t.shop_id = $1
          ORDER BY t.transaction_date DESC`,
         [shopId]
@@ -196,7 +203,7 @@ const loadShopAccountingBundle = async (shopId, user) => {
       query(
         `SELECT n.*, sc.client_code
          FROM accounting_notes n
-         LEFT JOIN storefront_customers sc ON sc.id = n.client_id AND sc.shop_id = n.shop_id
+         LEFT JOIN shop_accounts sc ON sc.client_id = n.client_id AND sc.shop_id = n.shop_id
          WHERE n.shop_id = $1
          ORDER BY n.created_at DESC`,
         [shopId]
@@ -204,7 +211,7 @@ const loadShopAccountingBundle = async (shopId, user) => {
       query(
         `SELECT og.*, sc.client_code
          FROM old_gold_intake og
-         LEFT JOIN storefront_customers sc ON sc.id = og.client_id AND sc.shop_id = og.shop_id
+         LEFT JOIN shop_accounts sc ON sc.client_id = og.client_id AND sc.shop_id = og.shop_id
          WHERE og.shop_id = $1
          ORDER BY og.created_at DESC`,
         [shopId]
@@ -212,7 +219,7 @@ const loadShopAccountingBundle = async (shopId, user) => {
       query(
         `SELECT p.*, sc.client_code
          FROM accounting_voucher_payments p
-         LEFT JOIN storefront_customers sc ON sc.id = p.client_id AND sc.shop_id = p.shop_id
+         LEFT JOIN shop_accounts sc ON sc.client_id = p.client_id AND sc.shop_id = p.shop_id
          WHERE p.shop_id = $1
          ORDER BY p.created_at DESC`,
         [shopId]
@@ -221,7 +228,7 @@ const loadShopAccountingBundle = async (shopId, user) => {
       query(
         `SELECT c.*, sc.client_code
          FROM delivery_challans c
-         LEFT JOIN storefront_customers sc ON sc.id = c.client_id AND sc.shop_id = c.shop_id
+         LEFT JOIN shop_accounts sc ON sc.client_id = c.client_id AND sc.shop_id = c.shop_id
          WHERE c.shop_id = $1
          ORDER BY c.created_at DESC`,
         [shopId]
@@ -229,7 +236,7 @@ const loadShopAccountingBundle = async (shopId, user) => {
       query(
         `SELECT o.*, sc.client_code
          FROM accounting_party_openings o
-         LEFT JOIN storefront_customers sc ON sc.id = o.client_id AND sc.shop_id = o.shop_id
+         LEFT JOIN shop_accounts sc ON sc.client_id = o.client_id AND sc.shop_id = o.shop_id
          WHERE o.shop_id = $1`,
         [shopId]
       ),
@@ -323,22 +330,34 @@ export const getAccountingOverview = async (req, res) => {
       ? buildHsnSchedule({ vouchers: bundle.vouchers, scope: hsnScope })
       : [];
 
+    const secControls = getEffectiveSecurityControls(req.user);
+    const maybeMask = (row) => (secControls.hide_valuation || secControls.hide_costing ? redactCostingAndValuation(row, req.user) : row);
+    const rawMetrics = canDashboard
+      ? bundle.metrics
+      : {
+          ...bundle.metrics,
+          unpaid_invoices: canVouchers ? bundle.metrics.unpaid_invoices : [],
+          pending_challans: canChallans ? bundle.metrics.pending_challans : [],
+        };
+
     res.json({
       success: true,
       can_view_client_names: bundle.canSeeClientNames,
-      metrics: canDashboard
-        ? bundle.metrics
-        : {
-            ...bundle.metrics,
-            unpaid_invoices: canVouchers ? bundle.metrics.unpaid_invoices : [],
-            pending_challans: canChallans ? bundle.metrics.pending_challans : [],
-          },
-      vouchers: canVouchers || canDashboard || canLedgers ? bundle.vouchers : [],
-      expenses: canExpenses || canDashboard ? bundle.expenses : [],
-      challans: canChallans || canDashboard ? bundle.challans : [],
-      ledgers: canLedgers ? bundle.ledgers : [],
-      payments: canVouchers || canLedgers ? bundle.payments : [],
-      hsn_schedule: hsnSchedule,
+      valuation_hidden: Boolean(secControls.hide_valuation),
+      costing_hidden: Boolean(secControls.hide_costing),
+      metrics: secControls.hide_valuation
+        ? {
+            ...redactCostingAndValuation(rawMetrics, req.user),
+            unpaid_invoices: (rawMetrics.unpaid_invoices || []).map(maybeMask),
+            pending_challans: (rawMetrics.pending_challans || []).map(maybeMask),
+          }
+        : rawMetrics,
+      vouchers: (canVouchers || canDashboard || canLedgers ? bundle.vouchers : []).map(maybeMask),
+      expenses: (canExpenses || canDashboard ? bundle.expenses : []).map(maybeMask),
+      challans: (canChallans || canDashboard ? bundle.challans : []).map(maybeMask),
+      ledgers: (canLedgers ? bundle.ledgers : []).map(maybeMask),
+      payments: (canVouchers || canLedgers ? bundle.payments : []).map(maybeMask),
+      hsn_schedule: hsnSchedule.map(maybeMask),
     });
   } catch (err) {
     console.error('[getAccountingOverview Error]:', err);
@@ -448,7 +467,7 @@ export const createAccountingNote = async (req, res) => {
 
     if (client_id) {
       const custRes = await query(
-        `SELECT full_name, phone FROM storefront_customers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        `SELECT account_name AS full_name, mobile AS phone FROM shop_accounts WHERE client_id = $1 AND shop_id = $2 LIMIT 1`,
         [Number(client_id), shopId]
       );
       if (custRes.rowCount > 0) {
@@ -588,6 +607,17 @@ export const updateExpenseStatus = async (req, res) => {
     const { id } = req.params;
     const { status, approval_status, payment_method } = req.body || {};
 
+    const curExp = await query(`SELECT created_at FROM accounting_expenses WHERE id = $1 AND shop_id = $2`, [
+      Number(id),
+      req.shopId,
+    ]);
+    if (curExp.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Expense voucher not found.' });
+    }
+    if (!enforceBackdateWindow(req.user, curExp.rows[0].created_at, res)) {
+      return;
+    }
+
     const cleanStatus =
       status !== undefined ? (String(status).toLowerCase() === 'paid' ? 'paid' : 'pending') : null;
     const cleanApproval =
@@ -622,12 +652,15 @@ export const deleteExpense = async (req, res) => {
   try {
     await ensureAccountingTables();
     const { id } = req.params;
-    const existing = await query(`SELECT source_ref FROM accounting_expenses WHERE id = $1 AND shop_id = $2`, [
+    const existing = await query(`SELECT source_ref, created_at FROM accounting_expenses WHERE id = $1 AND shop_id = $2`, [
       Number(id),
       req.shopId,
     ]);
     if (existing.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Expense voucher not found.' });
+    }
+    if (!enforceBackdateWindow(req.user, existing.rows[0].created_at, res)) {
+      return;
     }
     if (existing.rows[0].source_ref && String(existing.rows[0].source_ref).startsWith('payroll:')) {
       return res.status(400).json({
@@ -670,7 +703,7 @@ export const createChallan = async (req, res) => {
     let resolvedPhone = String(party_contact || '').trim();
     if (client_id) {
       const custRes = await query(
-        `SELECT full_name, phone FROM storefront_customers WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        `SELECT account_name AS full_name, mobile AS phone FROM shop_accounts WHERE client_id = $1 AND shop_id = $2 LIMIT 1`,
         [Number(client_id), shopId]
       );
       if (custRes.rowCount > 0) {

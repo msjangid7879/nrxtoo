@@ -56,11 +56,13 @@ export const ALL_AUDIT_DOMAIN_TABLES = [
   'delivery_challans',
   'accounting_party_openings',
   // Clients & Storefront
-  'storefront_customers',
   'storefront_inquiries',
   'storefront_orders',
-  // Masters Registry
+  // Masters Registry & Unified Account / Client Master
   'shop_masters',
+  'shop_accounts',
+  'shop_account_opening_entries',
+  'stock_opening_ledger',
   // FMS
   'fms_flows',
   'fms_steps',
@@ -75,6 +77,7 @@ export const ALL_AUDIT_DOMAIN_TABLES = [
   // Admin & Users
   'users',
   'shop_role_permission_templates',
+  'shop_permission_audit_logs',
 ];
 
 const ensuredAuditTables = new Set();
@@ -172,10 +175,37 @@ export const ensureAuditColumnsForTables = async (tables = [], dbExec = query) =
   const exec = typeof dbExec === 'function' ? dbExec : dbExec?.query?.bind(dbExec);
   if (!exec) return;
 
+  const candidateTables = [];
   for (const rawTable of tables) {
     const table = String(rawTable || '').trim();
     if (!table || ensuredAuditTables.has(table)) continue;
     if (!/^[a-zA-Z0-9_]+$/.test(table)) continue;
+    candidateTables.push(table);
+  }
+  if (candidateTables.length === 0) return;
+
+  let existingTables = null;
+  try {
+    const existsRes = await exec(
+      `SELECT table_name
+       FROM information_schema.tables
+       WHERE table_schema = ANY (current_schemas(false))
+         AND table_name = ANY ($1::text[])`,
+      [candidateTables]
+    );
+    existingTables = new Set((existsRes.rows || []).map((r) => String(r.table_name)));
+  } catch {
+    existingTables = null;
+  }
+
+  for (const table of candidateTables) {
+    if (existingTables && !existingTables.has(table)) {
+      continue;
+    }
+    if (!existingTables) {
+      const regRes = await exec(`SELECT to_regclass($1) AS reg`, [table]).catch(() => null);
+      if (!regRes?.rows?.[0]?.reg) continue;
+    }
 
     try {
       await exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS created_by_id VARCHAR(80)`);
@@ -186,7 +216,7 @@ export const ensureAuditColumnsForTables = async (tables = [], dbExec = query) =
       await exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`);
       ensuredAuditTables.add(table);
     } catch {
-      // Table may not have been initialized yet; module ensure function will retry once created
+      // Table may have been altered concurrently or skipped cleanly
     }
   }
 };

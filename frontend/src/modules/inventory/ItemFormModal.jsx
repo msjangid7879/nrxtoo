@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Gem, AlertCircle, Check, FolderOpen, Search, Plus, Layers, ChevronDown } from 'lucide-react';
+import { X, Gem, AlertCircle, Check, FolderOpen, Search, Plus, Layers, ChevronDown, Upload } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
+import { uploadShopFile } from '../../utils/filesService.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
 import { SkuBomModal } from '../../components/SkuBomModal.jsx';
@@ -26,6 +27,8 @@ export const ItemFormModal = ({
 
   const [category, setCategory] = useState(defaultCategory || 'Jewellery');
   const [filePickerField, setFilePickerField] = useState(null);
+  const [uploadingSlot, setUploadingSlot] = useState(null);
+  const [uploadImgError, setUploadImgError] = useState('');
   const [formData, setFormData] = useState({
     sku: '',
     name: '',
@@ -815,50 +818,103 @@ export const ItemFormModal = ({
               </div>
             </div>
 
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-slate-700">
-                Product Images (Up to 3 Views)
-              </label>
-              {[
-                { field: 'image_url', placeholder: 'View 1: Front / Main Image URL' },
-                { field: 'image_url_2', placeholder: 'View 2: Side / Detail Image URL (optional)' },
-                { field: 'image_url_3', placeholder: 'View 3: On-Model / Alternate URL (optional)' },
-              ].map((row) => (
-                <div key={row.field} className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    name={row.field}
-                    value={formData[row.field]}
-                    onChange={handleInputChange}
-                    placeholder={row.placeholder}
-                    className="flex-1 px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setFilePickerField(row.field)}
-                    className="px-2.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
-                    title="Upload or pick from Files"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5 text-amber-700" />
-                    <span>Files</span>
-                  </button>
-                </div>
-              ))}
-              {(formData.image_url || formData.image_url_2 || formData.image_url_3) && (
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {[formData.image_url, formData.image_url_2, formData.image_url_3]
-                    .filter(Boolean)
-                    .map((src, idx) => (
-                      <div key={idx} className="w-14 h-14 rounded-xl border border-slate-200 bg-white p-1 flex items-center justify-center overflow-hidden">
-                        <img
-                          src={resolveImageUrl(src)}
-                          alt={`View ${idx + 1}`}
-                          className="w-full h-full object-contain"
-                        />
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Product Images (Up to 3 Views)
+                </label>
+                {uploadImgError && (
+                  <span className="text-[11px] text-red-600 font-medium">{uploadImgError}</span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {[
+                  { field: 'image_url', label: 'View 1 • Front / Main' },
+                  { field: 'image_url_2', label: 'View 2 • Side / Detail' },
+                  { field: 'image_url_3', label: 'View 3 • Alternate' },
+                ].map((slot) => {
+                  const currentVal = formData[slot.field];
+                  const isBusy = uploadingSlot === slot.field;
+                  return (
+                    <div
+                      key={slot.field}
+                      className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 flex flex-col justify-between gap-2"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[11px] font-semibold text-slate-700 truncate">{slot.label}</span>
+                        {currentVal && (
+                          <button
+                            type="button"
+                            onClick={() => handleInputChange({ target: { name: slot.field, value: '' } })}
+                            className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                            title="Remove image"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
-                    ))}
-                </div>
-              )}
+
+                      <div className="h-20 rounded-lg border border-dashed border-slate-200 bg-white flex items-center justify-center overflow-hidden p-1">
+                        {currentVal ? (
+                          <img
+                            src={resolveImageUrl(currentVal)}
+                            alt={slot.label}
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <span className="text-[10px] text-slate-400">No image attached</span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <label className="flex-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 inline-flex items-center justify-center gap-1 cursor-pointer">
+                          <Upload className="w-3 h-3 text-amber-700" />
+                          <span>{isBusy ? 'Uploading...' : 'Upload'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={isBusy}
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              setUploadingSlot(slot.field);
+                              setUploadImgError('');
+                              try {
+                                const saved = await uploadShopFile({
+                                  file,
+                                  module: category === 'Jewellery' ? 'sku' : 'inventory',
+                                  entityRef:
+                                    category === 'Jewellery'
+                                      ? formData.sku || 'unassigned'
+                                      : category || 'inventory',
+                                });
+                                handleInputChange({
+                                  target: { name: slot.field, value: saved.url || saved.stored_key || '' },
+                                });
+                              } catch (err) {
+                                setUploadImgError(err.message || 'Image upload failed');
+                              } finally {
+                                setUploadingSlot(null);
+                              }
+                            }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setFilePickerField(slot.field)}
+                          className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          title="Pick from Files"
+                        >
+                          <FolderOpen className="w-3 h-3 text-amber-700" />
+                          <span>Files</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
 

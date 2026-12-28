@@ -29,7 +29,11 @@ export const PublicCataloguePage = () => {
           setErrorMsg(data.message || 'This catalogue link has expired');
           return;
         }
-        if (!res.ok || !data.success) {
+        if (res.status >= 500) {
+          setErrorMsg(data.message || 'Database error loading shared catalogue. Please try again.');
+          return;
+        }
+        if (res.status === 404 || !res.ok || !data.success) {
           setErrorMsg(data.message || 'Catalogue link not found.');
           return;
         }

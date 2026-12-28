@@ -430,10 +430,10 @@ export const listDesignRequests = async (req, res) => {
     const rowsRes = await query(
       `SELECT dr.*,
               sc.client_code AS joined_client_code,
-              sc.full_name AS joined_client_name
+              sc.account_name AS joined_client_name
        FROM design_requests dr
-       LEFT JOIN storefront_customers sc
-         ON sc.id = dr.client_id AND sc.shop_id = dr.shop_id
+       LEFT JOIN shop_accounts sc
+         ON sc.client_id = dr.client_id AND sc.shop_id = dr.shop_id
        WHERE dr.shop_id = $1
        ORDER BY COALESCE(dr.updated_at, dr.created_at) DESC, dr.created_at DESC`,
       [req.shopId]
@@ -526,9 +526,9 @@ export const getDesignRequestDetail = async (req, res) => {
     const { id } = req.params;
 
     const reqRes = await query(
-      `SELECT dr.*, sc.client_code AS joined_client_code, sc.full_name AS joined_client_name
+      `SELECT dr.*, sc.client_code AS joined_client_code, sc.account_name AS joined_client_name
        FROM design_requests dr
-       LEFT JOIN storefront_customers sc ON sc.id = dr.client_id AND sc.shop_id = dr.shop_id
+       LEFT JOIN shop_accounts sc ON sc.client_id = dr.client_id AND sc.shop_id = dr.shop_id
        WHERE dr.id = $1 AND dr.shop_id = $2
        LIMIT 1`,
       [id, req.shopId]
@@ -613,8 +613,8 @@ export const createDesignRequest = async (req, res) => {
     let clientName = null;
     if (clientId || clientCode) {
       const custRes = await query(
-        `SELECT id, client_code, full_name FROM storefront_customers
-         WHERE shop_id = $1 AND (id = $2 OR ($3 <> '' AND UPPER(COALESCE(client_code, '')) = UPPER($3)))
+        `SELECT client_id AS id, client_code, account_name AS full_name FROM shop_accounts
+         WHERE shop_id = $1 AND (client_id = $2 OR ($3 <> '' AND UPPER(COALESCE(client_code, '')) = UPPER($3)))
          LIMIT 1`,
         [req.shopId, clientId || 0, clientCode || '']
       );

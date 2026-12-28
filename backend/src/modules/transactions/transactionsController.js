@@ -1,8 +1,18 @@
+import crypto from 'crypto';
 import { getClient, query } from '../../database/db.js';
 import { ensureClientForOfflineSale, ensureStorefrontCustomerTables } from '../storefront/storefrontCustomerController.js';
-import { applyAccountingClientMask, CREDIT_PAYMENT_METHODS, resolveHsnCode } from '../../utils/accountingCalculations.js';
+import {
+  applyAccountingClientMask,
+  computeGstSplit,
+  CREDIT_PAYMENT_METHODS,
+  inferSupplyTypeFromGstins,
+  resolveHsnCode,
+} from '../../utils/accountingCalculations.js';
+import { ensureAccountingTables } from '../accounting/accountingController.js';
 import { isClientPiiAuthorized } from '../../utils/clientMasking.js';
 import { emitFmsDomainEvent } from '../fms/fmsAutomationService.js';
+import { checkLocationScope, redactCostingAndValuation } from '../../config/modulePermissionsConfig.js';
+import { enforceBackdateWindow } from '../../middleware/roleGuard.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let txnAccountingColsEnsured = false;
@@ -55,7 +65,7 @@ export const getTransactions = async (req, res) => {
         u.full_name as performer_name
       FROM stock_transactions t
       JOIN inventory_items i ON i.id = t.item_id
-      LEFT JOIN storefront_customers sc ON sc.id = t.client_id AND sc.shop_id = t.shop_id
+      LEFT JOIN shop_accounts sc ON sc.client_id = t.client_id AND sc.shop_id = t.shop_id
       LEFT JOIN users u ON u.id = t.performed_by
       WHERE t.shop_id = $1
     `;
@@ -105,7 +115,7 @@ export const getTransactions = async (req, res) => {
     res.json({
       success: true,
       count: result.rowCount,
-      transactions,
+      transactions: transactions.map((tx) => redactCostingAndValuation(tx, req.user)),
     });
   } catch (err) {
     console.error('[getTransactions Error]:', err);
@@ -462,9 +472,22 @@ const computeStockStatus = (stock, minStock) => {
 export const updateSale = async (req, res) => {
   const client = await getClient();
   try {
+    await ensureTxnAccountingCols();
     const shopId = req.shopId;
     const { id } = req.params;
-    const { quantity, unit_price, party_name, party_contact, payment_method, notes } = req.body || {};
+    const {
+      quantity,
+      unit_price,
+      gst_percent,
+      supply_type,
+      party_gstin,
+      paid_amount,
+      party_name,
+      party_contact,
+      payment_method,
+      notes,
+      transaction_date,
+    } = req.body || {};
 
     await client.query('BEGIN');
 
@@ -478,37 +501,86 @@ export const updateSale = async (req, res) => {
     }
 
     const oldTxn = txnRes.rows[0];
+    if (!enforceBackdateWindow(req.user, oldTxn.transaction_date || oldTxn.created_at, res)) {
+      await client.query('ROLLBACK');
+      return;
+    }
+    if (transaction_date && !enforceBackdateWindow(req.user, transaction_date, res)) {
+      await client.query('ROLLBACK');
+      return;
+    }
+
+    const itemRes = await client.query(
+      `SELECT id, name, sku, category, vault_location, current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [oldTxn.item_id, shopId]
+    );
+    const itemRow = itemRes.rows[0] || null;
+    if (itemRow && !hasCategoryPermission(req.user, itemRow.category, 'stock')) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ success: false, message: `Access denied for '${itemRow.category}' sales.` });
+    }
+    if (itemRow && !checkLocationScope({ user: req.user, location: itemRow.vault_location || 'MAIN_VAULT' })) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Forbidden: Your account does not have access to vault '${itemRow.vault_location || 'MAIN_VAULT'}'.`,
+      });
+    }
+
     const newQty = quantity !== undefined ? parseFloat(quantity) : parseFloat(oldTxn.quantity);
     const newPrice = unit_price !== undefined ? parseFloat(unit_price) : parseFloat(oldTxn.unit_price);
+    const alreadyReturned = parseFloat(oldTxn.returned_quantity || 0);
 
     if (isNaN(newQty) || newQty <= 0 || isNaN(newPrice) || newPrice < 0) {
       await client.query('ROLLBACK');
       return res.status(400).json({ success: false, message: 'Valid positive quantity and unit price are required.' });
     }
+    if (newQty < alreadyReturned) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: `Quantity (${newQty}) cannot be less than already returned quantity (${alreadyReturned}).`,
+      });
+    }
+
+    const nextGst = gst_percent !== undefined && gst_percent !== '' ? Number(gst_percent) : Number(oldTxn.gst_percent || 0);
+    if (Number.isNaN(nextGst) || nextGst < 0 || nextGst > 100) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'GST % must be between 0 and 100.' });
+    }
+
+    const resolvedSupply =
+      supply_type !== undefined
+        ? String(supply_type || 'INTRA').toUpperCase() === 'INTER'
+          ? 'INTER'
+          : 'INTRA'
+        : oldTxn.supply_type || 'INTRA';
+    const nextPartyGstin = party_gstin !== undefined ? String(party_gstin || '').trim() : oldTxn.party_gstin || '';
+    const nextPaid =
+      paid_amount !== undefined
+        ? paid_amount === '' || paid_amount === null
+          ? null
+          : Math.max(0, Number(paid_amount))
+        : oldTxn.paid_amount;
 
     const updActor = getAuditActor(req);
     const delta = parseFloat(oldTxn.quantity) - newQty; // positive -> restore stock; negative -> deduct more
-    if (delta !== 0) {
-      const itemRes = await client.query(
-        `SELECT current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
-        [oldTxn.item_id, shopId]
-      );
-      if (itemRes.rowCount > 0) {
-        const cur = parseFloat(itemRes.rows[0].current_stock);
-        const min = parseFloat(itemRes.rows[0].minimum_stock);
-        const nextStock = cur + delta;
-        if (nextStock < 0) {
-          await client.query('ROLLBACK');
-          return res.status(400).json({
-            success: false,
-            message: `Insufficient stock to increase quantity. Available: ${cur}`,
-          });
-        }
-        await client.query(
-          `UPDATE inventory_items SET current_stock = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
-          [nextStock, computeStockStatus(nextStock, min), oldTxn.item_id, shopId, updActor.id, updActor.name]
-        );
+    if (delta !== 0 && itemRow) {
+      const cur = parseFloat(itemRow.current_stock);
+      const min = parseFloat(itemRow.minimum_stock);
+      const nextStock = cur + delta;
+      if (nextStock < 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient stock to increase quantity. Available: ${cur}`,
+        });
       }
+      await client.query(
+        `UPDATE inventory_items SET current_stock = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
+        [nextStock, computeStockStatus(nextStock, min), oldTxn.item_id, shopId, updActor.id, updActor.name]
+      );
     }
 
     const newTotal = newQty * newPrice;
@@ -517,23 +589,33 @@ export const updateSale = async (req, res) => {
        SET quantity = $1,
            unit_price = $2,
            total_amount = $3,
-           party_name = COALESCE($4, party_name),
-           party_contact = COALESCE($5, party_contact),
-           payment_method = COALESCE($6, payment_method),
-           notes = COALESCE($7, notes),
-           updated_by_id = $10,
-           updated_by_name = $11,
+           gst_percent = $4,
+           supply_type = $5,
+           party_gstin = $6,
+           paid_amount = $7,
+           party_name = COALESCE($8, party_name),
+           party_contact = COALESCE($9, party_contact),
+           payment_method = COALESCE($10, payment_method),
+           notes = COALESCE($11, notes),
+           transaction_date = COALESCE($12::timestamp, transaction_date),
+           updated_by_id = $15,
+           updated_by_name = $16,
            updated_at = NOW()
-       WHERE id = $8 AND shop_id = $9
+       WHERE id = $13 AND shop_id = $14
        RETURNING *`,
       [
         newQty,
         newPrice,
         newTotal,
+        nextGst,
+        resolvedSupply,
+        nextPartyGstin,
+        nextPaid,
         party_name !== undefined ? party_name : null,
         party_contact !== undefined ? party_contact : null,
         payment_method !== undefined ? payment_method : null,
         notes !== undefined ? notes : null,
+        transaction_date || null,
         id,
         shopId,
         updActor.id,
@@ -542,7 +624,19 @@ export const updateSale = async (req, res) => {
     );
 
     await client.query('COMMIT');
-    res.json({ success: true, message: 'Sale updated successfully.', transaction: updated.rows[0] });
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    const masked = applyAccountingClientMask({
+      partyType: 'CLIENT',
+      clientId: updated.rows[0].client_id,
+      partyName: updated.rows[0].party_name,
+      partyContact: updated.rows[0].party_contact,
+      canSeeClientNames: canSeeNames,
+    });
+    const outTxn = redactCostingAndValuation(
+      { ...updated.rows[0], party_name: masked.party_name, party_contact: masked.party_contact, client_code: masked.client_code },
+      req.user
+    );
+    res.json({ success: true, message: 'Sale updated successfully.', transaction: outTxn });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('[updateSale Error]:', err);
@@ -555,6 +649,8 @@ export const updateSale = async (req, res) => {
 export const returnSale = async (req, res) => {
   const client = await getClient();
   try {
+    await ensureTxnAccountingCols();
+    await ensureAccountingTables();
     const shopId = req.shopId;
     const { id } = req.params;
     const { return_quantity, reason = '' } = req.body || {};
@@ -573,27 +669,50 @@ export const returnSale = async (req, res) => {
     }
 
     const txn = txnRes.rows[0];
+    if (!enforceBackdateWindow(req.user, txn.transaction_date || txn.created_at, res)) {
+      await client.query('ROLLBACK');
+      return;
+    }
+
+    const itemRes = await client.query(
+      `SELECT id, name, sku, category, hsn_code, vault_location, current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [txn.item_id, shopId]
+    );
+    const itemRow = itemRes.rows[0] || null;
+    if (itemRow && !hasCategoryPermission(req.user, itemRow.category, 'stock')) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ success: false, message: `Access denied for '${itemRow.category}' returns.` });
+    }
+    if (itemRow && !checkLocationScope({ user: req.user, location: itemRow.vault_location || 'MAIN_VAULT' })) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Forbidden: Your account does not have access to vault '${itemRow.vault_location || 'MAIN_VAULT'}'.`,
+      });
+    }
+
     const soldQty = parseFloat(txn.quantity);
     const alreadyReturned = parseFloat(txn.returned_quantity || 0);
-    const maxReturnable = soldQty - alreadyReturned;
+    const maxReturnable = Math.max(0, Math.round((soldQty - alreadyReturned + Number.EPSILON) * 1000) / 1000);
     const reqReturn = parseFloat(return_quantity);
 
+    if (maxReturnable <= 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'This sale invoice is already fully returned.' });
+    }
     if (isNaN(reqReturn) || reqReturn <= 0 || reqReturn > maxReturnable) {
       await client.query('ROLLBACK');
       return res.status(400).json({
         success: false,
-        message: `Return quantity must be between 1 and ${maxReturnable}.`,
+        message: `Return quantity must be greater than 0 and at most ${maxReturnable}.`,
       });
     }
 
     const retActor = getAuditActor(req);
-    const itemRes = await client.query(
-      `SELECT current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
-      [txn.item_id, shopId]
-    );
-    if (itemRes.rowCount > 0) {
-      const cur = parseFloat(itemRes.rows[0].current_stock);
-      const min = parseFloat(itemRes.rows[0].minimum_stock);
+    if (itemRow) {
+      const cur = parseFloat(itemRow.current_stock);
+      const min = parseFloat(itemRow.minimum_stock);
       const nextStock = cur + reqReturn;
       await client.query(
         `UPDATE inventory_items SET current_stock = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
@@ -601,7 +720,8 @@ export const returnSale = async (req, res) => {
       );
     }
 
-    const newReturned = alreadyReturned + reqReturn;
+    const cleanReason = String(reason || '').trim();
+    const newReturned = Math.round((alreadyReturned + reqReturn + Number.EPSILON) * 1000) / 1000;
     const updated = await client.query(
       `UPDATE stock_transactions
        SET returned_quantity = $1,
@@ -611,11 +731,81 @@ export const returnSale = async (req, res) => {
            updated_at = NOW()
        WHERE id = $3 AND shop_id = $4
        RETURNING *`,
-      [newReturned, String(reason || '').trim(), id, shopId, retActor.id, retActor.name]
+      [newReturned, cleanReason, id, shopId, retActor.id, retActor.name]
+    );
+
+    const shopRes = await client.query(`SELECT gstin FROM shops WHERE id = $1 LIMIT 1`, [shopId]);
+    const resolvedSupply = inferSupplyTypeFromGstins(
+      shopRes.rows[0]?.gstin || '',
+      txn.party_gstin || '',
+      txn.supply_type || 'INTRA'
+    );
+    const retTaxable = Math.round((reqReturn * Number(txn.unit_price || 0) + Number.EPSILON) * 100) / 100;
+    const gstSplit = computeGstSplit({
+      taxableAmount: retTaxable,
+      gstPercent: Number(txn.gst_percent || 0),
+      supplyType: resolvedSupply,
+    });
+
+    const voucherRef = String(txn.invoice_no || txn.id).trim();
+    const returnVoucherNo = `SR-${voucherRef.replace(/[^a-zA-Z0-9-]/g, '').slice(-10)}-${Date.now().toString().slice(-4)}`;
+    const lineHsn = txn.hsn_code || resolveHsnCode(itemRow?.category, itemRow?.name, itemRow?.hsn_code);
+    const returnVoucherId = crypto.randomUUID();
+    const returnNoteInsert = await client.query(
+      `INSERT INTO accounting_notes (
+         id, shop_id, note_no, note_type, linked_voucher_ref, party_type, client_id,
+         party_name, party_contact, party_gstin, hsn_code, taxable_amount, gst_percent,
+         supply_type, total_amount, paid_amount, reason, status, is_return_note, source_tx_id,
+         issue_date, created_by, created_by_id, created_by_name
+       ) VALUES ($1,$2,$3,'CREDIT_NOTE',$4,'CLIENT',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,TRUE,$17,CURRENT_DATE,$18,$19,$20)
+       RETURNING *`,
+      [
+        returnVoucherId,
+        shopId,
+        returnVoucherNo,
+        voucherRef,
+        txn.client_id || null,
+        txn.party_name || 'Walk-in Customer',
+        txn.party_contact || '',
+        txn.party_gstin || '',
+        lineHsn,
+        gstSplit.taxable,
+        gstSplit.gst_percent,
+        resolvedSupply,
+        gstSplit.total,
+        gstSplit.total,
+        cleanReason || `Sale Return (${reqReturn} ${itemRow?.name || 'item'}) against ${voucherRef}`,
+        gstSplit.total <= 0 ? 'UNVALUED_DRAFT' : 'ISSUED',
+        id,
+        retActor.name || retActor.id || null,
+        retActor.id,
+        retActor.name,
+      ]
     );
 
     await client.query('COMMIT');
-    res.json({ success: true, message: 'Return processed and stock restored.', transaction: updated.rows[0] });
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    const masked = applyAccountingClientMask({
+      partyType: 'CLIENT',
+      clientId: updated.rows[0].client_id,
+      partyName: updated.rows[0].party_name,
+      partyContact: updated.rows[0].party_contact,
+      canSeeClientNames: canSeeNames,
+    });
+    res.json({
+      success: true,
+      message: `Sale return processed (${returnVoucherNo}) and stock restored.`,
+      transaction: redactCostingAndValuation(
+        { ...updated.rows[0], party_name: masked.party_name, party_contact: masked.party_contact, client_code: masked.client_code },
+        req.user
+      ),
+      return_voucher: {
+        ...returnNoteInsert.rows[0],
+        party_name: masked.party_name,
+        party_contact: masked.party_contact,
+        client_code: masked.client_code,
+      },
+    });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('[returnSale Error]:', err);
@@ -628,6 +818,8 @@ export const returnSale = async (req, res) => {
 export const deleteSale = async (req, res) => {
   const client = await getClient();
   try {
+    await ensureTxnAccountingCols();
+    await ensureAccountingTables();
     const shopId = req.shopId;
     const { id } = req.params;
 
@@ -642,22 +834,111 @@ export const deleteSale = async (req, res) => {
     }
 
     const txn = txnRes.rows[0];
+    if (!enforceBackdateWindow(req.user, txn.transaction_date || txn.created_at, res)) {
+      await client.query('ROLLBACK');
+      return;
+    }
+
+    const itemRes = await client.query(
+      `SELECT id, category, vault_location, current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [txn.item_id, shopId]
+    );
+    const itemRow = itemRes.rows[0] || null;
+    if (itemRow && !hasCategoryPermission(req.user, itemRow.category, 'stock')) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ success: false, message: `Access denied for deleting '${itemRow.category}' sales.` });
+    }
+    if (itemRow && !checkLocationScope({ user: req.user, location: itemRow.vault_location || 'MAIN_VAULT' })) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Forbidden: Your account does not have access to vault '${itemRow.vault_location || 'MAIN_VAULT'}'.`,
+      });
+    }
+
+    // Lock checks before allowing destructive sale deletion
+    if (Number(txn.returned_quantity || 0) > 0) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        success: false,
+        code: 'SALE_LOCKED',
+        message: `Cannot delete sale invoice: ${txn.returned_quantity} unit(s) already returned via Sale Return.`,
+      });
+    }
+
+    if (String(txn.origin_type || '').toUpperCase() === 'APPROVAL' && txn.origin_ref) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        success: false,
+        code: 'SALE_LOCKED',
+        message: `Cannot delete sale converted from Approval Memo ${txn.origin_ref}. Use Sale Return to restore stock cleanly.`,
+      });
+    }
+
+    const voucherRef = String(txn.invoice_no || '').trim();
+    if (voucherRef) {
+      const siblingCountRes = await client.query(
+        `SELECT COUNT(*)::int AS cnt FROM stock_transactions WHERE shop_id = $1 AND transaction_type = 'SALE' AND invoice_no = $2`,
+        [shopId, voucherRef]
+      );
+      const isLastInvoiceLine = Number(siblingCountRes.rows[0]?.cnt || 0) <= 1;
+      if (isLastInvoiceLine) {
+        const payRes = await client.query(
+          `SELECT id FROM accounting_voucher_payments WHERE shop_id = $1 AND voucher_ref = $2 LIMIT 1`,
+          [shopId, voucherRef]
+        );
+        if (payRes.rowCount > 0) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            success: false,
+            code: 'SALE_LOCKED',
+            message: `Cannot delete sale invoice ${voucherRef}: payment receipt(s) exist in Accounting.`,
+          });
+        }
+
+        const noteRes = await client.query(
+          `SELECT note_no FROM accounting_notes WHERE shop_id = $1 AND (linked_voucher_ref = $2 OR source_tx_id = $3) LIMIT 1`,
+          [shopId, voucherRef, id]
+        );
+        if (noteRes.rowCount > 0) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            success: false,
+            code: 'SALE_LOCKED',
+            message: `Cannot delete sale invoice ${voucherRef}: linked note ${noteRes.rows[0].note_no} exists.`,
+          });
+        }
+
+        const sfRes = await client.query(`SELECT to_regclass('public.storefront_orders') AS tbl`);
+        if (sfRes.rows[0]?.tbl) {
+          const orderRes = await client.query(
+            `SELECT id FROM storefront_orders WHERE shop_id = $1 AND accounting_invoice_no = $2 LIMIT 1`,
+            [shopId, voucherRef]
+          );
+          if (orderRes.rowCount > 0) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({
+              success: false,
+              code: 'SALE_LOCKED',
+              message: `Cannot delete sale invoice ${voucherRef}: linked to an online storefront order.`,
+            });
+          }
+        }
+      }
+    }
+
+    const delActor = getAuditActor(req);
     const netSold = Math.max(0, parseFloat(txn.quantity) - parseFloat(txn.returned_quantity || 0));
 
-    if (netSold > 0) {
-      const itemRes = await client.query(
-        `SELECT current_stock, minimum_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
-        [txn.item_id, shopId]
+    if (netSold > 0 && itemRow) {
+      const cur = parseFloat(itemRow.current_stock);
+      const min = parseFloat(itemRow.minimum_stock);
+      const nextStock = cur + netSold;
+      await client.query(
+        `UPDATE inventory_items SET current_stock = $1, status = $2, updated_by_id = $5, updated_by_name = $6, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
+        [nextStock, computeStockStatus(nextStock, min), txn.item_id, shopId, delActor.id, delActor.name]
       );
-      if (itemRes.rowCount > 0) {
-        const cur = parseFloat(itemRes.rows[0].current_stock);
-        const min = parseFloat(itemRes.rows[0].minimum_stock);
-        const nextStock = cur + netSold;
-        await client.query(
-          `UPDATE inventory_items SET current_stock = $1, status = $2, updated_at = NOW() WHERE id = $3 AND shop_id = $4`,
-          [nextStock, computeStockStatus(nextStock, min), txn.item_id, shopId]
-        );
-      }
     }
 
     await client.query(`DELETE FROM stock_transactions WHERE id = $1 AND shop_id = $2`, [id, shopId]);

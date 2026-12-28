@@ -7,6 +7,7 @@ import {
   saveShopRoleTemplate,
   getMyDashboardLayout,
   saveMyDashboardLayout,
+  getPermissionAuditLogs,
 } from './usersController.js';
 import { authGuard } from '../../middleware/authGuard.js';
 import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
@@ -17,6 +18,15 @@ router.use(authGuard);
 
 router.get('/me/dashboard-layout', getMyDashboardLayout);
 router.put('/me/dashboard-layout', saveMyDashboardLayout);
+
+router.get(
+  '/audit-logs',
+  requireAnyTabPermission([
+    { moduleKey: 'admin', tabKey: 'users', action: 'read' },
+    { moduleKey: 'admin', tabKey: 'permissions', action: 'read' },
+  ]),
+  getPermissionAuditLogs
+);
 
 router.get(
   '/',

@@ -32,6 +32,14 @@ export const SHARE_VISIBILITY_MODES = [
   },
 ];
 
+export const normalizeShareVisibilityMode = (mode) => {
+  const clean = String(mode || 'FULL').trim().toUpperCase();
+  if (clean === 'IMAGES_ONLY') return 'IMAGES_ONLY';
+  if (clean === 'IMAGES_WEIGHTS_STONES' || clean === 'WEIGHTS_STONES') return 'IMAGES_WEIGHTS_STONES';
+  if (clean === 'FULL' || clean === 'WITH_PRICING') return 'FULL';
+  return 'FULL';
+};
+
 export const computeDesignPipelineStages = ({ request_type = 'NEW_INTERNAL', is_stone_based = false } = {}) => {
   const isVariation = String(request_type || '').toUpperCase() === 'VARIATION';
   const isStone = Boolean(is_stone_based);

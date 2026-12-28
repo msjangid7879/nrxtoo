@@ -53,6 +53,10 @@ export const ensureFilesTables = async () => {
     ON shop_files (shop_id, module, created_at DESC);
   `);
   await query(`
+    CREATE INDEX IF NOT EXISTS idx_shop_files_shop_date
+    ON shop_files (shop_id, created_at DESC);
+  `);
+  await query(`
     CREATE TABLE IF NOT EXISTS shop_storage_configs (
       shop_id VARCHAR(36) PRIMARY KEY,
       driver_mode VARCHAR(30),

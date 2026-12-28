@@ -312,6 +312,114 @@ export const MASTER_TYPES_REGISTRY = {
         { code: 'BRANCH_TRANSFER', label: 'Showroom / Branch Transfer', sort_order: 4 },
       ],
     },
+    {
+      key: 'account_group',
+      label: 'Account Groups',
+      description: 'Hierarchical ledger groups (Sundry Debtors/Creditors, Bank, Expenses, Capital, Gold/Diamonds)',
+      defaults: [
+        { code: 'SUNDRY_DEBTORS', label: 'Sundry Debtors (Clients)', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 1 },
+        { code: 'SUNDRY_CREDITORS', label: 'Sundry Creditors (Suppliers)', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 2 },
+        { code: 'AP_EXPORT_VENDOR', label: 'A/P Export Vendor', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 3 },
+        { code: 'AP_IMPORT_VENDOR', label: 'A/P Import Vendor', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 4 },
+        { code: 'LOCAL_VENDOR', label: 'Local Vendor', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 5 },
+        { code: 'BANK_ACCOUNTS', label: 'Bank Accounts', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 6 },
+        { code: 'BANK_OVERDRAFT', label: 'Bank OverDraft', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 7 },
+        { code: 'CASH_IN_HAND', label: 'Cash-in-Hand', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 8 },
+        { code: 'CAPITAL_SHARE_HOLDERS', label: 'Capital & Share Holders', meta: { nature: 'CAPITAL', default_drcr: 'Cr' }, sort_order: 9 },
+        { code: 'CURRENT_ASSETS', label: 'Current Assets', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 10 },
+        { code: 'CURRENT_LIABILITIES', label: 'Current Liabilities', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 11 },
+        { code: 'DEPOSIT_ASSETS', label: 'Deposit Assets', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 12 },
+        { code: 'DIRECT_EXPENSES', label: 'Direct Expenses', meta: { nature: 'EXPENSE', default_drcr: 'Dr' }, sort_order: 13 },
+        { code: 'INDIRECT_EXPENSES', label: 'Indirect Expenses', meta: { nature: 'EXPENSE', default_drcr: 'Dr' }, sort_order: 14 },
+        { code: 'FACTORY_EXPENSES', label: 'Factory / Karigar Expenses', meta: { nature: 'EXPENSE', default_drcr: 'Dr' }, sort_order: 15 },
+        { code: 'DIRECT_INCOME', label: 'Direct Income', meta: { nature: 'INCOME', default_drcr: 'Cr' }, sort_order: 16 },
+        { code: 'INDIRECT_INCOME', label: 'Indirect Income', meta: { nature: 'INCOME', default_drcr: 'Cr' }, sort_order: 17 },
+        { code: 'DUTIES_TAXES', label: 'Duties & Taxes (GST / TDS / TCS)', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 18 },
+        { code: 'FIXED_ASSETS', label: 'Fixed Assets', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 19 },
+        { code: 'GOLD_SILVER', label: 'Gold & Silver Bullion', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 20 },
+        { code: 'STONE_DIAMONDS', label: 'Stone & Diamonds', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 21 },
+        { code: 'REFINERY_ACCOUNTS', label: 'Refinery & Melting Accounts', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 22 },
+        { code: 'LOANS_ADVANCE', label: 'Loans & Advance', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 23 },
+        { code: 'SECURED_LOANS', label: 'Secured Loans', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 24 },
+        { code: 'UNSECURED_LOANS', label: 'Unsecured Loans', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 25 },
+        { code: 'PURCHASE_ACCOUNTS', label: 'Purchase Accounts', meta: { nature: 'EXPENSE', default_drcr: 'Dr' }, sort_order: 26 },
+        { code: 'SALES_ACCOUNTS', label: 'Sales Accounts', meta: { nature: 'INCOME', default_drcr: 'Cr' }, sort_order: 27 },
+        { code: 'SALES_LOCAL', label: 'Sales Local', meta: { nature: 'INCOME', default_drcr: 'Cr' }, sort_order: 28 },
+        { code: 'SALES_EXPORT', label: 'Sales Export', meta: { nature: 'INCOME', default_drcr: 'Cr' }, sort_order: 29 },
+        { code: 'PROFIT_LOSS_AC', label: 'Profit & Loss A/c', meta: { nature: 'CAPITAL', default_drcr: 'Cr' }, sort_order: 30 },
+        { code: 'SUSPENSE_ACCOUNTS', label: 'Suspense Accounts', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 31 },
+        { code: 'TRADING_PAYABLE', label: 'Trading A/c Payable', meta: { nature: 'LIABILITY', default_drcr: 'Cr' }, sort_order: 32 },
+        { code: 'TRADING_RECEIVABLE', label: 'Trading A/c Rec & Other', meta: { nature: 'ASSET', default_drcr: 'Dr' }, sort_order: 33 },
+      ],
+    },
+    {
+      key: 'account_type',
+      label: 'Account Types',
+      description: 'Classification of ledgers across Clients, Vendors, Karigars, Banks, Expenses & Refineries',
+      defaults: [
+        { code: 'CLIENT', label: 'Client / Customer', sort_order: 1 },
+        { code: 'VENDOR', label: 'Vendor / Supplier', sort_order: 2 },
+        { code: 'KARIGAR', label: 'Karigar / Job-Work', sort_order: 3 },
+        { code: 'BANK_CASH', label: 'Bank / Cash', sort_order: 4 },
+        { code: 'EXPENSE', label: 'Expense', sort_order: 5 },
+        { code: 'INCOME', label: 'Income', sort_order: 6 },
+        { code: 'ASSET', label: 'Asset', sort_order: 7 },
+        { code: 'LIABILITY', label: 'Liability', sort_order: 8 },
+        { code: 'CAPITAL', label: 'Capital', sort_order: 9 },
+        { code: 'LOAN', label: 'Loan', sort_order: 10 },
+        { code: 'REFINERY', label: 'Refinery', sort_order: 11 },
+        { code: 'DESIGNER', label: 'Designer', sort_order: 12 },
+        { code: 'SALESMAN', label: 'Salesman / Associate', sort_order: 13 },
+        { code: 'FREIGHT', label: 'Freight / Logistics', sort_order: 14 },
+      ],
+    },
+    {
+      key: 'currency',
+      label: 'Currencies',
+      description: 'Billing and opening balance currencies with default exchange rates',
+      defaults: [
+        { code: 'INR', label: 'INR (₹ Indian Rupees)', meta: { symbol: '₹', exchange_rate: 1 }, sort_order: 1 },
+        { code: 'USD', label: 'USD ($ US Dollar)', meta: { symbol: '$', exchange_rate: 84 }, sort_order: 2 },
+        { code: 'AED', label: 'AED (UAE Dirham)', meta: { symbol: 'AED', exchange_rate: 23 }, sort_order: 3 },
+        { code: 'EUR', label: 'EUR (€ Euro)', meta: { symbol: '€', exchange_rate: 91 }, sort_order: 4 },
+        { code: 'GBP', label: 'GBP (£ British Pound)', meta: { symbol: '£', exchange_rate: 106 }, sort_order: 5 },
+        { code: 'HKD', label: 'HKD (HK$ Hong Kong Dollar)', meta: { symbol: 'HK$', exchange_rate: 11 }, sort_order: 6 },
+      ],
+    },
+    {
+      key: 'indian_state',
+      label: 'States & GST State Codes',
+      description: 'Indian states & union territories with 2-digit GST codes',
+      defaults: [
+        { code: 'Maharashtra', label: 'Maharashtra (27)', meta: { state_code: '27' }, sort_order: 1 },
+        { code: 'Rajasthan', label: 'Rajasthan (08)', meta: { state_code: '08' }, sort_order: 2 },
+        { code: 'Gujarat', label: 'Gujarat (24)', meta: { state_code: '24' }, sort_order: 3 },
+        { code: 'Delhi', label: 'Delhi (07)', meta: { state_code: '07' }, sort_order: 4 },
+        { code: 'Karnataka', label: 'Karnataka (29)', meta: { state_code: '29' }, sort_order: 5 },
+        { code: 'Tamil Nadu', label: 'Tamil Nadu (33)', meta: { state_code: '33' }, sort_order: 6 },
+        { code: 'Telangana', label: 'Telangana (36)', meta: { state_code: '36' }, sort_order: 7 },
+        { code: 'Madhya Pradesh', label: 'Madhya Pradesh (23)', meta: { state_code: '23' }, sort_order: 8 },
+        { code: 'Uttar Pradesh', label: 'Uttar Pradesh (09)', meta: { state_code: '09' }, sort_order: 9 },
+        { code: 'West Bengal', label: 'West Bengal (19)', meta: { state_code: '19' }, sort_order: 10 },
+        { code: 'Haryana', label: 'Haryana (06)', meta: { state_code: '06' }, sort_order: 11 },
+        { code: 'Punjab', label: 'Punjab (03)', meta: { state_code: '03' }, sort_order: 12 },
+        { code: 'Kerala', label: 'Kerala (32)', meta: { state_code: '32' }, sort_order: 13 },
+        { code: 'Other / Export', label: 'Other Territory / Export (96)', meta: { state_code: '96' }, sort_order: 14 },
+      ],
+    },
+    {
+      key: 'price_type',
+      label: 'Commercial Price Types',
+      description: 'Default pricing tiers assigned to Client & Vendor accounts',
+      defaults: [
+        { code: 'RETAIL', label: 'Retail Rate', sort_order: 1 },
+        { code: 'WHOLESALE', label: 'Wholesale Rate', sort_order: 2 },
+        { code: 'EXPORT', label: 'Export Rate', sort_order: 3 },
+        { code: 'JOB_WORK', label: 'Karigar / Job-Work Rate', sort_order: 4 },
+        { code: 'NET_PRICE', label: 'Net / Cost Price', sort_order: 5 },
+        { code: 'TAG_PRICE', label: 'Tag Price', sort_order: 6 },
+      ],
+    },
   ],
   files: [
     {
@@ -539,11 +647,21 @@ export const MODULE_PERMISSIONS_REGISTRY = [
   {
     key: 'admin',
     label: 'Admin Panel',
+    specialFlags: [
+      {
+        key: 'edit_account_code',
+        label: 'Can Edit Auto-Generated Account Code',
+        description:
+          'When OFF (default), staff see auto-generated Account Codes as read-only; turn ON to allow manual code edits in Account Master.',
+        defaultValue: false,
+      },
+    ],
     tabs: [
       { key: 'dashboard', label: 'Dashboard' },
       { key: 'users', label: 'Users & Roles' },
       { key: 'permissions', label: 'Granular Permissions' },
       { key: 'masters', label: 'Masters Registry' },
+      { key: 'accounts', label: 'Account Master' },
       { key: 'modules', label: 'Module Visibility' },
     ],
   },
@@ -632,7 +750,12 @@ export const setModuleReadAll = (matrix, moduleKey) => {
     const existing = curMod.tabs?.[t.key] || emptyTabFlags();
     nextTabs[t.key] = { ...existing, read: true };
   }
-  next[moduleKey] = { flags: { ...(curMod.flags || {}) }, tabs: nextTabs };
+  next[moduleKey] = {
+    flags: { ...(curMod.flags || {}) },
+    tabs: nextTabs,
+    ...(curMod.masters ? { masters: curMod.masters } : {}),
+    ...(curMod.prints ? { prints: { ...curMod.prints } } : {}),
+  };
   return next;
 };
 
@@ -642,10 +765,17 @@ export const setModuleFullAccess = (matrix, moduleKey) => {
   const next = { ...matrix };
   const curMod = next[moduleKey] || { flags: {}, tabs: {} };
   const nextTabs = {};
+  const nextPrints = { ...(curMod.prints || {}) };
   for (const t of mod.tabs) {
     nextTabs[t.key] = fullTabFlags();
+    nextPrints[t.key] = true;
   }
-  next[moduleKey] = { flags: { ...(curMod.flags || {}) }, tabs: nextTabs };
+  next[moduleKey] = {
+    flags: { ...(curMod.flags || {}) },
+    tabs: nextTabs,
+    ...(curMod.masters ? { masters: curMod.masters } : {}),
+    prints: nextPrints,
+  };
   return next;
 };
 
@@ -653,15 +783,23 @@ export const clearModuleAccess = (matrix, moduleKey) => {
   const mod = getModuleRegistryEntry(moduleKey);
   if (!mod) return matrix;
   const next = { ...matrix };
+  const curMod = next[moduleKey] || {};
   const nextFlags = {};
   (mod.specialFlags || []).forEach((f) => {
     nextFlags[f.key] = false;
   });
   const nextTabs = {};
+  const nextPrints = {};
   for (const t of mod.tabs) {
     nextTabs[t.key] = emptyTabFlags();
+    nextPrints[t.key] = false;
   }
-  next[moduleKey] = { flags: nextFlags, tabs: nextTabs };
+  next[moduleKey] = {
+    flags: nextFlags,
+    tabs: nextTabs,
+    ...(curMod?.masters ? { masters: curMod.masters } : {}),
+    prints: nextPrints,
+  };
   return next;
 };
 
@@ -671,10 +809,12 @@ export const applyTabFlagWithCoupling = (matrix, moduleKey, tabKey, action, valu
   const next = { ...matrix };
   const curMod = next[moduleKey] || { flags: {}, tabs: {} };
   const curTab = { ...emptyTabFlags(), ...(curMod.tabs?.[tabKey] || {}) };
+  const nextPrints = curMod.prints ? { ...curMod.prints } : undefined;
 
   let updatedTab;
   if (action === 'read' && !value) {
     updatedTab = { read: false, create: false, update: false, delete: false };
+    if (nextPrints) nextPrints[tabKey] = false;
   } else if (action !== 'read' && value) {
     updatedTab = { ...curTab, [action]: true, read: true };
   } else {
@@ -685,6 +825,7 @@ export const applyTabFlagWithCoupling = (matrix, moduleKey, tabKey, action, valu
     flags: { ...(curMod.flags || {}) },
     tabs: { ...(curMod.tabs || {}), [tabKey]: updatedTab },
     masters: { ...(curMod.masters || {}) },
+    ...(nextPrints ? { prints: nextPrints } : {}),
   };
   return next;
 };
@@ -979,7 +1120,81 @@ export const normalizeMatrixWithRegistry = (rawMatrix, fallbackRole = 'STAFF', f
         master_delete: mRead && Boolean(srcMaster.master_delete),
       };
     }
+
+    if (srcMod.prints && typeof srcMod.prints === 'object') {
+      const nextPrints = {};
+      for (const t of mod.tabs) {
+        const tabRead = Boolean(base[mod.key].tabs[t.key]?.read);
+        nextPrints[t.key] = tabRead && Boolean(srcMod.prints[t.key]);
+      }
+      base[mod.key].prints = nextPrints;
+    }
   }
+
+  // Normalize orthogonal sections (_reports, _vouchers, _departments, _security) when present
+  if (rawMatrix._reports && typeof rawMatrix._reports === 'object') {
+    base._reports = {};
+    for (const rpt of REPORT_PERMISSIONS_REGISTRY) {
+      const src = rawMatrix._reports[rpt.key];
+      if (!src) continue;
+      const read = Boolean(src.read || src.print || src.export);
+      base._reports[rpt.key] = {
+        read,
+        print: read && Boolean(src.print),
+        export: read && Boolean(src.export),
+      };
+    }
+  }
+
+  if (rawMatrix._vouchers && typeof rawMatrix._vouchers === 'object') {
+    base._vouchers = {};
+    for (const v of VOUCHER_PERMISSIONS_REGISTRY) {
+      const src = rawMatrix._vouchers[v.key];
+      if (!src) continue;
+      const read = Boolean(src.read || src.create || src.update || src.delete || src.print || src.approve);
+      base._vouchers[v.key] = {
+        read,
+        create: read && Boolean(src.create),
+        update: read && Boolean(src.update),
+        delete: read && Boolean(src.delete),
+        print: read && Boolean(src.print),
+        approve: read && Boolean(src.approve),
+      };
+    }
+  }
+
+  if (rawMatrix._departments && typeof rawMatrix._departments === 'object') {
+    base._departments = {};
+    for (const [deptKey, src] of Object.entries(rawMatrix._departments)) {
+      if (!src || typeof src !== 'object') continue;
+      const read = Boolean(src.read || src.create || src.update || src.approve);
+      base._departments[deptKey] = {
+        read,
+        create: read && Boolean(src.create),
+        update: read && Boolean(src.update),
+        approve: read && Boolean(src.approve),
+      };
+    }
+  }
+
+  if (rawMatrix._security && typeof rawMatrix._security === 'object') {
+    const s = rawMatrix._security;
+    base._security = {
+      user_group: String(s.user_group || '').trim(),
+      department: String(s.department || '').trim(),
+      assigned_locations: Array.isArray(s.assigned_locations)
+        ? s.assigned_locations.map((x) => String(x || '').toUpperCase().trim()).filter(Boolean)
+        : [],
+      allow_edit_days:
+        s.allow_edit_days === null || s.allow_edit_days === '' || s.allow_edit_days === undefined
+          ? null
+          : Math.max(0, Number(s.allow_edit_days)),
+      allow_data_export: s.allow_data_export !== undefined ? Boolean(s.allow_data_export) : true,
+      hide_costing: Boolean(s.hide_costing),
+      hide_valuation: Boolean(s.hide_valuation),
+    };
+  }
+
   return base;
 };
 
@@ -1105,4 +1320,792 @@ export const checkAnyMasterPermission = ({ user, moduleKey, action = 'master_rea
   const defs = getModuleMasterTypes(moduleKey);
   if (defs.length === 0) return false;
   return defs.some((mt) => checkMasterPermission({ user, moduleKey, masterType: mt.key, action }));
+};
+
+// ────────────────────────────────────────────────────────────────────────────
+// User Master Granular Sub-Permissions: Reports, Vouchers, Departments, Print,
+// Quick User Group Presets & Operational Security Policies
+// ────────────────────────────────────────────────────────────────────────────
+
+export const REPORT_PERMISSIONS_REGISTRY = [
+  { key: 'inventory_stock_report', label: 'Inventory Valuation & Stock Summary', moduleKey: 'inventory' },
+  { key: 'sales_register', label: 'Sales Register & Tax Invoices', moduleKey: 'inventory' },
+  { key: 'purchase_register', label: 'Purchase & Vendor Bills Register', moduleKey: 'inventory' },
+  { key: 'stock_audit_report', label: 'Stock Audit & Variance Report', moduleKey: 'inventory' },
+  { key: 'stone_register_report', label: 'Job Card / NPD Stone Register', moduleKey: 'inventory' },
+  { key: 'metal_register_report', label: 'Job Card Metal & Component Register', moduleKey: 'inventory' },
+  { key: 'tools_register_report', label: 'Department Tools Custody Register', moduleKey: 'inventory' },
+  { key: 'production_register_report', label: 'Production Job Status & Process Register', moduleKey: 'production' },
+  { key: 'costing_register_report', label: 'Ready Jewellery Costing & Loss Report', moduleKey: 'production' },
+  { key: 'gst_hsn_report', label: 'GST & HSN Summary Schedule', moduleKey: 'accounting' },
+  { key: 'party_ledger_report', label: 'Accounting Party Ledger & Balances', moduleKey: 'accounting' },
+  { key: 'payroll_muster_report', label: 'HR Attendance Muster & Statutory Payroll', moduleKey: 'hr' },
+  { key: 'approval_memo_report', label: 'Outward & Inward Approval Memo Register', moduleKey: 'inventory' },
+];
+
+export const VOUCHER_PERMISSIONS_REGISTRY = [
+  { key: 'SALE_INVOICE', label: 'Sales Invoice / Retail Bill', moduleKey: 'inventory' },
+  { key: 'PURCHASE_BILL', label: 'Purchase Bill / Vendor Inward', moduleKey: 'inventory' },
+  { key: 'CREDIT_DEBIT_NOTE', label: 'Credit & Debit Notes', moduleKey: 'accounting' },
+  { key: 'OLD_GOLD_VOUCHER', label: 'Old Gold Exchange Voucher', moduleKey: 'inventory' },
+  { key: 'DELIVERY_CHALLAN', label: 'Delivery Challan & E-Way', moduleKey: 'accounting' },
+  { key: 'PAYMENT_VOUCHER', label: 'Payment Receipt / Supplier Payout / Opening', moduleKey: 'accounting' },
+  { key: 'EXPENSE_PAYROLL_VOUCHER', label: 'Operational Expense & Payroll Voucher', moduleKey: 'accounting' },
+  { key: 'APPROVAL_MEMO_OUT', label: 'Outward Client Approval Memo', moduleKey: 'inventory' },
+  { key: 'APPROVAL_MEMO_IN', label: 'Inward Vendor Approval Memo', moduleKey: 'inventory' },
+  { key: 'STOCK_AUDIT_SESSION', label: 'Stock Audit Session', moduleKey: 'inventory' },
+  { key: 'VAULT_TRANSFER', label: 'Inter-Vault Stock Transfer Voucher', moduleKey: 'inventory' },
+  { key: 'PRODUCTION_ORDER', label: 'Jewellery Sales / Production Order', moduleKey: 'production' },
+  { key: 'JOB_CARD_ISSUE', label: 'Job Card / NPD Stone & Metal Issue/Return', moduleKey: 'production' },
+  { key: 'READY_JEWELLERY_COSTING', label: 'Ready Jewellery Costing Voucher', moduleKey: 'production' },
+  { key: 'ACCOUNT_MASTER', label: 'Account Master Opening Ledger', moduleKey: 'admin' },
+];
+
+export const DEPARTMENT_PERMISSIONS_REGISTRY = [
+  { key: 'Designing', label: 'Designing / Sketching' },
+  { key: 'Stone Dept', label: 'Stone Sorting & Issue' },
+  { key: 'CAD Dept', label: 'CAD / 3D Modelling' },
+  { key: 'CAM / Wax', label: 'CAM / Wax Printing' },
+  { key: 'Casting', label: 'Gold / Platinum Casting' },
+  { key: 'Filing & Ghat', label: 'Filing & Assembly (Ghat)' },
+  { key: 'Setting', label: 'Diamond & Gemstone Setting' },
+  { key: 'Polishing', label: 'Pre-Polish & Final Polish' },
+  { key: 'Quality Control', label: 'Quality Control (QC)' },
+  { key: 'Hallmarking', label: 'BIS HUID / Hallmarking' },
+  { key: 'Showroom Sales', label: 'Showroom & Client Advisory' },
+  { key: 'Accounts', label: 'Accounts, GST & Billing' },
+  { key: 'HR & Admin', label: 'HR, Payroll & Admin' },
+];
+
+export const USER_MASTER_MODULE_TREE = [
+  {
+    key: 'dashboard',
+    label: 'Dashboard',
+    tabs: [
+      { moduleKey: 'inventory', tabKey: 'DASHBOARD', label: 'Inventory Dashboard' },
+      { moduleKey: 'production', tabKey: 'dashboard', label: 'Production Dashboard' },
+      { moduleKey: 'accounting', tabKey: 'dashboard', label: 'Accounting Dashboard' },
+      { moduleKey: 'clients', tabKey: 'dashboard', label: 'Clients Dashboard' },
+      { moduleKey: 'hr', tabKey: 'dashboard', label: 'HR Dashboard' },
+      { moduleKey: 'fms', tabKey: 'dashboard', label: 'FMS Dashboard' },
+      { moduleKey: 'files', tabKey: 'dashboard', label: 'Files Dashboard' },
+      { moduleKey: 'ecommerce', tabKey: 'dashboard', label: 'Storefront Dashboard' },
+      { moduleKey: 'chats', tabKey: 'dashboard', label: 'Chats Dashboard' },
+      { moduleKey: 'admin', tabKey: 'dashboard', label: 'Admin Dashboard' },
+    ],
+  },
+  {
+    key: 'inventory',
+    label: 'Inventory',
+    moduleKey: 'inventory',
+    tabs: [
+      { moduleKey: 'inventory', tabKey: 'Jewellery', label: 'Jewellery Vault' },
+      { moduleKey: 'inventory', tabKey: 'Stones', label: 'Stones & Parcels' },
+      { moduleKey: 'inventory', tabKey: 'Tools & Equipment', label: 'Tools & Equipment' },
+      { moduleKey: 'inventory', tabKey: 'Metals & Components', label: 'Metals & Components' },
+      { moduleKey: 'inventory', tabKey: 'STOCK_AUDIT', label: 'Stock Audit' },
+      { moduleKey: 'inventory', tabKey: 'VAULT_TRANSFERS', label: 'Vault Transfers' },
+      { moduleKey: 'inventory', tabKey: 'OLD_GOLD', label: 'Old Gold Bucket' },
+      { moduleKey: 'inventory', tabKey: 'TOOLS_REG', label: 'Tools Register' },
+      { moduleKey: 'inventory', tabKey: 'STONE_REG', label: 'Stone Register' },
+      { moduleKey: 'inventory', tabKey: 'METAL_REG', label: 'Metal & Comp Register' },
+    ],
+  },
+  {
+    key: 'design_master',
+    label: 'Design Master',
+    moduleKey: 'inventory',
+    tabs: [{ moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', label: 'Design Master & Pipeline' }],
+  },
+  {
+    key: 'production',
+    label: 'Production',
+    moduleKey: 'production',
+    tabs: [
+      { moduleKey: 'production', tabKey: 'floor', label: 'Floor Execution' },
+      { moduleKey: 'production', tabKey: 'job_status', label: 'Job Status Matrix' },
+      { moduleKey: 'production', tabKey: 'registers', label: 'Production Registers' },
+      { moduleKey: 'production', tabKey: 'jobs', label: 'Job Definition' },
+      { moduleKey: 'production', tabKey: 'bom', label: 'SKU BOM' },
+      { moduleKey: 'production', tabKey: 'processes', label: 'Process Master' },
+    ],
+  },
+  {
+    key: 'costing',
+    label: 'Costing',
+    moduleKey: 'production',
+    tabs: [{ moduleKey: 'production', tabKey: 'costing', label: 'Ready Jewellery Costing' }],
+  },
+  {
+    key: 'orders',
+    label: 'Orders',
+    tabs: [
+      { moduleKey: 'production', tabKey: 'orders', label: 'Manufacturing Orders' },
+      { moduleKey: 'clients', tabKey: 'orders', label: 'Client Orders' },
+      { moduleKey: 'ecommerce', tabKey: 'orders', label: 'Online Store Orders' },
+    ],
+  },
+  {
+    key: 'sales',
+    label: 'Sales',
+    moduleKey: 'inventory',
+    tabs: [{ moduleKey: 'inventory', tabKey: 'SALES', label: 'Sales & Billing Invoices' }],
+  },
+  {
+    key: 'purchase',
+    label: 'Purchase',
+    moduleKey: 'inventory',
+    tabs: [{ moduleKey: 'inventory', tabKey: 'PURCHASES', label: 'Purchases & Vendor Bills' }],
+  },
+  {
+    key: 'approvals',
+    label: 'Approvals',
+    moduleKey: 'fms',
+    tabs: [{ moduleKey: 'fms', tabKey: 'approvals', label: 'Approval Gates & Confirmations' }],
+  },
+  {
+    key: 'accounting',
+    label: 'Accounting',
+    moduleKey: 'accounting',
+    tabs: [
+      { moduleKey: 'accounting', tabKey: 'vouchers', label: 'Invoices & Bills' },
+      { moduleKey: 'accounting', tabKey: 'expenses', label: 'Expenses / Payroll' },
+      { moduleKey: 'accounting', tabKey: 'challans', label: 'Delivery Challans & E-Way' },
+      { moduleKey: 'accounting', tabKey: 'ledgers', label: 'Party Ledgers' },
+      { moduleKey: 'accounting', tabKey: 'hsn', label: 'GST / HSN Schedule' },
+    ],
+  },
+  {
+    key: 'hr',
+    label: 'HR & Payroll',
+    moduleKey: 'hr',
+    tabs: [
+      { moduleKey: 'hr', tabKey: 'attendance', label: 'Daily Attendance & Muster' },
+      { moduleKey: 'hr', tabKey: 'leave', label: 'Leave Requests' },
+      { moduleKey: 'hr', tabKey: 'gatepass', label: 'Gate Passes' },
+      { moduleKey: 'hr', tabKey: 'salary', label: 'Salary & Statutory Payroll' },
+      { moduleKey: 'hr', tabKey: 'directory', label: 'Staff Directory' },
+      { moduleKey: 'family', tabKey: 'attendance', label: 'Family Self-Service Portal' },
+    ],
+  },
+  {
+    key: 'fms',
+    label: 'FMS',
+    moduleKey: 'fms',
+    tabs: [
+      { moduleKey: 'fms', tabKey: 'runs', label: 'Flow Runs & Job Cards' },
+      { moduleKey: 'fms', tabKey: 'builder', label: 'Flow Builder' },
+      { moduleKey: 'fms', tabKey: 'triggers', label: 'Triggers & Automation Rules' },
+    ],
+  },
+  {
+    key: 'clients',
+    label: 'Clients & Storefront',
+    moduleKey: 'clients',
+    tabs: [
+      { moduleKey: 'clients', tabKey: 'clients', label: 'Unified Client Directory' },
+      { moduleKey: 'clients', tabKey: 'passport', label: 'Client Passport' },
+      { moduleKey: 'clients', tabKey: 'catalogues', label: 'Private Catalogues' },
+      { moduleKey: 'clients', tabKey: 'messages', label: 'Client Inquiries' },
+      { moduleKey: 'ecommerce', tabKey: 'catalog', label: 'Online Storefront Catalog' },
+    ],
+  },
+  {
+    key: 'chats',
+    label: 'Chats',
+    moduleKey: 'chats',
+    tabs: [
+      { moduleKey: 'chats', tabKey: 'threads', label: 'Staff Threads' },
+      { moduleKey: 'chats', tabKey: 'channels', label: 'Staff-Client Channels' },
+    ],
+  },
+  {
+    key: 'files',
+    label: 'Files & Media',
+    moduleKey: 'files',
+    tabs: [
+      { moduleKey: 'files', tabKey: 'all', label: 'All Files' },
+      { moduleKey: 'files', tabKey: 'branding', label: 'Branding & Banners' },
+      { moduleKey: 'files', tabKey: 'skus_inventory', label: 'SKU & Inventory Media' },
+      { moduleKey: 'files', tabKey: 'production', label: 'QC & Production Media' },
+      { moduleKey: 'files', tabKey: 'settings', label: 'Folder & Storage Settings' },
+    ],
+  },
+  {
+    key: 'admin',
+    label: 'Admin & Masters',
+    moduleKey: 'admin',
+    tabs: [
+      { moduleKey: 'admin', tabKey: 'users', label: 'User Master' },
+      { moduleKey: 'admin', tabKey: 'permissions', label: 'Granular Permissions' },
+      { moduleKey: 'admin', tabKey: 'masters', label: 'Masters Registry' },
+      { moduleKey: 'admin', tabKey: 'accounts', label: 'Account Master' },
+      { moduleKey: 'admin', tabKey: 'modules', label: 'Module Visibility & Billing' },
+    ],
+  },
+  {
+    key: 'reports',
+    label: 'Reports',
+    isReportsNode: true,
+    tabs: [],
+  },
+];
+
+export const USER_GROUP_PRESETS = [
+  { key: 'ADMIN', label: 'Admin', baseRole: 'ADMIN', badgeCls: 'bg-neutral-900 text-white' },
+  { key: 'MANAGER', label: 'Manager', baseRole: 'SENIOR_HR', badgeCls: 'bg-amber-100 text-amber-900' },
+  { key: 'ACCOUNTANT', label: 'Accountant', baseRole: 'STAFF', badgeCls: 'bg-emerald-100 text-emerald-900' },
+  { key: 'CAD_QC', label: 'CAD/QC', baseRole: 'STAFF', badgeCls: 'bg-sky-100 text-sky-900' },
+  { key: 'STORE_STAFF', label: 'Store Staff', baseRole: 'STAFF', badgeCls: 'bg-purple-100 text-purple-900' },
+  { key: 'READ_ONLY', label: 'Read-Only', baseRole: 'STAFF', badgeCls: 'bg-neutral-100 text-neutral-700' },
+];
+
+export const applyTabPrintFlagWithCoupling = (matrix, moduleKey, tabKey, value) => {
+  const mod = getModuleRegistryEntry(moduleKey);
+  if (!mod) return matrix;
+  const next = { ...matrix };
+  const curMod = next[moduleKey] || { flags: {}, tabs: {} };
+  const curTab = { ...emptyTabFlags(), ...(curMod.tabs?.[tabKey] || {}) };
+  const curPrints = { ...(curMod.prints || {}) };
+
+  const enable = Boolean(value);
+  curPrints[tabKey] = enable;
+  next[moduleKey] = {
+    ...curMod,
+    tabs: {
+      ...(curMod.tabs || {}),
+      [tabKey]: enable ? { ...curTab, read: true } : curTab,
+    },
+    prints: curPrints,
+  };
+  return next;
+};
+
+export const applyReportFlagWithCoupling = (matrix, reportKey, action, value) => {
+  const next = { ...matrix };
+  const curReports = { ...(next._reports || {}) };
+  const cur = { read: false, print: false, export: false, ...(curReports[reportKey] || {}) };
+  let updated;
+  if (action === 'read' && !value) {
+    updated = { read: false, print: false, export: false };
+  } else if (action !== 'read' && value) {
+    updated = { ...cur, [action]: true, read: true };
+  } else {
+    updated = { ...cur, [action]: Boolean(value) };
+  }
+  curReports[reportKey] = updated;
+  next._reports = curReports;
+  return next;
+};
+
+export const applyVoucherFlagWithCoupling = (matrix, voucherKey, action, value) => {
+  const next = { ...matrix };
+  const curVouchers = { ...(next._vouchers || {}) };
+  const cur = {
+    read: false,
+    create: false,
+    update: false,
+    delete: false,
+    print: false,
+    approve: false,
+    ...(curVouchers[voucherKey] || {}),
+  };
+  let updated;
+  if (action === 'read' && !value) {
+    updated = { read: false, create: false, update: false, delete: false, print: false, approve: false };
+  } else if (action !== 'read' && value) {
+    updated = { ...cur, [action]: true, read: true };
+  } else {
+    updated = { ...cur, [action]: Boolean(value) };
+  }
+  curVouchers[voucherKey] = updated;
+  next._vouchers = curVouchers;
+  return next;
+};
+
+export const applyDepartmentFlagWithCoupling = (matrix, deptKey, action, value) => {
+  const next = { ...matrix };
+  const curDepts = { ...(next._departments || {}) };
+  const cur = { read: false, create: false, update: false, approve: false, ...(curDepts[deptKey] || {}) };
+  let updated;
+  if (action === 'read' && !value) {
+    updated = { read: false, create: false, update: false, approve: false };
+  } else if (action !== 'read' && value) {
+    updated = { ...cur, [action]: true, read: true };
+  } else {
+    updated = { ...cur, [action]: Boolean(value) };
+  }
+  curDepts[deptKey] = updated;
+  next._departments = curDepts;
+  return next;
+};
+
+export const buildNamedPresetMatrix = (presetKey = 'STORE_STAFF') => {
+  const key = String(presetKey || 'STORE_STAFF').toUpperCase();
+  if (key === 'ADMIN') {
+    const full = buildFullAccessMatrix({ revealClientNames: true });
+    for (const mod of MODULE_PERMISSIONS_REGISTRY) {
+      full[mod.key].prints = Object.fromEntries(mod.tabs.map((t) => [t.key, true]));
+    }
+    full._reports = Object.fromEntries(
+      REPORT_PERMISSIONS_REGISTRY.map((r) => [r.key, { read: true, print: true, export: true }])
+    );
+    full._vouchers = Object.fromEntries(
+      VOUCHER_PERMISSIONS_REGISTRY.map((v) => [
+        v.key,
+        { read: true, create: true, update: true, delete: true, print: true, approve: true },
+      ])
+    );
+    full._departments = Object.fromEntries(
+      DEPARTMENT_PERMISSIONS_REGISTRY.map((d) => [d.key, { read: true, create: true, update: true, approve: true }])
+    );
+    full._security = {
+      user_group: 'Admin',
+      department: 'HR & Admin',
+      assigned_locations: [],
+      allow_edit_days: null,
+      allow_data_export: true,
+      hide_costing: false,
+      hide_valuation: false,
+    };
+    return full;
+  }
+
+  let m = buildEmptyMatrix();
+  Object.keys(MASTER_TYPES_REGISTRY).forEach((mk) => {
+    m[mk].masters = buildModuleMastersMap(mk, readOnlyMasterFlags);
+  });
+  m._reports = {};
+  m._vouchers = {};
+  m._departments = {};
+
+  const grantTab = (modKey, tabKey, opts = {}) => {
+    const read = opts.read !== false;
+    m[modKey].tabs[tabKey] = {
+      read,
+      create: read && Boolean(opts.create),
+      update: read && Boolean(opts.update),
+      delete: read && Boolean(opts.delete),
+    };
+    m[modKey].prints = m[modKey].prints || {};
+    m[modKey].prints[tabKey] = read && Boolean(opts.print);
+  };
+
+  if (key === 'MANAGER') {
+    for (const mod of MODULE_PERMISSIONS_REGISTRY) {
+      if (mod.key === 'admin') {
+        grantTab('admin', 'dashboard', { read: true });
+        grantTab('admin', 'masters', { read: true, create: true, update: true });
+        grantTab('admin', 'accounts', { read: true, create: true, update: true, print: true });
+        continue;
+      }
+      for (const t of mod.tabs) {
+        grantTab(mod.key, t.key, { read: true, create: true, update: true, delete: false, print: true });
+      }
+    }
+    REPORT_PERMISSIONS_REGISTRY.forEach((r) => {
+      m._reports[r.key] = { read: true, print: true, export: true };
+    });
+    VOUCHER_PERMISSIONS_REGISTRY.forEach((v) => {
+      m._vouchers[v.key] = {
+        read: true,
+        create: true,
+        update: true,
+        delete: false,
+        print: true,
+        approve: true,
+      };
+    });
+    DEPARTMENT_PERMISSIONS_REGISTRY.forEach((d) => {
+      m._departments[d.key] = { read: true, create: true, update: true, approve: true };
+    });
+    m._security = {
+      user_group: 'Manager',
+      department: 'Showroom Sales',
+      assigned_locations: [],
+      allow_edit_days: 30,
+      allow_data_export: true,
+      hide_costing: false,
+      hide_valuation: false,
+    };
+    return m;
+  }
+
+  if (key === 'ACCOUNTANT') {
+    ['dashboard', 'vouchers', 'expenses', 'challans', 'ledgers', 'hsn'].forEach((tk) => {
+      grantTab('accounting', tk, { read: true, create: true, update: true, delete: false, print: true });
+    });
+    ['DASHBOARD', 'SALES', 'PURCHASES', 'OLD_GOLD'].forEach((tk) => {
+      grantTab('inventory', tk, { read: true, create: tk !== 'DASHBOARD', update: tk !== 'DASHBOARD', print: true });
+    });
+    grantTab('clients', 'clients', { read: true, print: true });
+    grantTab('clients', 'passport', { read: true, print: true });
+    grantTab('production', 'costing', { read: true, print: true });
+    grantTab('hr', 'salary', { read: true, create: true, update: true, print: true });
+    grantTab('admin', 'accounts', { read: true, create: true, update: true, print: true });
+    grantTab('files', 'all', { read: true });
+    REPORT_PERMISSIONS_REGISTRY.forEach((r) => {
+      const acc = ['accounting', 'inventory'].includes(r.moduleKey) || r.key === 'payroll_muster_report' || r.key === 'costing_register_report';
+      m._reports[r.key] = { read: acc, print: acc, export: acc };
+    });
+    ['SALE_INVOICE', 'PURCHASE_BILL', 'CREDIT_DEBIT_NOTE', 'OLD_GOLD_VOUCHER', 'DELIVERY_CHALLAN', 'PAYMENT_VOUCHER', 'EXPENSE_PAYROLL_VOUCHER', 'ACCOUNT_MASTER'].forEach((vk) => {
+      m._vouchers[vk] = { read: true, create: true, update: true, delete: false, print: true, approve: vk !== 'ACCOUNT_MASTER' };
+    });
+    m._departments.Accounts = { read: true, create: true, update: true, approve: true };
+    m._security = {
+      user_group: 'Accountant',
+      department: 'Accounts',
+      assigned_locations: [],
+      allow_edit_days: 15,
+      allow_data_export: true,
+      hide_costing: false,
+      hide_valuation: false,
+    };
+    return m;
+  }
+
+  if (key === 'CAD_QC') {
+    ['DASHBOARD', 'Stones', 'Metals & Components', 'DESIGN_MASTER', 'STONE_REG', 'METAL_REG'].forEach((tk) => {
+      grantTab('inventory', tk, { read: true, create: tk === 'DESIGN_MASTER', update: tk === 'DESIGN_MASTER', print: true });
+    });
+    ['dashboard', 'floor', 'job_status', 'registers', 'jobs', 'bom', 'processes'].forEach((tk) => {
+      grantTab('production', tk, { read: true, create: ['floor', 'bom'].includes(tk), update: ['floor', 'job_status', 'bom'].includes(tk), print: true });
+    });
+    ['dashboard', 'runs', 'approvals'].forEach((tk) => {
+      grantTab('fms', tk, { read: true, create: tk === 'runs', update: true });
+    });
+    ['dashboard', 'skus_inventory', 'production'].forEach((tk) => {
+      grantTab('files', tk, { read: true, create: tk !== 'dashboard', update: tk !== 'dashboard' });
+    });
+    ['threads'].forEach((tk) => grantTab('chats', tk, { read: true, create: true, update: true }));
+    ['stone_register_report', 'metal_register_report', 'production_register_report'].forEach((rk) => {
+      m._reports[rk] = { read: true, print: true, export: false };
+    });
+    ['JOB_CARD_ISSUE', 'PRODUCTION_ORDER'].forEach((vk) => {
+      m._vouchers[vk] = { read: true, create: true, update: true, delete: false, print: true, approve: vk === 'JOB_CARD_ISSUE' };
+    });
+    ['Designing', 'Stone Dept', 'CAD Dept', 'CAM / Wax', 'Quality Control', 'Hallmarking'].forEach((dk) => {
+      m._departments[dk] = { read: true, create: true, update: true, approve: dk === 'Quality Control' };
+    });
+    m._security = {
+      user_group: 'CAD/QC',
+      department: 'CAD Dept',
+      assigned_locations: [],
+      allow_edit_days: 3,
+      allow_data_export: false,
+      hide_costing: true,
+      hide_valuation: true,
+    };
+    return m;
+  }
+
+  if (key === 'READ_ONLY') {
+    for (const mod of MODULE_PERMISSIONS_REGISTRY) {
+      if (mod.key === 'admin') continue;
+      for (const t of mod.tabs) {
+        if (t.key === 'costing' || t.key === 'salary' || t.key === 'settings') continue;
+        grantTab(mod.key, t.key, { read: true, print: false });
+      }
+    }
+    REPORT_PERMISSIONS_REGISTRY.forEach((r) => {
+      if (r.key === 'costing_register_report') return;
+      m._reports[r.key] = { read: true, print: false, export: false };
+    });
+    VOUCHER_PERMISSIONS_REGISTRY.forEach((v) => {
+      if (v.key === 'READY_JEWELLERY_COSTING' || v.key === 'ACCOUNT_MASTER') return;
+      m._vouchers[v.key] = { read: true, create: false, update: false, delete: false, print: false, approve: false };
+    });
+    m._security = {
+      user_group: 'Read-Only',
+      department: '',
+      assigned_locations: [],
+      allow_edit_days: 0,
+      allow_data_export: false,
+      hide_costing: true,
+      hide_valuation: true,
+    };
+    return m;
+  }
+
+  // Default: STORE_STAFF
+  ['DASHBOARD', 'Jewellery', 'Stones', 'Tools & Equipment', 'SALES', 'STOCK_AUDIT', 'VAULT_TRANSFERS', 'OLD_GOLD', 'TOOLS_REG'].forEach((tk) => {
+    grantTab('inventory', tk, {
+      read: true,
+      create: ['SALES', 'VAULT_TRANSFERS', 'STOCK_AUDIT', 'TOOLS_REG'].includes(tk),
+      update: ['SALES', 'TOOLS_REG'].includes(tk),
+      print: ['SALES', 'Jewellery', 'Stones'].includes(tk),
+    });
+  });
+  ['dashboard', 'clients', 'passport', 'orders', 'catalogues', 'messages'].forEach((tk) => {
+    grantTab('clients', tk, { read: true, create: ['clients', 'orders'].includes(tk), update: tk === 'messages', print: tk === 'orders' });
+  });
+  ['dashboard', 'runs'].forEach((tk) => grantTab('fms', tk, { read: true, create: true, update: true }));
+  ['dashboard', 'all', 'skus_inventory'].forEach((tk) => grantTab('files', tk, { read: true, create: tk !== 'dashboard' }));
+  ['dashboard', 'threads', 'channels'].forEach((tk) => grantTab('chats', tk, { read: true, create: true, update: true }));
+  ['sales_register', 'approval_memo_report', 'tools_register_report'].forEach((rk) => {
+    m._reports[rk] = { read: true, print: true, export: false };
+  });
+  ['SALE_INVOICE', 'APPROVAL_MEMO_OUT', 'VAULT_TRANSFER', 'STOCK_AUDIT_SESSION', 'PRODUCTION_ORDER'].forEach((vk) => {
+    m._vouchers[vk] = { read: true, create: true, update: false, delete: false, print: true, approve: false };
+  });
+  m._departments['Showroom Sales'] = { read: true, create: true, update: true, approve: false };
+  m._security = {
+    user_group: 'Store Staff',
+    department: 'Showroom Sales',
+    assigned_locations: [],
+    allow_edit_days: 1,
+    allow_data_export: false,
+    hide_costing: true,
+    hide_valuation: true,
+  };
+  return m;
+};
+
+export const getEffectiveSecurityControls = (user) => {
+  if (!user) {
+    return {
+      user_group: '',
+      department: '',
+      assigned_locations: [],
+      allow_edit_days: 0,
+      allow_data_export: false,
+      hide_costing: true,
+      hide_valuation: true,
+      reveal_real_client_name: false,
+    };
+  }
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') {
+    return {
+      user_group: user.user_group || 'Admin',
+      department: user.department || '',
+      assigned_locations: [],
+      allow_edit_days: null,
+      allow_data_export: true,
+      hide_costing: false,
+      hide_valuation: false,
+      reveal_real_client_name: true,
+    };
+  }
+
+  const sec = user.tab_permissions?._security || {};
+  const rawLocs =
+    Array.isArray(user.assigned_locations) && user.assigned_locations.length > 0
+      ? user.assigned_locations
+      : Array.isArray(sec.assigned_locations)
+        ? sec.assigned_locations
+        : [];
+  const rawEditDays =
+    user.allow_edit_days !== undefined && user.allow_edit_days !== null
+      ? Number(user.allow_edit_days)
+      : sec.allow_edit_days !== undefined && sec.allow_edit_days !== null && sec.allow_edit_days !== ''
+        ? Number(sec.allow_edit_days)
+        : null;
+
+  return {
+    user_group: user.user_group || sec.user_group || '',
+    department: user.department || sec.department || '',
+    assigned_locations: rawLocs.map((v) => String(v || '').toUpperCase().trim()).filter(Boolean),
+    allow_edit_days: rawEditDays !== null && !Number.isNaN(rawEditDays) && rawEditDays >= 0 ? rawEditDays : null,
+    allow_data_export:
+      user.allow_data_export !== undefined && user.allow_data_export !== null
+        ? Boolean(user.allow_data_export)
+        : sec.allow_data_export !== undefined
+          ? Boolean(sec.allow_data_export)
+          : true,
+    hide_costing:
+      user.hide_costing !== undefined && user.hide_costing !== null
+        ? Boolean(user.hide_costing)
+        : Boolean(sec.hide_costing),
+    hide_valuation:
+      user.hide_valuation !== undefined && user.hide_valuation !== null
+        ? Boolean(user.hide_valuation)
+        : Boolean(sec.hide_valuation),
+    reveal_real_client_name: checkClientNameReveal({ user }),
+  };
+};
+
+export const checkTabPrintPermission = ({ user, moduleKey, tabKey }) => {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return true;
+  if (!checkTabPermission({ user, moduleKey, tabKey, action: 'read' })) return false;
+  const modPrints = user.tab_permissions?.[moduleKey]?.prints;
+  if (modPrints && typeof modPrints === 'object' && tabKey in modPrints) {
+    return Boolean(modPrints[tabKey]);
+  }
+  return true;
+};
+
+export const checkReportPermission = ({ user, reportKey, action = 'read' }) => {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return true;
+  const controls = getEffectiveSecurityControls(user);
+  if (action === 'export' && !controls.allow_data_export) return false;
+  if (reportKey === 'costing_register_report' && controls.hide_costing) return false;
+  if (reportKey === 'inventory_stock_report' && controls.hide_valuation && action === 'export') return false;
+
+  const reportsMap = user.tab_permissions?._reports;
+  if (!reportsMap || typeof reportsMap !== 'object' || !(reportKey in reportsMap)) {
+    const def = REPORT_PERMISSIONS_REGISTRY.find((r) => r.key === reportKey);
+    if (!def) return action === 'export' ? controls.allow_data_export : true;
+    const modRead = checkModuleAnyRead({ user, moduleKey: def.moduleKey });
+    if (action === 'export') return modRead && controls.allow_data_export;
+    return modRead;
+  }
+  return Boolean(reportsMap[reportKey]?.[action]);
+};
+
+export const checkExportPermission = ({ user, reportKey = null }) => {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return true;
+  const controls = getEffectiveSecurityControls(user);
+  if (!controls.allow_data_export) return false;
+  if (reportKey) {
+    return checkReportPermission({ user, reportKey, action: 'export' });
+  }
+  return true;
+};
+
+export const checkVoucherPermission = ({ user, voucherKey, action = 'read' }) => {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return true;
+  const controls = getEffectiveSecurityControls(user);
+  if (voucherKey === 'READY_JEWELLERY_COSTING' && controls.hide_costing) return false;
+
+  const vMap = user.tab_permissions?._vouchers;
+  if (!vMap || typeof vMap !== 'object' || Object.keys(vMap).length === 0) {
+    return true; // Preserve tab-level enforcement for legacy matrices without _vouchers
+  }
+  if (!(voucherKey in vMap)) {
+    return false;
+  }
+  return Boolean(vMap[voucherKey]?.[action]);
+};
+
+export const checkDepartmentPermission = ({ user, deptKey, action = 'read' }) => {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return true;
+  const dMap = user.tab_permissions?._departments;
+  if (!dMap || typeof dMap !== 'object' || Object.keys(dMap).length === 0) {
+    return true;
+  }
+  if (!(deptKey in dMap)) {
+    const clean = String(deptKey || '').trim().toLowerCase();
+    const matchedKey = Object.keys(dMap).find((k) => k.toLowerCase() === clean);
+    if (!matchedKey) return false;
+    return Boolean(dMap[matchedKey]?.[action]);
+  }
+  return Boolean(dMap[deptKey]?.[action]);
+};
+
+export const checkLocationScope = ({ user, location }) => {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return true;
+  const controls = getEffectiveSecurityControls(user);
+  if (!controls.assigned_locations || controls.assigned_locations.length === 0) return true;
+  if (!location) return true;
+  return controls.assigned_locations.includes(String(location).toUpperCase().trim());
+};
+
+export const checkBackdateEditWindow = ({ user, recordDate, referenceNow = null }) => {
+  if (!user) return { allowed: false, reason: 'Unauthenticated' };
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return { allowed: true };
+  const controls = getEffectiveSecurityControls(user);
+  if (controls.allow_edit_days === null || controls.allow_edit_days === undefined) {
+    return { allowed: true };
+  }
+  if (!recordDate) return { allowed: true };
+  const recMs = new Date(recordDate).getTime();
+  if (Number.isNaN(recMs)) return { allowed: true };
+
+  const now = referenceNow ? new Date(referenceNow) : new Date();
+  const recDay = new Date(recMs);
+  recDay.setHours(0, 0, 0, 0);
+  const todayDay = new Date(now);
+  todayDay.setHours(0, 0, 0, 0);
+  const diffDays = Math.floor((todayDay.getTime() - recDay.getTime()) / (1000 * 60 * 60 * 24));
+
+  if (diffDays > controls.allow_edit_days) {
+    return {
+      allowed: false,
+      allow_edit_days: controls.allow_edit_days,
+      age_days: diffDays,
+      reason: `Backdated modification blocked: your role allows editing records within ${controls.allow_edit_days} day(s) (record is ${diffDays} day(s) old).`,
+    };
+  }
+  return { allowed: true, allow_edit_days: controls.allow_edit_days, age_days: diffDays };
+};
+
+const COSTING_SENSITIVE_FIELDS = [
+  'cost_price',
+  'total_cost_valuation',
+  'cost_breakdown_snapshot',
+  'making_charges',
+  'metal_cost_amt',
+  'metal_crate',
+  'metal_amt',
+  'stone_amt',
+  'setting_amt',
+  'comp_amt',
+  'labour_amt',
+  'labour_rate',
+  'labour_cost_rate',
+  'total_labour_cost',
+  'total_cost',
+  'unit_cost',
+  'cost_rate',
+  'comp_labour_cost_amt',
+  'wastage_pct',
+  'markup_pct',
+  'hallmarking_charges',
+  'plating_charges',
+  'other_charges',
+  'avg_rate_per_ct',
+  'margin_percent',
+  'comm1_percent',
+  'comm2_percent',
+  'total_cost_amt',
+];
+
+const VALUATION_SENSITIVE_FIELDS = [
+  'total_valuation',
+  'total_cost_valuation',
+  'selling_price',
+  'bom_selling_price',
+  'inv_selling_price',
+  'total_amount',
+  'unit_price',
+  'lifetime_value',
+  'opening_amount',
+  'opening_base_amount',
+  'credit_limit',
+  'target_amount',
+  'base_amount',
+  'gross_revenue',
+  'receivables',
+  'payables',
+];
+
+export const redactCostingAndValuation = (record, user) => {
+  if (!record || typeof record !== 'object' || !user) return record;
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return record;
+  const controls = getEffectiveSecurityControls(user);
+  if (!controls.hide_costing && !controls.hide_valuation) return record;
+
+  const out = Array.isArray(record) ? [...record] : { ...record };
+  if (Array.isArray(out)) {
+    return out.map((item) => redactCostingAndValuation(item, user));
+  }
+  if (controls.hide_costing) {
+    for (const k of COSTING_SENSITIVE_FIELDS) {
+      if (k in out) out[k] = null;
+    }
+    out.costing_hidden = true;
+  }
+  if (controls.hide_valuation) {
+    for (const k of VALUATION_SENSITIVE_FIELDS) {
+      if (k in out) out[k] = null;
+    }
+    out.valuation_hidden = true;
+  }
+  return out;
 };

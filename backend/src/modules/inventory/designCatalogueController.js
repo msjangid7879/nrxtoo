@@ -233,19 +233,24 @@ export const revokeCatalogueShare = async (req, res, next) => {
   }
 };
 
-export const getPublicSharedCatalogue = async (req, res, next) => {
+export const getPublicSharedCatalogue = async (req, res) => {
   try {
     await ensureDesignCatalogueTables();
     const { token } = req.params;
     if (!token) {
-      return res.status(404).json({ success: false, expired: false, message: 'Catalogue link not found.' });
+      return res.status(404).json({
+        success: false,
+        expired: false,
+        error_code: 'CATALOGUE_NOT_FOUND',
+        message: 'Catalogue link not found.',
+      });
     }
 
     const shareRes = await query(
       `SELECT dcs.id, dcs.shop_id, dcs.title, COALESCE(dcs.visibility_mode, 'FULL') AS visibility_mode,
               dcs.filters_json, dcs.sku_snapshot,
               dcs.expires_at, dcs.is_active,
-              s.shop_name, s.slug, s.logo_url, s.currency_symbol, s.tagline
+              s.name AS shop_name, s.slug, s.logo_url, s.currency_symbol, s.tagline
        FROM design_catalogue_shares dcs
        JOIN shops s ON s.id = dcs.shop_id
        WHERE dcs.token = $1
@@ -257,6 +262,7 @@ export const getPublicSharedCatalogue = async (req, res, next) => {
       return res.status(404).json({
         success: false,
         expired: false,
+        error_code: 'CATALOGUE_NOT_FOUND',
         message: 'Catalogue link not found.',
       });
     }
@@ -265,9 +271,10 @@ export const getPublicSharedCatalogue = async (req, res, next) => {
     const isExpired = !row.is_active || new Date(row.expires_at).getTime() <= Date.now();
     if (isExpired) {
       // Strictly avoid leaking shop details, filters, SKUs, or cost data once expired
-      return res.status(410).json({
+      return res.status(404).json({
         success: false,
         expired: true,
+        error_code: 'CATALOGUE_EXPIRED',
         message: 'This catalogue link has expired',
       });
     }
@@ -279,7 +286,7 @@ export const getPublicSharedCatalogue = async (req, res, next) => {
     // Refresh public availability & images strictly scoped to row.shop_id, falling back to snapshot
     // Enforce visibilityMode strictly server-side so hidden weights/stone specs/prices never leak.
     const snapshotItems = Array.isArray(row.sku_snapshot) ? row.sku_snapshot : [];
-    const liveDesigns = await queryEnrichedShopSkuBoms(row.shop_id);
+    const liveDesigns = await queryEnrichedShopSkuBoms(row.shop_id, { includeClientNames: false });
     const liveBySku = new Map(
       liveDesigns
         .filter((d) => d.is_public !== false && d.is_active !== false)
@@ -313,6 +320,12 @@ export const getPublicSharedCatalogue = async (req, res, next) => {
       },
     });
   } catch (err) {
-    next(err);
+    console.error('[getPublicSharedCatalogue Error]:', err);
+    return res.status(500).json({
+      success: false,
+      expired: false,
+      error_code: 'CATALOGUE_DB_ERROR',
+      message: 'Database request failed while loading shared catalogue.',
+    });
   }
 };

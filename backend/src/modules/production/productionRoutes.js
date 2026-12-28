@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import { authGuard } from '../../middleware/authGuard.js';
-import { requireTabPermission, requireAnyTabPermission } from '../../middleware/roleGuard.js';
+import {
+  requireTabPermission,
+  requireAnyTabPermission,
+  requireVoucherPermission,
+  requireNotHiddenCosting,
+} from '../../middleware/roleGuard.js';
 import { checkModuleAnyRead } from '../../config/modulePermissionsConfig.js';
 import { query } from '../../database/db.js';
 import {
@@ -100,11 +105,11 @@ router.post('/loss-refinery', requireTabPermission('production', 'floor', 'creat
 router.get('/register', requireTabPermission('production', 'registers', 'read'), getProductionRegister);
 
 // Ready Jewellery Costing -> Atomic Inventory IN
-router.get('/costings/bootstrap', requireTabPermission('production', 'costing', 'read'), getCostingsBootstrap);
-router.get('/costings', requireTabPermission('production', 'costing', 'read'), listCostings);
-router.post('/costings', requireTabPermission('production', 'costing', 'create'), saveOrPostCosting);
-router.put('/costings/:id', requireTabPermission('production', 'costing', 'update'), saveOrPostCosting);
-router.post('/costings/:id/post', requireTabPermission('production', 'costing', 'update'), saveOrPostCosting);
-router.delete('/costings/:id', requireTabPermission('production', 'costing', 'delete'), deleteCosting);
+router.get('/costings/bootstrap', requireTabPermission('production', 'costing', 'read'), requireNotHiddenCosting(), requireVoucherPermission('READY_JEWELLERY_COSTING', 'read'), getCostingsBootstrap);
+router.get('/costings', requireTabPermission('production', 'costing', 'read'), requireNotHiddenCosting(), requireVoucherPermission('READY_JEWELLERY_COSTING', 'read'), listCostings);
+router.post('/costings', requireTabPermission('production', 'costing', 'create'), requireNotHiddenCosting(), requireVoucherPermission('READY_JEWELLERY_COSTING', 'create'), saveOrPostCosting);
+router.put('/costings/:id', requireTabPermission('production', 'costing', 'update'), requireNotHiddenCosting(), requireVoucherPermission('READY_JEWELLERY_COSTING', 'update'), saveOrPostCosting);
+router.post('/costings/:id/post', requireTabPermission('production', 'costing', 'update'), requireNotHiddenCosting(), requireVoucherPermission('READY_JEWELLERY_COSTING', 'approve'), saveOrPostCosting);
+router.delete('/costings/:id', requireTabPermission('production', 'costing', 'delete'), requireNotHiddenCosting(), requireVoucherPermission('READY_JEWELLERY_COSTING', 'delete'), deleteCosting);
 
 export default router;

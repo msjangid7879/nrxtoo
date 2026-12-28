@@ -28,9 +28,9 @@ import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { apiRequest } from '../../services/api.js';
 import { resolveImageUrl } from '../../utils/imageUrl.js';
 import { ClientPassportPanel } from './ClientPassportPanel.jsx';
-import { MasterSelect } from '../../components/MasterSelect.jsx';
 import { OrdersWorkspacePanel } from '../../components/OrdersWorkspacePanel.jsx';
 import { AuditBadge } from '../../components/AuditBadge.jsx';
+import { AccountMasterFormModal } from '../admin/AccountMasterPanel.jsx';
 
 export const ClientsModulePage = () => {
   const navigate = useNavigate();
@@ -55,30 +55,15 @@ export const ClientsModulePage = () => {
   const [preselectedOrderClient, setPreselectedOrderClient] = useState(null);
   const currency = activeShop?.currency_symbol || '₹';
 
-  // Unified Client directory (online + offline buyers in one entity)
+  // Unified Client directory (online + offline buyers in one entity -> Account Master CLIENT)
   const [clientSearch, setClientSearch] = useState('');
-  const [suggestedClientCode, setSuggestedClientCode] = useState('CL-1001');
-  const [isAddClientOpen, setIsAddClientOpen] = useState(false);
-  const [clientForm, setClientForm] = useState({
-    client_code: '',
-    name: '',
-    phone: '',
-    email: '',
-    city: '',
-    preference: '',
-    user_id: '',
-    password: '',
-  });
-  const [savingClient, setSavingClient] = useState(false);
-  const [addClientError, setAddClientError] = useState('');
-  const [editClientModal, setEditClientModal] = useState(null);
-  const [editClientForm, setEditClientForm] = useState({ client_code: '', full_name: '', phone: '', email: '', city: '', preference: '' });
-  const [editClientError, setEditClientError] = useState('');
-  const [savingEditClient, setSavingEditClient] = useState(false);
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [editingClientAccountId, setEditingClientAccountId] = useState(null);
+  const [editingClientFallback, setEditingClientFallback] = useState(null);
   const [onlineCustomers, setOnlineCustomers] = useState([]);
   const [expandedCustomerId, setExpandedCustomerId] = useState(null);
   const [credModalClient, setCredModalClient] = useState(null);
-  const [credForm, setCredForm] = useState({ user_id: '', password: '' });
+  const [credForm, setCredForm] = useState({ login_id: '', password: '' });
   const [savingCreds, setSavingCreds] = useState(false);
   const [credError, setCredError] = useState('');
   const [storefrontInquiries, setStorefrontInquiries] = useState([]);
@@ -105,13 +90,10 @@ export const ClientsModulePage = () => {
   const [messages, setMessages] = useState([]);
 
   const loadUnifiedClients = () => {
-    apiRequest('/shops/current/storefront-customers')
+    apiRequest('/clients')
       .then((res) => {
         if (res.success && Array.isArray(res.customers)) {
           setOnlineCustomers(res.customers);
-          if (res.suggested_next_client_code) {
-            setSuggestedClientCode(res.suggested_next_client_code);
-          }
           const drafts = {};
           res.customers.forEach((c) => {
             if (c.offer_note) drafts[c.id] = c.offer_note;
@@ -231,100 +213,32 @@ export const ClientsModulePage = () => {
   };
 
   const openAddClientModal = () => {
-    setAddClientError('');
-    setClientForm({
-      client_code: suggestedClientCode || 'CL-1001',
-      name: '',
-      phone: '',
-      email: '',
-      city: '',
-      preference: '',
-      user_id: '',
-      password: '',
-    });
-    setIsAddClientOpen(true);
-  };
-
-  const handleAddClient = async (e) => {
-    e.preventDefault();
-    setSavingClient(true);
-    setAddClientError('');
-    try {
-      const res = await apiRequest('/shops/current/clients', {
-        method: 'POST',
-        body: JSON.stringify({
-          client_code: clientForm.client_code,
-          full_name: clientForm.name,
-          phone: clientForm.phone,
-          email: clientForm.email,
-          city: clientForm.city,
-          preference: clientForm.preference,
-          user_id: clientForm.user_id,
-          password: clientForm.password,
-          client_source: 'OFFLINE',
-        }),
-      });
-      if (res.success) {
-        setClientForm({
-          client_code: suggestedClientCode || '',
-          name: '',
-          phone: '',
-          email: '',
-          city: '',
-          preference: '',
-          user_id: '',
-          password: '',
-        });
-        setIsAddClientOpen(false);
-        loadUnifiedClients();
-        showToast('Client saved with unique Client Code.');
-      }
-    } catch (err) {
-      setAddClientError(err.message || 'Failed to save client.');
-    } finally {
-      setSavingClient(false);
-    }
+    setEditingClientAccountId(null);
+    setEditingClientFallback(null);
+    setIsAccountModalOpen(true);
   };
 
   const openEditClientModal = (cust) => {
-    setEditClientModal(cust);
-    setEditClientForm({
+    setEditingClientAccountId(cust.account_id || cust.id);
+    setEditingClientFallback({
+      account_code: cust.account_code || '',
+      account_name: canShowNames ? cust.full_name || '' : '',
+      client_id: cust.id,
       client_code: cust.client_code || '',
-      full_name: cust.full_name || '',
-      phone: cust.phone || '',
-      email: cust.email || '',
-      city: cust.city || '',
+      mobile: canShowNames ? cust.phone || '' : '',
+      email: canShowNames ? cust.email || '' : '',
+      billing_city: cust.city || '',
       preference: cust.preference || '',
+      login_id: canShowNames ? cust.login_id || cust.user_id || '' : '',
+      has_portal_credentials: Boolean(cust.has_portal_credentials),
     });
-    setEditClientError('');
-  };
-
-  const handleSaveEditClient = async (e) => {
-    e.preventDefault();
-    if (!editClientModal) return;
-    setSavingEditClient(true);
-    setEditClientError('');
-    try {
-      const res = await apiRequest(`/shops/current/clients/${editClientModal.id}`, {
-        method: 'PUT',
-        body: JSON.stringify(editClientForm),
-      });
-      if (res.success && res.client) {
-        setEditClientModal(null);
-        loadUnifiedClients();
-        showToast('Client details and code updated.');
-      }
-    } catch (err) {
-      setEditClientError(err.message || 'Failed to update client.');
-    } finally {
-      setSavingEditClient(false);
-    }
+    setIsAccountModalOpen(true);
   };
 
   const openCredentialsModal = (cust) => {
     setCredModalClient(cust);
     setCredForm({
-      user_id: cust.user_id || cust.email || cust.phone || '',
+      login_id: cust.login_id || cust.user_id || cust.email || cust.phone || '',
       password: '',
     });
     setCredError('');
@@ -336,10 +250,11 @@ export const ClientsModulePage = () => {
     setSavingCreds(true);
     setCredError('');
     try {
-      const res = await apiRequest(`/shops/current/clients/${credModalClient.id}/credentials`, {
+      const targetId = credModalClient.account_id || credModalClient.id;
+      const res = await apiRequest(`/clients/${targetId}/credentials`, {
         method: 'PUT',
         body: JSON.stringify({
-          user_id: credForm.user_id,
+          login_id: credForm.login_id,
           password: credForm.password,
         }),
       });
@@ -347,7 +262,7 @@ export const ClientsModulePage = () => {
         setOnlineCustomers((prev) =>
           prev.map((c) => (c.id === credModalClient.id ? { ...c, ...res.client } : c))
         );
-        setCredForm({ user_id: '', password: '' });
+        setCredForm({ login_id: '', password: '' });
         setCredModalClient(null);
         showToast('Client portal credentials updated.');
       }
@@ -451,9 +366,11 @@ export const ClientsModulePage = () => {
             if (!q) return true;
             return (
               String(c.client_code || '').toLowerCase().includes(q) ||
+              String(c.account_code || '').toLowerCase().includes(q) ||
               (canShowNames && String(c.full_name || '').toLowerCase().includes(q)) ||
               (canShowNames && String(c.phone || '').toLowerCase().includes(q)) ||
               (canShowNames && String(c.email || '').toLowerCase().includes(q)) ||
+              (canShowNames && String(c.login_id || c.user_id || '').toLowerCase().includes(q)) ||
               String(c.city || '').toLowerCase().includes(q) ||
               String(c.preference || '').toLowerCase().includes(q)
             );
@@ -480,7 +397,7 @@ export const ClientsModulePage = () => {
                       type="text"
                       value={clientSearch}
                       onChange={(e) => setClientSearch(e.target.value)}
-                      placeholder="Search name, phone, User ID..."
+                      placeholder="Search code, name, Client Portal Login..."
                       className="pl-8 pr-3 py-1.5 text-xs border border-neutral-200 rounded-xl bg-neutral-50 w-56 focus:outline-none focus:border-amber-700"
                     />
                   </div>
@@ -537,8 +454,8 @@ export const ClientsModulePage = () => {
                             >
                               {cust.has_portal_credentials
                                 ? canShowNames
-                                  ? `Portal Login: ${cust.user_id || cust.email}`
-                                  : 'Portal Login Active'
+                                  ? `Client Portal Login: ${cust.login_id || cust.user_id || cust.email}`
+                                  : 'Client Portal Login Active'
                                 : 'No Portal Login'}
                             </span>
                           </button>
@@ -587,10 +504,10 @@ export const ClientsModulePage = () => {
                                 type="button"
                                 onClick={() => openEditClientModal(cust)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-[11px] font-medium cursor-pointer"
-                                title="Edit Client Code / Profile"
+                                title="Edit Client in Account Master"
                               >
                                 <Edit3 className="w-3 h-3" />
-                                <span>Code</span>
+                                <span>Edit</span>
                               </button>
                             )}
                             {canUpdateClient && (
@@ -1091,223 +1008,32 @@ export const ClientsModulePage = () => {
         )}
       </main>
 
-      {/* Add Client Modal */}
-      {isAddClientOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/40 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-neutral-200 shadow-xl">
-            <div className="flex items-center justify-between pb-4 border-b border-neutral-100">
-              <h3 className="text-base font-semibold text-neutral-900">Add Unified Client</h3>
-              <button onClick={() => setIsAddClientOpen(false)} className="text-neutral-400 hover:text-neutral-700 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleAddClient} className="pt-4 space-y-3 text-xs">
-              {addClientError && (
-                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700">
-                  {addClientError}
-                </div>
-              )}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block font-medium text-neutral-700">Unique Client Code *</label>
-                  <button
-                    type="button"
-                    onClick={() => setClientForm((p) => ({ ...p, client_code: suggestedClientCode }))}
-                    className="text-[11px] text-amber-700 hover:underline cursor-pointer"
-                  >
-                    Auto ({suggestedClientCode})
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  required
-                  value={clientForm.client_code}
-                  onChange={(e) =>
-                    setClientForm({
-                      ...clientForm,
-                      client_code: e.target.value.toUpperCase().replace(/\s+/g, '-'),
-                    })
-                  }
-                  placeholder="e.g. CL-1001"
-                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl font-mono uppercase focus:outline-none focus:border-amber-700"
-                />
-                {clientForm.client_code &&
-                  onlineCustomers.some(
-                    (c) => String(c.client_code || '').toUpperCase() === clientForm.client_code.trim().toUpperCase()
-                  ) && (
-                    <p className="text-[11px] text-rose-600 mt-1">
-                      Warning: Code "{clientForm.client_code}" already exists in this shop.
-                    </p>
-                  )}
-              </div>
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1">Client Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={clientForm.name}
-                  onChange={(e) => setClientForm({ ...clientForm, name: e.target.value })}
-                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Phone</label>
-                  <input
-                    type="text"
-                    value={clientForm.phone}
-                    onChange={(e) => setClientForm({ ...clientForm, phone: e.target.value })}
-                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Email (optional)</label>
-                  <input
-                    type="email"
-                    value={clientForm.email}
-                    onChange={(e) => setClientForm({ ...clientForm, email: e.target.value })}
-                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">City</label>
-                  <MasterSelect
-                    moduleKey="clients"
-                    masterType="client_city"
-                    allowEmpty
-                    emptyLabel="Select city..."
-                    value={clientForm.city}
-                    onChange={(val) => setClientForm({ ...clientForm, city: val })}
-                    placeholder="Select city..."
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Preference Notes</label>
-                  <MasterSelect
-                    moduleKey="clients"
-                    masterType="client_preference"
-                    allowEmpty
-                    emptyLabel="Select preference..."
-                    value={clientForm.preference}
-                    onChange={(val) => setClientForm({ ...clientForm, preference: val })}
-                    placeholder="Select preference..."
-                  />
-                </div>
-              </div>
-              <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2">
-                <p className="font-semibold text-amber-900 text-[11px]">Optional Portal Credentials</p>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] text-neutral-600 mb-1">User ID</label>
-                    <input
-                      type="text"
-                      value={clientForm.user_id}
-                      onChange={(e) => setClientForm({ ...clientForm, user_id: e.target.value })}
-                      placeholder="e.g. ananya.r"
-                      className="w-full px-3 py-1.5 bg-white border border-neutral-200 rounded-lg"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-neutral-600 mb-1">Password</label>
-                    <input
-                      type="password"
-                      value={clientForm.password}
-                      onChange={(e) => setClientForm({ ...clientForm, password: e.target.value })}
-                      placeholder="Min 4 chars"
-                      className="w-full px-3 py-1.5 bg-white border border-neutral-200 rounded-lg"
-                    />
-                  </div>
-                </div>
-              </div>
-              <div className="pt-3 border-t border-neutral-100 flex justify-end gap-2">
-                <button type="button" onClick={() => setIsAddClientOpen(false)} className="px-4 py-2 text-neutral-600">
-                  Cancel
-                </button>
-                <button type="submit" disabled={savingClient} className="px-5 py-2 bg-amber-700 hover:bg-amber-800 text-white font-medium rounded-xl cursor-pointer disabled:opacity-50">
-                  {savingClient ? 'Saving...' : 'Save Client'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Edit Client / Code Modal */}
-      {editClientModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-neutral-900/40 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-neutral-200 shadow-xl space-y-4 text-xs">
-            <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
-              <h3 className="text-sm font-semibold text-neutral-900">Edit Client &amp; Unique Code</h3>
-              <button type="button" onClick={() => setEditClientModal(null)} className="text-neutral-400 hover:text-neutral-700 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            {editClientError && (
-              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700">
-                {editClientError}
-              </div>
-            )}
-            <form onSubmit={handleSaveEditClient} className="space-y-3">
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1">Unique Client Code *</label>
-                <input
-                  type="text"
-                  required
-                  value={editClientForm.client_code}
-                  onChange={(e) =>
-                    setEditClientForm((p) => ({
-                      ...p,
-                      client_code: e.target.value.toUpperCase().replace(/\s+/g, '-'),
-                    }))
-                  }
-                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl font-mono uppercase focus:outline-none focus:border-amber-700"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1">Full Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={editClientForm.full_name}
-                  onChange={(e) => setEditClientForm((p) => ({ ...p, full_name: e.target.value }))}
-                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">City</label>
-                  <input
-                    type="text"
-                    value={editClientForm.city}
-                    onChange={(e) => setEditClientForm((p) => ({ ...p, city: e.target.value }))}
-                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Preference / Tag</label>
-                  <input
-                    type="text"
-                    value={editClientForm.preference}
-                    onChange={(e) => setEditClientForm((p) => ({ ...p, preference: e.target.value }))}
-                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl focus:outline-none focus:border-amber-700"
-                  />
-                </div>
-              </div>
-              <AuditBadge variant="footer" record={editClientModal} />
-              <div className="pt-2 flex justify-end gap-2">
-                <button type="button" onClick={() => setEditClientModal(null)} className="px-4 py-2 rounded-xl border border-neutral-200 text-neutral-600 cursor-pointer">
-                  Cancel
-                </button>
-                <button type="submit" disabled={savingEditClient} className="px-5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer disabled:opacity-50">
-                  {savingEditClient ? 'Saving...' : 'Save Changes'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* Shared Account Master Modal (Scoped to CLIENT) */}
+      <AccountMasterFormModal
+        isOpen={isAccountModalOpen}
+        mode="client"
+        title={editingClientAccountId ? 'Edit Client Account (Account Master)' : 'Add Client Account (Account Master)'}
+        subtitle="Unified client record with unique Client Code, Client Portal Login, billing & opening ledger"
+        editingAccountId={editingClientAccountId}
+        initialAccount={editingClientFallback}
+        canCreate={canCreateClient}
+        canUpdate={canUpdateClient}
+        canViewClientNames={canRevealClientNames}
+        activeShop={activeShop}
+        showToast={(msg) => showToast(msg)}
+        onClose={() => {
+          setIsAccountModalOpen(false);
+          setEditingClientAccountId(null);
+          setEditingClientFallback(null);
+        }}
+        onSaved={() => {
+          setIsAccountModalOpen(false);
+          setEditingClientAccountId(null);
+          setEditingClientFallback(null);
+          loadUnifiedClients();
+          showToast('Client account saved to unified Account Master.');
+        }}
+      />
 
       {/* Client Portal Credentials Provisioning Modal */}
       {credModalClient && (
@@ -1335,13 +1061,13 @@ export const ClientsModulePage = () => {
 
             <form onSubmit={handleSaveCredentials} className="space-y-3">
               <div>
-                <label className="block font-medium text-neutral-700 mb-1">Portal User ID *</label>
+                <label className="block font-medium text-neutral-700 mb-1">Client Portal Login *</label>
                 <input
                   type="text"
                   required
-                  value={credForm.user_id}
-                  onChange={(e) => setCredForm((p) => ({ ...p, user_id: e.target.value }))}
-                  placeholder="Phone, email, or custom User ID"
+                  value={credForm.login_id}
+                  onChange={(e) => setCredForm((p) => ({ ...p, login_id: e.target.value }))}
+                  placeholder="Phone, email, or Client Portal Login"
                   className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl font-mono focus:outline-none focus:border-amber-700"
                 />
               </div>

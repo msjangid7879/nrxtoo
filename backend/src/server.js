@@ -37,6 +37,9 @@ import ordersRoutes from './modules/orders/ordersRoutes.js';
 import filesRoutes from './modules/files/filesRoutes.js';
 import accountingRoutes from './modules/accounting/accountingRoutes.js';
 import mastersRoutes from './modules/masters/mastersRoutes.js';
+import accountsRoutes from './modules/accounts/accountsRoutes.js';
+import clientsRoutes from './modules/clients/clientsRoutes.js';
+import { ensureCanonicalAccountsSchema } from './modules/accounts/accountsSchema.js';
 import { getPublicSharedCatalogue } from './modules/inventory/designCatalogueController.js';
 import { backfillAllShopsJewellerySkus } from './modules/inventory/skuBomController.js';
 import { getMediaRootDir } from './modules/files/storageDriver.js';
@@ -112,6 +115,8 @@ app.use('/api/orders', ordersRoutes);
 app.use('/api/files', filesRoutes);
 app.use('/api/accounting', accountingRoutes);
 app.use('/api/masters', mastersRoutes);
+app.use('/api/accounts', accountsRoutes);
+app.use('/api/clients', clientsRoutes);
 app.get('/api/module-pricing', getModulePricing);
 
 // Global Error Handler
@@ -127,9 +132,9 @@ app.listen(PORT, async () => {
   console.log(`====================================================`);
 
   await testConnection();
-  ensureAllDomainAuditColumns().catch((err) =>
-    console.warn('[Audit Columns Init Warning]:', err.message)
-  );
+  ensureCanonicalAccountsSchema()
+    .then(() => ensureAllDomainAuditColumns())
+    .catch((err) => console.warn('[Canonical Schema Init Warning]:', err.message));
   backfillAllShopsJewellerySkus().catch((err) =>
     console.warn('[SKU Backfill Warning]:', err.message)
   );

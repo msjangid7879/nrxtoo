@@ -121,7 +121,7 @@ export const getChatOverview = async (req, res) => {
     let clients = [];
     try {
       const custRes = await query(
-        `SELECT id, full_name, email, phone FROM storefront_customers WHERE shop_id = $1 ORDER BY full_name ASC`,
+        `SELECT COALESCE(client_id::text, id) AS id, client_id, account_name AS full_name, email, mobile AS phone FROM shop_accounts WHERE shop_id = $1 AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL) ORDER BY account_name ASC`,
         [shopId]
       );
       clients = custRes.rows || [];

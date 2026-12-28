@@ -5,6 +5,13 @@ import {
   checkClientNameReveal,
   checkMasterPermission,
   checkAnyMasterPermission,
+  checkTabPrintPermission,
+  checkReportPermission,
+  checkVoucherPermission,
+  checkDepartmentPermission,
+  checkExportPermission,
+  checkLocationScope,
+  getEffectiveSecurityControls,
 } from '../config/modulePermissionsConfig.js';
 
 /**
@@ -20,11 +27,13 @@ export const usePermission = (moduleKey, tabKey, action = 'read') => {
 };
 
 /**
- * Module-scoped helper returning bound checkers for all tabs & special flags in a module.
+ * Module-scoped helper returning bound checkers for all tabs, prints, reports, vouchers,
+ * departments, masters & operational security controls.
  */
 export const useModulePermissions = (moduleKey) => {
   const { user, role } = useAuth();
   const isAdmin = role === 'ADMIN' || role === 'PLATFORM_SUPER_ADMIN';
+  const securityControls = getEffectiveSecurityControls(user);
 
   const canTab = (tabKey, action = 'read') => {
     if (!user) return false;
@@ -36,6 +45,42 @@ export const useModulePermissions = (moduleKey) => {
     if (!user) return false;
     if (isAdmin) return true;
     return tabKeys.some((tk) => checkTabPermission({ user, moduleKey, tabKey: tk, action }));
+  };
+
+  const canPrint = (tabKey) => {
+    if (!user) return false;
+    if (isAdmin) return true;
+    return checkTabPrintPermission({ user, moduleKey, tabKey });
+  };
+
+  const canReport = (reportKey, action = 'read') => {
+    if (!user) return false;
+    if (isAdmin) return true;
+    return checkReportPermission({ user, reportKey, action });
+  };
+
+  const canExport = (reportKey = null) => {
+    if (!user) return false;
+    if (isAdmin) return true;
+    return checkExportPermission({ user, reportKey });
+  };
+
+  const canVoucher = (voucherKey, action = 'read') => {
+    if (!user) return false;
+    if (isAdmin) return true;
+    return checkVoucherPermission({ user, voucherKey, action });
+  };
+
+  const canDepartment = (deptKey, action = 'read') => {
+    if (!user) return false;
+    if (isAdmin) return true;
+    return checkDepartmentPermission({ user, deptKey, action });
+  };
+
+  const canLocation = (locationCode) => {
+    if (!user) return false;
+    if (isAdmin) return true;
+    return checkLocationScope({ user, location: locationCode });
   };
 
   const canModuleRead = () => {
@@ -64,10 +109,24 @@ export const useModulePermissions = (moduleKey) => {
     isAdmin,
     canTab,
     canAnyTab,
+    canPrint,
+    canReport,
+    canExport,
+    canVoucher,
+    canDepartment,
+    canLocation,
     canModuleRead,
     canRevealClientNames,
     canMaster,
     canAnyMaster,
+    securityControls,
+    hideCosting: Boolean(!isAdmin && securityControls.hide_costing),
+    hideValuation: Boolean(!isAdmin && securityControls.hide_valuation),
+    allowDataExport: Boolean(isAdmin || securityControls.allow_data_export),
+    allowEditDays: securityControls.allow_edit_days,
+    assignedLocations: securityControls.assigned_locations,
+    department: securityControls.department,
+    userGroup: securityControls.user_group,
   };
 };
 

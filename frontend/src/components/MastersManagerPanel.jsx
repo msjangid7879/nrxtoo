@@ -11,12 +11,15 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  BookUser,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import {
   MASTER_TYPES_REGISTRY,
   MODULE_PERMISSIONS_REGISTRY,
   checkMasterPermission,
+  checkTabPermission,
 } from '../config/modulePermissionsConfig.js';
 import { apiRequest } from '../services/api.js';
 import { invalidateMastersCache } from '../utils/mastersClient.js';
@@ -94,6 +97,12 @@ export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) 
     moduleKey: selectedModule,
     masterType: selectedType,
     action: 'master_delete',
+  });
+  const canOpenAccountMaster = checkTabPermission({
+    user,
+    moduleKey: 'admin',
+    tabKey: 'accounts',
+    action: 'read',
   });
 
   const notify = (text, type = 'success') => {
@@ -290,16 +299,27 @@ export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) 
             ))}
           </div>
 
-          {canCreate && (
-            <button
-              type="button"
-              onClick={handleRestoreDefaults}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700 cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restore Module Defaults</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {canOpenAccountMaster && (
+              <Link
+                to="/admin?tab=accounts"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-medium text-amber-900"
+              >
+                <BookUser className="w-3.5 h-3.5" />
+                <span>Account Master</span>
+              </Link>
+            )}
+            {canCreate && (
+              <button
+                type="button"
+                onClick={handleRestoreDefaults}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-xs font-medium text-neutral-700 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Restore Module Defaults</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
