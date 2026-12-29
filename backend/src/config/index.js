@@ -21,4 +21,16 @@ export const config = {
     connectionTimeoutMillis: 5000,
   },
   uploadDir: process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads'),
+  legal: {
+    brandName: 'NRXTOO',
+    suiteName: 'NRXTOO Jewellery & Stones Suite',
+    effectiveDate: process.env.LEGAL_EFFECTIVE_DATE || 'December 29, 2026',
+    legalEntityName: process.env.LEGAL_ENTITY_NAME || 'NRXTOO Jewellery & Stones Suite',
+    supportEmail: process.env.LEGAL_SUPPORT_EMAIL || process.env.SUPPORT_EMAIL || 'info@nrxtoo.com',
+    legalEmail: process.env.LEGAL_CONTACT_EMAIL || process.env.LEGAL_SUPPORT_EMAIL || 'info@nrxtoo.com',
+    supportPhone: process.env.SUPPORT_PHONE || '7879197603',
+    registeredAddress: process.env.LEGAL_REGISTERED_ADDRESS || 'Jaipur, Rajasthan, India',
+    governingLawJurisdiction: process.env.LEGAL_GOVERNING_LAW || 'India (Courts at Jaipur, Rajasthan)',
+    retentionDeleteWindowDays: Math.max(1, parseInt(process.env.LEGAL_DELETION_WINDOW_DAYS || '30', 10) || 30),
+  },
 };

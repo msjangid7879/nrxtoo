@@ -2,9 +2,11 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Gem, Smartphone, Download, Share, X } from 'lucide-react';
 import { PRODUCTS_DATA } from '../../data/productsData.js';
+import { usePlatformLegalConfig } from '../../config/legalConfig.js';
 
 export const PublicFooter = () => {
   const [installModalOpen, setInstallModalOpen] = useState(false);
+  const legalConfig = usePlatformLegalConfig();
 
   return (
     <footer className="bg-white border-t border-neutral-200 text-neutral-600 pt-8 pb-5">
@@ -23,11 +25,11 @@ export const PublicFooter = () => {
               Software for hallmarked jewellery showrooms, bullion merchants &amp; gemstone ateliers.
             </p>
             <div className="pt-1 flex flex-col gap-1 text-[11px] text-neutral-600">
-              <a href="tel:+917879197603" className="hover:text-amber-700 transition-colors font-mono w-fit">
-                7879197603
+              <a href={`tel:+91${String(legalConfig.supportPhone || '7879197603').replace(/\D/g, '')}`} className="hover:text-amber-700 transition-colors font-mono w-fit">
+                {legalConfig.supportPhone || '7879197603'}
               </a>
-              <a href="mailto:info@nrxtoo.com" className="hover:text-amber-700 transition-colors w-fit">
-                info@nrxtoo.com
+              <a href={`mailto:${legalConfig.supportEmail}`} className="hover:text-amber-700 transition-colors w-fit">
+                {legalConfig.supportEmail}
               </a>
             </div>
           </div>
@@ -80,17 +82,26 @@ export const PublicFooter = () => {
 
           <div className="md:col-span-2">
             <h4 className="text-xs font-semibold text-neutral-900 mb-2">
-              Standards
+              Standards &amp; Legal
             </h4>
             <p className="text-[11px] text-neutral-500 leading-relaxed">
               Built for BIS HUID hallmarking, GIA/IGI grading, GST Chapter 71 billing &amp; isolated boutique privacy.
             </p>
+            <div className="pt-2.5 flex flex-wrap items-center gap-3 text-xs text-neutral-600">
+              <Link to="/privacy-policy" className="hover:text-amber-700 transition-colors font-medium">
+                Privacy Policy
+              </Link>
+              <span className="text-neutral-300">•</span>
+              <Link to="/terms-of-service" className="hover:text-amber-700 transition-colors font-medium">
+                Terms of Service
+              </Link>
+            </div>
           </div>
         </div>
 
         <div className="pt-4 flex flex-col sm:flex-row items-center justify-between text-[11px] text-neutral-400 gap-3">
-          <p>© {new Date().getFullYear()} NRXTOO Jewellery & Stones Suite. All rights reserved.</p>
-          <div className="flex items-center gap-5">
+          <p>© {new Date().getFullYear()} {legalConfig.legalEntityName}. All rights reserved.</p>
+          <div className="flex flex-wrap items-center gap-4 sm:gap-5">
             <button
               type="button"
               onClick={() => setInstallModalOpen(true)}
@@ -99,6 +110,8 @@ export const PublicFooter = () => {
               <Smartphone className="w-3.5 h-3.5" />
               <span>Install Mobile App</span>
             </button>
+            <Link to="/privacy-policy" className="hover:text-neutral-700">Privacy Policy</Link>
+            <Link to="/terms-of-service" className="hover:text-neutral-700">Terms of Service</Link>
             <Link to="/login" className="hover:text-neutral-700">Sign In</Link>
             <Link to="/signup" className="hover:text-neutral-700">Register</Link>
             <Link to="/platform-admin/login" className="hover:text-neutral-700">Super Admin</Link>

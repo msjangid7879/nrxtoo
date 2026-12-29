@@ -880,6 +880,18 @@ export const FilesModulePage = () => {
                       {driveProbe.error && <div className="text-rose-800">{driveProbe.error}</div>}
                     </div>
                   )}
+
+                  <div className="pt-1 text-[11px] text-neutral-500">
+                    Google Drive &amp; Cloud Storage access is governed by NRXTOO&rsquo;s{' '}
+                    <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" className="text-emerald-800 font-medium hover:underline">
+                      Privacy Policy
+                    </a>{' '}
+                    and{' '}
+                    <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" className="text-emerald-800 font-medium hover:underline">
+                      Terms of Service
+                    </a>
+                    .
+                  </div>
                 </div>
               )}
 
@@ -895,6 +907,19 @@ export const FilesModulePage = () => {
                     className={`h-full rounded-full ${quota.percent_used >= 90 ? 'bg-rose-600' : 'bg-amber-700'}`}
                     style={{ width: `${Math.min(100, Math.max(quota.used_bytes > 0 ? 2 : 0, quota.percent_used))}%` }}
                   />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-400 pt-1">
+                <span>Limited Use &amp; isolated multi-tenant media policy</span>
+                <div className="flex items-center gap-3">
+                  <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" className="text-amber-700 hover:underline">
+                    Privacy Policy
+                  </a>
+                  <span>•</span>
+                  <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" className="text-amber-700 hover:underline">
+                    Terms of Service
+                  </a>
                 </div>
               </div>
             </div>

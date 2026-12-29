@@ -415,6 +415,17 @@ export const SignupPage = () => {
                 Sign in &rarr;
               </Link>
             </p>
+            <p className="text-[11px] text-neutral-400">
+              By registering, you agree to NRXTOO&rsquo;s{' '}
+              <Link to="/terms-of-service" className="text-amber-700 hover:underline">
+                Terms of Service
+              </Link>{' '}
+              and{' '}
+              <Link to="/privacy-policy" className="text-amber-700 hover:underline">
+                Privacy Policy
+              </Link>
+              .
+            </p>
             <div>
               <Link to="/" className="text-neutral-400 hover:text-neutral-700 transition-colors">
                 &larr; Back to Home

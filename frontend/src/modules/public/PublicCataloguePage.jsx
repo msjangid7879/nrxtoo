@@ -1353,7 +1353,38 @@ export const PublicCataloguePage = () => {
               </div>
             )}
           </div>
+          <div className="border-t border-neutral-100 bg-neutral-50/50">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
+              <span>Powered by NRXTOO Suite</span>
+              <div className="flex items-center gap-3">
+                <Link to="/privacy-policy" className="hover:text-amber-700 transition-colors">
+                  Privacy Policy
+                </Link>
+                <span>•</span>
+                <Link to="/terms-of-service" className="hover:text-amber-700 transition-colors">
+                  Terms of Service
+                </Link>
+              </div>
+            </div>
+          </div>
         </footer>
+      )}
+
+      {sc.show_footer === false && (
+        <div className="border-t border-neutral-200 bg-white mt-10">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
+            <span>Powered by NRXTOO</span>
+            <div className="flex items-center gap-3">
+              <Link to="/privacy-policy" className="hover:text-amber-700 transition-colors">
+                Privacy Policy
+              </Link>
+              <span>•</span>
+              <Link to="/terms-of-service" className="hover:text-amber-700 transition-colors">
+                Terms of Service
+              </Link>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Zoomable Lightbox Modal */}

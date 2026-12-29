@@ -10,6 +10,8 @@ import { ProductDetailPage } from './modules/public/ProductDetailPage';
 import { PublicStorefrontPage } from './modules/public/PublicStorefrontPage';
 import { CustomerAccountPage } from './modules/public/CustomerAccountPage.jsx';
 import { PublicCataloguePage } from './modules/public/PublicCataloguePage.jsx';
+import { PrivacyPolicyPage } from './modules/public/PrivacyPolicyPage.jsx';
+import { TermsOfServicePage } from './modules/public/TermsOfServicePage.jsx';
 import { FamilyPortalPage } from './modules/family/FamilyPortalPage.jsx';
 import { SuperAdminPage } from './modules/superAdmin/SuperAdminPage.jsx';
 import { ChatsModulePage } from './modules/chats/ChatsModulePage.jsx';
@@ -42,6 +44,10 @@ export const App = () => {
           <Route path="/" element={<HomePage />} />
           <Route path="/products" element={<HomePage scrollTo="products" />} />
           <Route path="/products/:moduleSlug" element={<ProductDetailPage />} />
+          <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+          <Route path="/privacy" element={<Navigate to="/privacy-policy" replace />} />
+          <Route path="/terms-of-service" element={<TermsOfServicePage />} />
+          <Route path="/terms" element={<Navigate to="/terms-of-service" replace />} />
           <Route path="/shop/:slug" element={<PublicStorefrontPage />} />
         <Route path="/shop/:slug/account" element={<CustomerAccountPage />} />
         <Route path="/shop/:slug/product/:itemId" element={<PublicStorefrontPage />} />

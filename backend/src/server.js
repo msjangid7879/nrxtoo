@@ -132,6 +132,12 @@ app.use('/api/accounts', accountsRoutes);
 app.use('/api/clients', clientsRoutes);
 app.use('/api/data-migration', dataMigrationRoutes);
 app.get('/api/module-pricing', getModulePricing);
+app.get('/api/public/platform-legal', (_req, res) => {
+  res.json({
+    success: true,
+    legal: config.legal,
+  });
+});
 
 // Global Error Handler
 app.use(errorHandler);

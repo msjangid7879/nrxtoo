@@ -725,6 +725,18 @@ export const SuperAdminStoragePanel = ({ mode = 'platform-admin' }) => {
               {driveProbe.error && <div className="text-rose-800">{driveProbe.error}</div>}
             </div>
           )}
+
+          <div className="text-[11px] text-neutral-500 pt-0.5">
+            Google Drive integration is subject to NRXTOO&rsquo;s{' '}
+            <a href="/privacy-policy" target="_blank" rel="noopener noreferrer" className="text-emerald-800 font-medium hover:underline">
+              Privacy Policy
+            </a>{' '}
+            (including Google API Limited Use disclosure) &amp;{' '}
+            <a href="/terms-of-service" target="_blank" rel="noopener noreferrer" className="text-emerald-800 font-medium hover:underline">
+              Terms of Service
+            </a>
+            .
+          </div>
         </form>
 
         {/* 2B. GCS BUCKET CONFIGURATION */}

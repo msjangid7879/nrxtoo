@@ -153,6 +153,15 @@ export const LoginPage = () => {
           <Link to="/" className="text-neutral-400 hover:text-neutral-700 transition-colors">
             &larr; Back to Home
           </Link>
+          <div className="flex items-center gap-3 pt-1 text-[11px] text-neutral-400">
+            <Link to="/privacy-policy" className="hover:text-amber-700 transition-colors">
+              Privacy Policy
+            </Link>
+            <span>•</span>
+            <Link to="/terms-of-service" className="hover:text-amber-700 transition-colors">
+              Terms of Service
+            </Link>
+          </div>
         </div>
       </div>
     </div>
