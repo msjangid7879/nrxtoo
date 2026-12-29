@@ -19,6 +19,7 @@ import {
   getAdminStorageOverview,
   saveAdminStorageConfig,
   testGcsAdminHandler,
+  testGdriveAdminHandler,
 } from '../files/filesController.js';
 import { updateModulePricing } from './platformAdminController.js';
 
@@ -39,5 +40,6 @@ router.put('/module-pricing', platformAdminGuard, updateModulePricing);
 router.get('/storage-config', platformAdminGuard, getAdminStorageOverview);
 router.put('/storage-config', platformAdminGuard, saveAdminStorageConfig);
 router.post('/storage-config/test-gcs', platformAdminGuard, testGcsAdminHandler);
+router.post('/storage-config/test-gdrive', platformAdminGuard, testGdriveAdminHandler);
 
 export default router;

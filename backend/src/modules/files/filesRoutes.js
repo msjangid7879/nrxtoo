@@ -7,8 +7,11 @@ import {
   getExportManifest,
   getFilesConfig,
   listShopFiles,
+  provisionShopFoldersHandler,
   serveRawFile,
+  syncSkuMediaHandler,
   testGcsConnectionHandler,
+  testGoogleDriveConnectionHandler,
   updateFilesConfig,
   uploadShopFiles,
 } from './filesController.js';
@@ -60,6 +63,20 @@ router.post(
 router.get('/config', requireTabPermission('files', '__ANY_READ__', 'read'), getFilesConfig);
 router.put('/config', requireTabPermission('files', 'settings', 'update'), updateFilesConfig);
 router.post('/test-gcs', requireTabPermission('files', 'settings', 'update'), testGcsConnectionHandler);
+router.post('/test-gdrive', requireTabPermission('files', 'settings', 'update'), testGoogleDriveConnectionHandler);
+router.post('/provision-folders', requireTabPermission('files', 'settings', 'update'), provisionShopFoldersHandler);
+router.post(
+  '/sync-skus',
+  requireAnyTabPermission([
+    { moduleKey: 'files', tabKey: 'all', action: 'update' },
+    { moduleKey: 'files', tabKey: 'skus_inventory', action: 'update' },
+    { moduleKey: 'files', tabKey: 'skus_inventory', action: 'create' },
+    { moduleKey: 'inventory', tabKey: 'Jewellery', action: 'update' },
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'update' },
+    { moduleKey: 'production', tabKey: 'bom', action: 'update' },
+  ]),
+  syncSkuMediaHandler
+);
 router.get('/export-manifest', requireTabPermission('files', 'settings', 'read'), requireExportPermission(), getExportManifest);
 router.delete('/:id', requireTabPermission('files', 'all', 'delete'), deleteShopFile);
 

@@ -12,6 +12,7 @@ import {
   getAdminStorageOverview,
   saveAdminStorageConfig,
   testGcsAdminHandler,
+  testGdriveAdminHandler,
 } from '../files/filesController.js';
 
 const router = Router();
@@ -27,5 +28,6 @@ router.get('/shops/:shopId/payments', getShopPaymentHistorySuperAdmin);
 router.get('/storage-config', getAdminStorageOverview);
 router.put('/storage-config', saveAdminStorageConfig);
 router.post('/storage-config/test-gcs', testGcsAdminHandler);
+router.post('/storage-config/test-gdrive', testGdriveAdminHandler);
 
 export default router;

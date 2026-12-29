@@ -4,14 +4,32 @@ import crypto from 'crypto';
 import { Storage } from '@google-cloud/storage';
 import { config } from '../../config/index.js';
 import { decryptSecret } from '../../utils/razorpayHelpers.js';
+import {
+  STANDARD_MEDIA_SUBFOLDERS,
+  extractGoogleDriveFolderId,
+} from '../../utils/skuMediaMatchUtils.js';
+import {
+  deleteGoogleDriveFile,
+  downloadGoogleDriveFile,
+  ensureDrivePathChain,
+  ensureDriveSubfolder,
+  exchangeGoogleDriveAccessToken,
+  provisionGoogleDriveHierarchy,
+  resolveGoogleDriveCredentials,
+  uploadBufferToGoogleDrive,
+  verifyDriveRootFolder,
+} from './googleDriveDriver.js';
 
 export const ALLOWED_MODULES = [
   'branding',
   'sku',
   'skus',
   'inventory',
+  'designs',
   'production',
   'hr',
+  'employees',
+  'accounts',
   'invoices',
   'general',
   'platform',
@@ -167,21 +185,20 @@ export const createGcsStorageClient = (resolvedCreds) => {
 };
 
 export const detectDefaultDriverMode = () => {
-  if (process.env.GCS_BUCKET && resolveGcsCredentials()) {
-    return 'GCS';
+  const envDefault = String(process.env.DEFAULT_STORAGE_DRIVER || '').trim().toUpperCase();
+  if (['GCS', 'GOOGLE_DRIVE', 'OBJECT_STORAGE', 'VOLUME', 'LOCAL_DEV'].includes(envDefault)) {
+    return envDefault;
   }
   if (
     process.env.S3_BUCKET &&
     process.env.S3_ENDPOINT &&
     process.env.S3_ACCESS_KEY_ID &&
-    process.env.S3_SECRET_ACCESS_KEY
+    process.env.S3_SECRET_ACCESS_KEY &&
+    !process.env.GCS_BUCKET
   ) {
     return 'OBJECT_STORAGE';
   }
-  if (process.env.MEDIA_ROOT_DIR || process.env.NODE_ENV === 'production') {
-    return 'VOLUME';
-  }
-  return 'LOCAL_DEV';
+  return 'GCS';
 };
 
 export const sanitizeSegment = (value, fallback = 'misc') => {
@@ -235,6 +252,42 @@ export const normalizeModuleName = (mod) => {
   return ALLOWED_MODULES.includes(candidate) ? candidate : 'general';
 };
 
+export const mapModuleEntityToStandardSubfolder = ({ module = 'general', entityRef = 'misc' } = {}) => {
+  const mod = normalizeModuleName(module);
+  const rawEntity = String(entityRef || 'misc').trim().toLowerCase();
+
+  // Direct match if a caller passes full relative folder name as entityRef or module
+  for (const std of STANDARD_MEDIA_SUBFOLDERS) {
+    if (rawEntity === std) return std;
+  }
+
+  if (mod === 'branding') {
+    if (rawEntity.includes('banners-logos') || rawEntity.includes('logo') || rawEntity.includes('banner')) {
+      return 'branding/banners-logos';
+    }
+    return 'branding/banners-logos';
+  }
+  if (mod === 'designs') return 'designs/npd-cad';
+  if (mod === 'inventory') {
+    if (rawEntity.includes('jewellery')) return 'inventory/jewellery-sku';
+    if (rawEntity.includes('stone')) return 'inventory/stones';
+    if (rawEntity.includes('metal') || rawEntity.includes('component')) return 'inventory/metals-components';
+    if (rawEntity.includes('tool') || rawEntity.includes('equipment')) return 'inventory/tools-equipment';
+    return 'inventory/jewellery-sku';
+  }
+  if (mod === 'production') {
+    if (rawEntity.includes('qc')) return 'production/qc-inspection';
+    return 'production/qc-inspection';
+  }
+  if (mod === 'employees' || mod === 'hr') {
+    if (rawEntity.includes('photo')) return 'employees/photos';
+    return 'employees/documents';
+  }
+  if (mod === 'accounts') return 'accounts/kyc-documents';
+  if (mod === 'sku') return 'inventory/jewellery-sku';
+  return `${mod}/${sanitizeSegment(entityRef, 'misc')}`;
+};
+
 export const buildTenantObjectKey = ({
   shopId,
   module = 'general',
@@ -252,6 +305,9 @@ export const buildTenantObjectKey = ({
   const rawEntity = String(entityRef || 'misc').trim().toLowerCase();
 
   if (mod === 'branding') {
+    if (rawEntity.includes('banners-logos')) {
+      return `shops/${shopFolder}/branding/banners-logos/${storedName}`;
+    }
     const bucket = rawEntity.includes('banner') ? 'banners' : 'logo';
     return `shops/${shopFolder}/branding/${bucket}/${storedName}`;
   }
@@ -263,17 +319,36 @@ export const buildTenantObjectKey = ({
 
   if (mod === 'inventory') {
     let invSub = 'general';
-    if (rawEntity.includes('stone')) invSub = 'stones';
+    if (rawEntity.includes('jewellery-sku') || rawEntity === 'jewellery') invSub = 'jewellery-sku';
+    else if (rawEntity.includes('stone')) invSub = 'stones';
+    else if (rawEntity.includes('metals-components')) invSub = 'metals-components';
     else if (rawEntity.includes('metal') || rawEntity.includes('component')) invSub = 'metals';
+    else if (rawEntity.includes('tools-equipment')) invSub = 'tools-equipment';
     else if (rawEntity.includes('tool') || rawEntity.includes('equipment')) invSub = 'tools';
     else if (rawEntity.includes('old')) invSub = 'old-gold';
     else if (rawEntity && rawEntity !== 'misc') invSub = sanitizeSegment(entityRef, 'general');
     return `shops/${shopFolder}/inventory/${invSub}/${storedName}`;
   }
 
+  if (mod === 'designs') {
+    return `shops/${shopFolder}/designs/npd-cad/${storedName}`;
+  }
+
   if (mod === 'production') {
+    if (rawEntity.includes('qc-inspection')) {
+      return `shops/${shopFolder}/production/qc-inspection/${storedName}`;
+    }
     const prodSub = rawEntity.includes('qc') || rawEntity.includes('defect') ? 'qc' : sanitizeSegment(entityRef, 'qc');
     return `shops/${shopFolder}/production/${prodSub}/${storedName}`;
+  }
+
+  if (mod === 'employees') {
+    const empSub = rawEntity.includes('photo') ? 'photos' : 'documents';
+    return `shops/${shopFolder}/employees/${empSub}/${storedName}`;
+  }
+
+  if (mod === 'accounts') {
+    return `shops/${shopFolder}/accounts/kyc-documents/${storedName}`;
   }
 
   if (mod === 'hr') {
@@ -468,6 +543,30 @@ export const probeGcsConnection = async ({
 export const checkStorageWritability = async (driverConfig = {}) => {
   const mode = driverConfig.driver_mode || detectDefaultDriverMode();
 
+  if (mode === 'GOOGLE_DRIVE') {
+    const folderId = extractGoogleDriveFolderId(
+      driverConfig.gdrive_folder_id || process.env.GOOGLE_DRIVE_FOLDER_ID || ''
+    );
+    const creds = resolveGoogleDriveCredentials({
+      credentialsJson: driverConfig.gdrive_credentials_json || '',
+      encryptedShopCredentials: driverConfig.gdrive_credentials_encrypted || '',
+      encryptedPlatformCredentials: driverConfig.platform_gdrive_credentials_encrypted || '',
+    });
+    if (!folderId || !creds) {
+      return {
+        writable: false,
+        mode,
+        target: folderId ? `gdrive://${folderId}` : 'Google Drive (unconfigured)',
+        error: 'Google Drive Folder ID/URL or credentials are not configured.',
+      };
+    }
+    return {
+      writable: true,
+      mode,
+      target: `gdrive://${folderId}`,
+    };
+  }
+
   if (mode === 'GCS') {
     const bucket = driverConfig.gcs_bucket || process.env.GCS_BUCKET || '';
     const hasCreds = Boolean(
@@ -601,6 +700,260 @@ const putObjectS3Compat = async ({ endpoint, bucket, region, accessKey, secretKe
   }
 };
 
+export const fetchObjectGoogleDrive = async ({ driveFileId, driverConfig = {}, fetchImpl = fetch }) => {
+  if (!driveFileId) return null;
+  const creds = resolveGoogleDriveCredentials({
+    credentialsJson: driverConfig.gdrive_credentials_json || '',
+    encryptedShopCredentials: driverConfig.gdrive_credentials_encrypted || '',
+    encryptedPlatformCredentials: driverConfig.platform_gdrive_credentials_encrypted || '',
+  });
+  if (!creds) return null;
+  return downloadGoogleDriveFile({ driveFileId, creds, fetchImpl });
+};
+
+export const probeGoogleDriveConnection = async ({
+  shopId = '',
+  folderIdOrUrl = '',
+  credentialsJson = '',
+  encryptedShopCredentials = '',
+  encryptedPlatformCredentials = '',
+  fetchImpl = fetch,
+} = {}) => {
+  const rootFolderId = extractGoogleDriveFolderId(folderIdOrUrl || process.env.GOOGLE_DRIVE_FOLDER_ID || '');
+  if (!rootFolderId) {
+    return {
+      ok: false,
+      writable: false,
+      mode: 'GOOGLE_DRIVE',
+      folder_id: '',
+      target: 'Google Drive (unconfigured)',
+      checks: { credentials: false, folder_access: false, subfolders_provisioned: false, write_probe: false, delete_probe: false },
+      error: 'Google Drive Folder ID or URL is required.',
+    };
+  }
+
+  let creds;
+  try {
+    creds = resolveGoogleDriveCredentials({
+      credentialsJson,
+      encryptedShopCredentials,
+      encryptedPlatformCredentials,
+    });
+  } catch (parseErr) {
+    return {
+      ok: false,
+      writable: false,
+      mode: 'GOOGLE_DRIVE',
+      folder_id: rootFolderId,
+      target: `gdrive://${rootFolderId}`,
+      checks: { credentials: false, folder_access: false, subfolders_provisioned: false, write_probe: false, delete_probe: false },
+      error: parseErr.message || 'Invalid Google Drive credentials JSON.',
+    };
+  }
+
+  if (!creds) {
+    return {
+      ok: false,
+      writable: false,
+      mode: 'GOOGLE_DRIVE',
+      folder_id: rootFolderId,
+      target: `gdrive://${rootFolderId}`,
+      checks: { credentials: false, folder_access: false, subfolders_provisioned: false, write_probe: false, delete_probe: false },
+      error: 'Platform Google Drive credentials are not configured yet. Ask your NRXTOO Super Admin to configure global Google Drive credentials.',
+    };
+  }
+
+  const checks = {
+    credentials: true,
+    folder_access: false,
+    subfolders_provisioned: false,
+    write_probe: false,
+    delete_probe: false,
+  };
+
+  try {
+    const shopFolderName = formatShopFolder(shopId || 'platform');
+    const prov = await provisionGoogleDriveHierarchy({
+      shopFolderName,
+      rootFolderId,
+      creds,
+      fetchImpl,
+    });
+    checks.folder_access = true;
+    checks.subfolders_provisioned = prov.provisionedFolders.length === STANDARD_MEDIA_SUBFOLDERS.length;
+
+    const probeFile = await uploadBufferToGoogleDrive({
+      folderId: prov.shopFolderId,
+      fileName: `.nrxtoo-drive-probe-${Date.now()}.tmp`,
+      mimeType: 'text/plain',
+      buffer: Buffer.from('nrxtoo-gdrive-probe-ok'),
+      creds,
+      accessToken: prov.accessToken,
+      fetchImpl,
+    });
+    checks.write_probe = Boolean(probeFile?.id);
+
+    if (probeFile?.id) {
+      await deleteGoogleDriveFile({
+        driveFileId: probeFile.id,
+        creds,
+        accessToken: prov.accessToken,
+        fetchImpl,
+      });
+      checks.delete_probe = true;
+    }
+
+    return {
+      ok: true,
+      writable: true,
+      mode: 'GOOGLE_DRIVE',
+      folder_id: rootFolderId,
+      folder_name: prov.rootFolder.name,
+      shop_folder_id: prov.shopFolderId,
+      folder_map: prov.folderMap,
+      folders: prov.provisionedFolders,
+      auth_type: creds.authType,
+      account_email: creds.accountLabel,
+      credential_source: creds.source,
+      target: `gdrive://${rootFolderId}/${shopFolderName}`,
+      checks,
+      message: `Connected to Google Drive folder "${prov.rootFolder.name}" and provisioned ${prov.provisionedFolders.length} shop subfolders.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      writable: false,
+      mode: 'GOOGLE_DRIVE',
+      folder_id: rootFolderId,
+      auth_type: creds.authType,
+      account_email: creds.accountLabel,
+      credential_source: creds.source,
+      target: `gdrive://${rootFolderId}`,
+      checks,
+      error: err.message || 'Google Drive verification failed.',
+    };
+  }
+};
+
+export const provisionShopFolderHierarchy = async ({
+  shopId,
+  driverConfig = {},
+  storageClient = null,
+  fetchImpl = fetch,
+} = {}) => {
+  if (!shopId) throw new Error('shopId is required to provision shop media folders.');
+  const mode = driverConfig.driver_mode || detectDefaultDriverMode();
+  const shopFolder = formatShopFolder(shopId);
+
+  if (mode === 'GOOGLE_DRIVE') {
+    const rootFolderId = extractGoogleDriveFolderId(
+      driverConfig.gdrive_folder_id || process.env.GOOGLE_DRIVE_FOLDER_ID || ''
+    );
+    const creds = resolveGoogleDriveCredentials({
+      credentialsJson: driverConfig.gdrive_credentials_json || '',
+      encryptedShopCredentials: driverConfig.gdrive_credentials_encrypted || '',
+      encryptedPlatformCredentials: driverConfig.platform_gdrive_credentials_encrypted || '',
+    });
+    if (!rootFolderId || !creds) {
+      throw new Error('Google Drive Folder ID and credentials are required to initialize subfolders.');
+    }
+    const prov = await provisionGoogleDriveHierarchy({
+      shopFolderName: shopFolder,
+      rootFolderId,
+      creds,
+      fetchImpl,
+    });
+    return {
+      mode,
+      shop_folder: shopFolder,
+      root_folder_id: prov.rootFolder.id,
+      root_folder_name: prov.rootFolder.name,
+      folder_map: prov.folderMap,
+      folders: prov.provisionedFolders,
+    };
+  }
+
+  if (mode === 'GCS') {
+    const bucket = driverConfig.gcs_bucket || process.env.GCS_BUCKET || '';
+    const gcsCreds = resolveGcsCredentials({
+      credentialsJson: driverConfig.gcs_credentials_json || '',
+      encryptedShopCredentials:
+        driverConfig.gcs_credentials_encrypted || driverConfig.encryptedShopCredentials || '',
+      encryptedPlatformCredentials:
+        driverConfig.platform_gcs_credentials_encrypted || driverConfig.encryptedPlatformCredentials || '',
+      projectIdOverride: driverConfig.gcs_project_id || '',
+    });
+    const storage = storageClient || createGcsStorageClient(gcsCreds);
+    const bucketRef = storage.bucket(bucket);
+    const folders = [];
+    for (const subPath of STANDARD_MEDIA_SUBFOLDERS) {
+      const markerKey = `shops/${shopFolder}/${subPath}/.keep`;
+      const fRef = bucketRef.file(markerKey);
+      const [exists] = await fRef.exists();
+      if (!exists) {
+        await fRef.save(Buffer.from(''), { resumable: false, contentType: 'text/plain' });
+      }
+      folders.push({
+        subfolder: subPath,
+        full_path: `shops/${shopFolder}/${subPath}`,
+        created: !exists,
+        status: 'Ready',
+      });
+    }
+    return { mode, shop_folder: shopFolder, folder_map: {}, folders };
+  }
+
+  if (mode === 'OBJECT_STORAGE') {
+    const endpoint = driverConfig.s3_endpoint || process.env.S3_ENDPOINT;
+    const bucket = driverConfig.s3_bucket || process.env.S3_BUCKET;
+    const region = driverConfig.s3_region || process.env.S3_REGION || 'auto';
+    const accessKey = process.env.S3_ACCESS_KEY_ID;
+    const secretKey = process.env.S3_SECRET_ACCESS_KEY;
+    if (!endpoint || !bucket || !accessKey || !secretKey) {
+      throw new Error('OBJECT_STORAGE selected, but S3/R2 endpoint or credentials are incomplete.');
+    }
+    const folders = [];
+    for (const subPath of STANDARD_MEDIA_SUBFOLDERS) {
+      const markerKey = `shops/${shopFolder}/${subPath}/.keep`;
+      await putObjectS3Compat({
+        endpoint,
+        bucket,
+        region,
+        accessKey,
+        secretKey,
+        objectKey: markerKey,
+        buffer: Buffer.from(''),
+        mimeType: 'text/plain',
+      });
+      folders.push({
+        subfolder: subPath,
+        full_path: `shops/${shopFolder}/${subPath}`,
+        status: 'Ready',
+      });
+    }
+    return { mode, shop_folder: shopFolder, folder_map: {}, folders };
+  }
+
+  // VOLUME / LOCAL_DEV
+  const rootDir = getMediaRootDir();
+  const folders = [];
+  for (const subPath of STANDARD_MEDIA_SUBFOLDERS) {
+    const relFolder = `shops/${shopFolder}/${subPath}`;
+    const absFolder = assertSafeRelativePath(rootDir, relFolder);
+    const existed = fs.existsSync(absFolder);
+    if (!existed) {
+      fs.mkdirSync(absFolder, { recursive: true });
+    }
+    folders.push({
+      subfolder: subPath,
+      full_path: relFolder,
+      created: !existed,
+      status: 'Ready',
+    });
+  }
+  return { mode, shop_folder: shopFolder, folder_map: {}, folders };
+};
+
 export const saveFileToStorage = async ({
   shopId,
   module = 'general',
@@ -649,6 +1002,61 @@ export const saveFileToStorage = async ({
     isPlatformInternal,
   });
   const driverMode = driverConfig.driver_mode || detectDefaultDriverMode();
+
+  if (driverMode === 'GOOGLE_DRIVE') {
+    const rootFolderId = extractGoogleDriveFolderId(
+      driverConfig.gdrive_folder_id || process.env.GOOGLE_DRIVE_FOLDER_ID || ''
+    );
+    const creds = resolveGoogleDriveCredentials({
+      credentialsJson: driverConfig.gdrive_credentials_json || '',
+      encryptedShopCredentials: driverConfig.gdrive_credentials_encrypted || '',
+      encryptedPlatformCredentials: driverConfig.platform_gdrive_credentials_encrypted || '',
+    });
+    if (!rootFolderId || !creds) {
+      throw new Error('GOOGLE_DRIVE selected, but folder ID or credentials are missing.');
+    }
+    const fetchImpl = driverConfig.fetchImpl || fetch;
+    const accessToken = await exchangeGoogleDriveAccessToken(creds, fetchImpl);
+    const shopFolderName = formatShopFolder(shopId);
+    const stdSubfolder = mapModuleEntityToStandardSubfolder({ module, entityRef });
+    let targetFolderId = driverConfig.gdrive_folder_map?.[stdSubfolder] || '';
+    if (!targetFolderId) {
+      const shopRoot = await ensureDriveSubfolder({
+        parentId: rootFolderId,
+        folderName: shopFolderName,
+        accessToken,
+        fetchImpl,
+      });
+      const ensured = await ensureDrivePathChain({
+        rootFolderId: shopRoot.id,
+        pathSegments: stdSubfolder.split('/').filter(Boolean),
+        accessToken,
+        fetchImpl,
+      });
+      targetFolderId = ensured.id;
+    }
+    const uploaded = await uploadBufferToGoogleDrive({
+      folderId: targetFolderId,
+      fileName: storedName,
+      mimeType,
+      buffer,
+      creds,
+      accessToken,
+      fetchImpl,
+    });
+    const publicBase = (driverConfig.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '').replace(/\/+$/, '');
+    const rawRoute = `/api/files/raw?path=${encodeURIComponent(relativePath)}`;
+    return {
+      relativePath,
+      objectKey: uploaded.id,
+      bucketName: targetFolderId,
+      publicUrl: publicBase ? `${publicBase}${rawRoute}` : rawRoute,
+      storedName,
+      fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
+      sizeBytes: buffer.length,
+      storageDriver: 'GOOGLE_DRIVE',
+    };
+  }
 
   if (driverMode === 'GCS') {
     const bucket = driverConfig.gcs_bucket || process.env.GCS_BUCKET;
@@ -750,6 +1158,21 @@ export const deleteFileFromStorage = async ({
 }) => {
   const key = objectKey || relativePath;
   if (!key) return;
+  if (storageDriver === 'GOOGLE_DRIVE') {
+    const creds = resolveGoogleDriveCredentials({
+      credentialsJson: driverConfig.gdrive_credentials_json || '',
+      encryptedShopCredentials: driverConfig.gdrive_credentials_encrypted || '',
+      encryptedPlatformCredentials: driverConfig.platform_gdrive_credentials_encrypted || '',
+    });
+    if (creds && objectKey) {
+      await deleteGoogleDriveFile({
+        driveFileId: objectKey,
+        creds,
+        fetchImpl: driverConfig.fetchImpl || fetch,
+      });
+    }
+    return;
+  }
   if (storageDriver === 'GCS') {
     const bucket = bucketName || driverConfig.gcs_bucket || process.env.GCS_BUCKET || '';
     await deleteObjectGcs({

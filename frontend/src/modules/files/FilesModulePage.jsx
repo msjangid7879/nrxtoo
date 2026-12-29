@@ -17,7 +17,8 @@ import {
   Download,
   FileText,
   Image as ImageIcon,
-  ShieldCheck,
+  FolderCheck,
+  Sparkles,
 } from 'lucide-react';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
@@ -29,10 +30,13 @@ import {
   getFilesConfig,
   getFilesExportManifest,
   listShopFiles,
-  testGcsConnection,
+  provisionShopFolders,
+  syncSkuMedia,
+  testGoogleDriveConnection,
   updateFilesConfig,
   uploadShopFiles,
 } from '../../utils/filesService.js';
+import { STANDARD_MEDIA_SUBFOLDERS } from '../../utils/skuMediaMatchUtils.js';
 import { AuditBadge } from '../../components/AuditBadge.jsx';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
 
@@ -67,26 +71,24 @@ export const FilesModulePage = () => {
   });
   const [config, setConfig] = useState(null);
   const [configForm, setConfigForm] = useState({
-    driver_mode: 'LOCAL_DEV',
-    public_base_url: '',
-    s3_endpoint: '',
-    s3_bucket: '',
-    s3_region: 'auto',
-    s3_public_base_url: '',
-    gcs_bucket: '',
-    gcs_project_id: '',
-    gcs_credentials_json: '',
-    clear_gcs_credentials: false,
+    driver_mode: 'GCS',
+    gdrive_folder_id: '',
   });
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
-  const [testingGcs, setTestingGcs] = useState(false);
-  const [gcsProbe, setGcsProbe] = useState(null);
+  const [testingDrive, setTestingDrive] = useState(false);
+  const [driveProbe, setDriveProbe] = useState(null);
+  const [copiedPlatformEmail, setCopiedPlatformEmail] = useState(false);
+  const [provisioningFolders, setProvisioningFolders] = useState(false);
+  const [folderStatuses, setFolderStatuses] = useState([]);
+  const [syncingSkus, setSyncingSkus] = useState(false);
+  const [skuSyncResult, setSkuSyncResult] = useState(null);
   const [extFilter, setExtFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [uploadModule, setUploadModule] = useState('general');
   const [uploadEntityRef, setUploadEntityRef] = useState('general');
+  const [uploadFolderPreset, setUploadFolderPreset] = useState('');
   const [copiedId, setCopiedId] = useState(null);
   const [previewFile, setPreviewFile] = useState(null);
   const [feedback, setFeedback] = useState(null);
@@ -107,17 +109,10 @@ export const FilesModulePage = () => {
       if (cfgRes.success && cfgRes.config) {
         setConfig(cfgRes.config);
         if (cfgRes.config.quota) setQuota(cfgRes.config.quota);
+        setFolderStatuses(Array.isArray(cfgRes.config.provisioned_folders) ? cfgRes.config.provisioned_folders : []);
         setConfigForm({
-          driver_mode: cfgRes.config.driver_mode || 'LOCAL_DEV',
-          public_base_url: cfgRes.config.public_base_url || '',
-          s3_endpoint: cfgRes.config.s3_endpoint || '',
-          s3_bucket: cfgRes.config.s3_bucket || '',
-          s3_region: cfgRes.config.s3_region || 'auto',
-          s3_public_base_url: cfgRes.config.s3_public_base_url || '',
-          gcs_bucket: cfgRes.config.gcs_bucket || '',
-          gcs_project_id: cfgRes.config.gcs_project_id || '',
-          gcs_credentials_json: '',
-          clear_gcs_credentials: false,
+          driver_mode: cfgRes.config.driver_mode === 'GOOGLE_DRIVE' ? 'GOOGLE_DRIVE' : 'GCS',
+          gdrive_folder_id: cfgRes.config.gdrive_folder_id || '',
         });
       }
     } catch (err) {
@@ -136,6 +131,21 @@ export const FilesModulePage = () => {
     else if (activeTab === 'skus_inventory') setUploadModule('inventory');
     else if (activeTab === 'production') setUploadModule('production');
   }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'settings' && configForm.driver_mode !== 'GOOGLE_DRIVE') return;
+    getFilesConfig()
+      .then((cfgRes) => {
+        if (cfgRes?.success && cfgRes.config) {
+          setConfig(cfgRes.config);
+          if (cfgRes.config.quota) setQuota(cfgRes.config.quota);
+          if (Array.isArray(cfgRes.config.provisioned_folders)) {
+            setFolderStatuses(cfgRes.config.provisioned_folders);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [activeTab, configForm.driver_mode]);
 
   const filteredFiles = files.filter((f) => {
     if (activeTab === 'branding' && f.module !== 'branding') return false;
@@ -196,42 +206,91 @@ export const FilesModulePage = () => {
     }
   };
 
-  const handleSaveConfig = async (e) => {
-    e.preventDefault();
+  const handleSaveCloudStorage = async () => {
     setSavingConfig(true);
     setFeedback(null);
-    setGcsProbe(null);
+    setDriveProbe(null);
     try {
-      const res = await updateFilesConfig(configForm);
-      if (res.probe) setGcsProbe(res.probe);
-      setFeedback({ type: 'success', text: res.message || 'Storage configuration updated.' });
+      const res = await updateFilesConfig({ driver_mode: 'GCS' });
+      if (Array.isArray(res.folders)) setFolderStatuses(res.folders);
+      setConfigForm((p) => ({ ...p, driver_mode: 'GCS' }));
+      setFeedback({ type: 'success', text: res.message || 'Active storage set to NRXTOO Cloud Storage (Default).' });
       await loadData();
     } catch (err) {
-      if (err?.data?.probe) setGcsProbe(err.data.probe);
-      setFeedback({ type: 'error', text: err.message || 'Failed to update storage config.' });
+      setFeedback({ type: 'error', text: err.message || 'Failed to activate NRXTOO Cloud Storage.' });
     } finally {
       setSavingConfig(false);
     }
   };
 
-  const handleTestGcsConnection = async () => {
-    setTestingGcs(true);
+  const handleConnectGoogleDrive = async () => {
+    setTestingDrive(true);
     setFeedback(null);
-    setGcsProbe(null);
+    setDriveProbe(null);
     try {
-      const res = await testGcsConnection({
-        gcs_bucket: configForm.gcs_bucket,
-        gcs_project_id: configForm.gcs_project_id,
-        gcs_credentials_json: configForm.gcs_credentials_json,
+      const res = await testGoogleDriveConnection({
+        gdrive_folder_id: configForm.gdrive_folder_id,
       });
-      setGcsProbe(res.probe || { ok: true, message: res.message });
-      setFeedback({ type: 'success', text: res.message || 'GCS connection verified.' });
+      setDriveProbe(res.probe || { ok: true, message: res.message });
+      if (res.config) setConfig(res.config);
+      if (Array.isArray(res.folders)) setFolderStatuses(res.folders);
+      setConfigForm((p) => ({ ...p, driver_mode: 'GOOGLE_DRIVE' }));
+      setFeedback({ type: 'success', text: res.message || 'Google Drive connected and 10 subfolders are Ready.' });
+      await loadData();
     } catch (err) {
-      setGcsProbe(err?.data?.probe || { ok: false, error: err.message });
-      setFeedback({ type: 'error', text: err.message || 'GCS connection check failed.' });
+      setDriveProbe(err?.data?.probe || { ok: false, error: err.message });
+      setFeedback({ type: 'error', text: err.message || 'Google Drive connection failed.' });
     } finally {
-      setTestingGcs(false);
+      setTestingDrive(false);
     }
+  };
+
+  const handleCopyPlatformEmail = async () => {
+    const email = config?.gdrive_platform_email || config?.gdrive_account_email || '';
+    if (!email) return;
+    await navigator.clipboard.writeText(email).catch(() => {});
+    setCopiedPlatformEmail(true);
+    setTimeout(() => setCopiedPlatformEmail(false), 1800);
+  };
+
+  const handleProvisionFolders = async () => {
+    setProvisioningFolders(true);
+    setFeedback(null);
+    try {
+      const res = await provisionShopFolders({
+        driver_mode: configForm.driver_mode === 'GOOGLE_DRIVE' ? 'GOOGLE_DRIVE' : 'GCS',
+        ...(configForm.driver_mode === 'GOOGLE_DRIVE' ? { gdrive_folder_id: configForm.gdrive_folder_id } : {}),
+      });
+      setFolderStatuses(res.folders || []);
+      setFeedback({ type: 'success', text: res.message || 'Shop subfolders initialized.' });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message || 'Failed to initialize subfolders.' });
+    } finally {
+      setProvisioningFolders(false);
+    }
+  };
+
+  const handleSyncSkus = async () => {
+    setSyncingSkus(true);
+    setFeedback(null);
+    try {
+      const res = await syncSkuMedia({});
+      setSkuSyncResult(res);
+      setFeedback({ type: 'success', text: res.message || 'SKU media sync completed.' });
+      await loadData();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message || 'SKU media sync failed.' });
+    } finally {
+      setSyncingSkus(false);
+    }
+  };
+
+  const handleFolderPresetChange = (folderPath) => {
+    setUploadFolderPreset(folderPath);
+    if (!folderPath) return;
+    const parts = folderPath.split('/');
+    setUploadModule(parts[0] || 'general');
+    setUploadEntityRef(parts[1] || 'general');
   };
 
   const handleDownloadManifest = async () => {
@@ -250,12 +309,15 @@ export const FilesModulePage = () => {
     }
   };
 
+  const activeDriverLabel =
+    config?.driver_mode === 'GOOGLE_DRIVE'
+      ? 'Google Drive (Connected Folder)'
+      : 'NRXTOO Cloud Storage (Default)';
+
   const driverTarget =
-    config?.driver_mode === 'GCS'
-      ? config?.gcs_bucket || 'Bucket not set'
-      : config?.driver_mode === 'OBJECT_STORAGE'
-        ? `${config?.s3_endpoint || ''}/${config?.s3_bucket || ''}`
-        : config?.media_root_dir || '/uploads';
+    config?.driver_mode === 'GOOGLE_DRIVE'
+      ? config?.gdrive_folder_name || config?.gdrive_folder_id || 'Connected Folder'
+      : 'Managed Cloud • Isolated per shop';
 
   return (
     <ModuleShell
@@ -286,13 +348,13 @@ export const FilesModulePage = () => {
               <div className="bg-white p-4 rounded-2xl border border-neutral-200">
                 <span className="text-[11px] font-medium text-neutral-500 block">Storage Driver</span>
                 <div className="mt-1.5 flex items-center gap-2">
-                  <span className="text-base font-semibold text-neutral-900">{config?.driver_mode || 'LOCAL_DEV'}</span>
+                  <span className="text-sm font-semibold text-neutral-900">{activeDriverLabel}</span>
                   <span
-                    className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                      config?.writability?.writable ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                    className={`text-[10px] px-2 py-0.5 rounded-full font-medium shrink-0 ${
+                      config?.writability?.writable ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'
                     }`}
                   >
-                    {config?.writability?.writable ? 'Writable' : 'Check Needed'}
+                    {config?.writability?.writable ? 'Connected' : 'Check Needed'}
                   </span>
                 </div>
                 <p className="text-[11px] text-neutral-400 mt-1 truncate" title={driverTarget}>
@@ -353,6 +415,17 @@ export const FilesModulePage = () => {
                 >
                   Storage Settings
                 </button>
+                {(canUploadCurrent || isAdmin) && (
+                  <button
+                    type="button"
+                    onClick={handleSyncSkus}
+                    disabled={syncingSkus}
+                    className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-medium text-amber-900 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{syncingSkus ? 'Syncing SKUs...' : 'Sync & Match SKUs'}</span>
+                  </button>
+                )}
                 {canUploadCurrent && (
                   <label className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer">
                     <Upload className="w-3.5 h-3.5" />
@@ -415,27 +488,57 @@ export const FilesModulePage = () => {
                       : 'QC & Production Media'}
                   </h2>
                   <p className="text-[11px] text-neutral-500">
-                    Driver: <span className="font-medium text-neutral-700">{config?.driver_mode || 'LOCAL_DEV'}</span> • {driverTarget}
+                    Storage: <span className="font-medium text-neutral-700">{activeDriverLabel}</span> • {driverTarget}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="w-40">
+                  <select
+                    value={uploadFolderPreset}
+                    onChange={(e) => handleFolderPresetChange(e.target.value)}
+                    title="Target Standard Subfolder"
+                    className="px-2.5 py-2 rounded-xl border border-neutral-200 bg-neutral-50 text-xs text-neutral-700 max-w-[180px]"
+                  >
+                    <option value="">Subfolder preset...</option>
+                    {STANDARD_MEDIA_SUBFOLDERS.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="w-36">
                     <MasterSelect
                       moduleKey="files"
                       masterType="file_folder"
                       value={uploadModule}
-                      onChange={(val) => setUploadModule(val)}
+                      onChange={(val) => {
+                        setUploadFolderPreset('');
+                        setUploadModule(val);
+                      }}
                       placeholder="Folder..."
                     />
                   </div>
                   <input
                     type="text"
                     value={uploadEntityRef}
-                    onChange={(e) => setUploadEntityRef(e.target.value)}
+                    onChange={(e) => {
+                      setUploadFolderPreset('');
+                      setUploadEntityRef(e.target.value);
+                    }}
                     placeholder="Entity ref (e.g. SKU / logo)"
-                    className="px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50 text-xs text-neutral-700 w-40"
+                    className="px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50 text-xs text-neutral-700 w-36"
                   />
+                  {(canUploadCurrent || isAdmin) && (
+                    <button
+                      type="button"
+                      onClick={handleSyncSkus}
+                      disabled={syncingSkus}
+                      className="px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{syncingSkus ? 'Syncing...' : 'Sync & Match SKUs'}</span>
+                    </button>
+                  )}
                   {canUploadCurrent && (
                     <label className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
@@ -519,9 +622,11 @@ export const FilesModulePage = () => {
                             <span
                               title={f.bucket_name ? `${f.storage_driver} (${f.bucket_name})` : f.storage_driver}
                               className={`shrink-0 text-[9px] font-semibold px-1.5 py-0.5 rounded uppercase ${
-                                f.storage_driver === 'GCS'
-                                  ? 'bg-sky-50 text-sky-800 border border-sky-200'
-                                  : 'bg-white text-neutral-600 border border-neutral-200'
+                                f.storage_driver === 'GOOGLE_DRIVE'
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  : f.storage_driver === 'GCS'
+                                    ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                    : 'bg-white text-neutral-600 border border-neutral-200'
                               }`}
                             >
                               {f.storage_driver || 'VOLUME'}
@@ -563,204 +668,218 @@ export const FilesModulePage = () => {
 
         {activeTab === 'settings' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <form onSubmit={handleSaveConfig} className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
-              <div className="flex items-center justify-between">
+            <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <HardDrive className="w-4 h-4 text-amber-700" />
-                  <h2 className="text-sm font-semibold text-neutral-900">Storage Driver Configuration</h2>
+                  <Cloud className="w-4 h-4 text-amber-700" />
+                  <h2 className="text-sm font-semibold text-neutral-900">Folder &amp; Storage Settings</h2>
                 </div>
                 <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-neutral-100 text-neutral-700 font-medium">
-                  Active: {config?.driver_mode || 'LOCAL_DEV'}
+                  Active: {config?.driver_mode === 'GOOGLE_DRIVE' ? 'Google Drive' : 'NRXTOO Cloud Storage'}
                 </span>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">Driver Mode</label>
-                <select
-                  value={configForm.driver_mode}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
                   disabled={!isAdmin}
-                  onChange={(e) => setConfigForm((p) => ({ ...p, driver_mode: e.target.value }))}
-                  className="w-full px-3 py-2 border border-neutral-200 rounded-xl text-xs bg-neutral-50"
+                  onClick={() => setConfigForm((p) => ({ ...p, driver_mode: 'GCS' }))}
+                  className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer space-y-1 ${
+                    configForm.driver_mode !== 'GOOGLE_DRIVE'
+                      ? 'border-sky-600 bg-sky-50/60'
+                      : 'border-neutral-200 bg-white hover:bg-neutral-50'
+                  }`}
                 >
-                  <option value="VOLUME">VOLUME (Coolify / Docker Persistent Mount)</option>
-                  <option value="GCS">GCS (Cloud Bucket Storage)</option>
-                  <option value="OBJECT_STORAGE">OBJECT_STORAGE (S3 / Cloudflare R2)</option>
-                  <option value="LOCAL_DEV">LOCAL_DEV (Local ./uploads folder)</option>
-                </select>
-              </div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900">
+                      <Cloud className="w-3.5 h-3.5 text-sky-700" />
+                      <span>NRXTOO Cloud Storage (Default)</span>
+                    </span>
+                    {config?.driver_mode !== 'GOOGLE_DRIVE' && (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-[11px] text-neutral-500">
+                    Managed cloud storage isolated under <code className="font-mono">shops/shop_&lt;id&gt;/</code>.
+                  </p>
+                </button>
 
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 mb-1">Public Media Base URL (optional)</label>
-                <input
-                  type="text"
+                <button
+                  type="button"
                   disabled={!isAdmin}
-                  value={configForm.public_base_url}
-                  onChange={(e) => setConfigForm((p) => ({ ...p, public_base_url: e.target.value }))}
-                  placeholder="https://nrxtoo.com (leave blank for relative /uploads/...)"
-                  className="w-full px-3 py-2 border border-neutral-200 rounded-xl text-xs font-mono bg-neutral-50"
-                />
+                  onClick={() => setConfigForm((p) => ({ ...p, driver_mode: 'GOOGLE_DRIVE' }))}
+                  className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer space-y-1 ${
+                    configForm.driver_mode === 'GOOGLE_DRIVE'
+                      ? 'border-emerald-600 bg-emerald-50/60'
+                      : 'border-neutral-200 bg-white hover:bg-neutral-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-900">
+                      <FolderCheck className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>Google Drive (Connected Folder)</span>
+                    </span>
+                    {config?.gdrive_connected && (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-[11px] text-neutral-500">
+                    Store media directly inside your own Google Drive folder.
+                  </p>
+                </button>
               </div>
 
-              {configForm.driver_mode === 'GCS' && (
+              {configForm.driver_mode !== 'GOOGLE_DRIVE' ? (
                 <div className="space-y-3 p-3.5 rounded-xl bg-sky-50/50 border border-sky-200/80">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-900">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-950">
                       <Cloud className="w-3.5 h-3.5 text-sky-700" />
-                      Google Cloud Storage (GCS)
+                      NRXTOO Cloud Storage (Default)
                     </span>
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white border border-sky-200 text-sky-800">
-                      {config?.gcs_shop_credentials_saved
-                        ? 'Shop SA Saved (Encrypted)'
-                        : config?.gcs_platform_credentials_saved
-                          ? 'Using Platform SA'
-                          : config?.gcs_credentials_configured
-                            ? `Env: ${config?.gcs_credential_source || 'Configured'}`
-                            : 'No Credentials'}
+                    <span
+                      className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${
+                        config?.cloud_storage_configured && config?.writability?.writable
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-amber-50 border-amber-200 text-amber-900'
+                      }`}
+                    >
+                      {config?.cloud_storage_configured && config?.writability?.writable
+                        ? 'Connected (Managed Cloud)'
+                        : 'Awaiting Platform Setup'}
                     </span>
                   </div>
                   <p className="text-[11px] text-neutral-600">
-                    Stores new assets under <code className="font-mono">shops/shop_&lt;id&gt;/...</code> while keeping existing <code className="font-mono">VOLUME</code> files accessible.
+                    Your shop assets are stored safely under <code className="font-mono">shops/shop_&lt;id&gt;/...</code> with multi-tenant isolation and legacy file compatibility.
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-medium text-neutral-600 mb-1">Bucket Name</label>
-                      <input
-                        type="text"
-                        disabled={!isAdmin}
-                        value={configForm.gcs_bucket}
-                        onChange={(e) => setConfigForm((p) => ({ ...p, gcs_bucket: e.target.value }))}
-                        placeholder="nrxtoo-media"
-                        className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-xs font-mono bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-neutral-600 mb-1">GCP Project ID (optional)</label>
-                      <input
-                        type="text"
-                        disabled={!isAdmin}
-                        value={configForm.gcs_project_id}
-                        onChange={(e) => setConfigForm((p) => ({ ...p, gcs_project_id: e.target.value }))}
-                        placeholder="nrxtoo-prod"
-                        className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-xs font-mono bg-white"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-[11px] font-medium text-neutral-600">
-                        Service Account JSON (Encrypted Write-Only Override)
-                      </label>
-                      {config?.gcs_service_account_email && (
-                        <span className="text-[10px] font-mono text-neutral-500 truncate max-w-[200px]">
-                          {config.gcs_service_account_email}
-                        </span>
+                  {isAdmin && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {config?.driver_mode === 'GOOGLE_DRIVE' && (
+                        <button
+                          type="button"
+                          onClick={handleSaveCloudStorage}
+                          disabled={savingConfig}
+                          className="px-3.5 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Cloud className="w-3.5 h-3.5" />
+                          <span>{savingConfig ? 'Activating...' : 'Use NRXTOO Cloud Storage'}</span>
+                        </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={handleProvisionFolders}
+                        disabled={provisioningFolders}
+                        className="px-3.5 py-2 rounded-lg border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${provisioningFolders ? 'animate-spin' : ''}`} />
+                        <span>{provisioningFolders ? 'Provisioning...' : 'Provision / Check Folders'}</span>
+                      </button>
                     </div>
-                    <textarea
-                      rows={3}
-                      disabled={!isAdmin}
-                      value={configForm.gcs_credentials_json}
-                      onChange={(e) =>
-                        setConfigForm((p) => ({ ...p, gcs_credentials_json: e.target.value, clear_gcs_credentials: false }))
-                      }
-                      placeholder='Paste GCS Service Account JSON ({"type":"service_account",...}) to encrypt; leave blank to keep active key'
-                      className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-[11px] font-mono bg-white"
-                    />
-                    {config?.gcs_shop_credentials_saved && isAdmin && (
-                      <label className="inline-flex items-center gap-1.5 mt-1 text-[11px] text-rose-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={configForm.clear_gcs_credentials}
-                          onChange={(e) =>
-                            setConfigForm((p) => ({
-                              ...p,
-                              clear_gcs_credentials: e.target.checked,
-                              gcs_credentials_json: '',
-                            }))
-                          }
-                        />
-                        <span>Clear saved shop credentials on save</span>
-                      </label>
-                    )}
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3 p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200/90">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-950">
+                      <FolderCheck className="w-3.5 h-3.5 text-emerald-700" />
+                      Google Drive (Connected Folder)
+                    </span>
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800">
+                      {config?.gdrive_connected
+                        ? `Connected: ${config?.gdrive_folder_name || config?.gdrive_folder_id}`
+                        : config?.gdrive_credentials_configured
+                          ? 'Platform Access Ready'
+                          : 'Platform Setup Required'}
+                    </span>
                   </div>
+
+                  {config?.gdrive_platform_email || config?.gdrive_account_email ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-emerald-200 text-xs">
+                      <div className="min-w-0">
+                        <span className="text-[11px] text-neutral-700 block">
+                          Share your Google Drive folder with this email as <span className="font-semibold text-emerald-900">Editor</span>:
+                        </span>
+                        <span className="font-mono text-neutral-900 font-medium truncate block">
+                          {config?.gdrive_platform_email || config?.gdrive_account_email}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCopyPlatformEmail}
+                        className="shrink-0 px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedPlatformEmail ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedPlatformEmail ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                      Global Google Drive integration is not configured yet. Ask your Super Admin to add platform Drive credentials.
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                      Drive Folder Link or ID
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={configForm.gdrive_folder_id}
+                      onChange={(e) => setConfigForm((p) => ({ ...p, gdrive_folder_id: e.target.value }))}
+                      placeholder="https://drive.google.com/drive/folders/1AbC... or Folder ID"
+                      className="w-full px-3 py-2 border border-neutral-200 rounded-lg text-xs font-mono bg-white"
+                    />
+                  </div>
+
                   {isAdmin && (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <button
                         type="button"
-                        onClick={handleTestGcsConnection}
-                        disabled={testingGcs}
-                        className="px-3 py-1.5 rounded-lg border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        onClick={handleConnectGoogleDrive}
+                        disabled={testingDrive || !String(configForm.gdrive_folder_id || '').trim()}
+                        className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <PlugZap className="w-3.5 h-3.5" />
-                        <span>{testingGcs ? 'Testing GCS...' : 'Test GCS Connection'}</span>
+                        <span>{testingDrive ? 'Connecting & Auto-Creating...' : 'Connect & Auto-Create Folders'}</span>
                       </button>
                       <span className="text-[11px] text-neutral-500">
-                        Verifies bucket access + temporary write/delete probe for this shop.
+                        Verifies Editor access and creates all 10 shop subfolders.
                       </span>
                     </div>
                   )}
-                  {gcsProbe && (
+
+                  {driveProbe && (
                     <div
                       className={`p-3 rounded-lg border text-[11px] space-y-1 ${
-                        gcsProbe.ok
+                        driveProbe.ok
                           ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                           : 'bg-rose-50 border-rose-200 text-rose-900'
                       }`}
                     >
                       <div className="font-semibold flex items-center gap-1.5">
-                        {gcsProbe.ok ? (
+                        {driveProbe.ok ? (
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
                         ) : (
                           <AlertTriangle className="w-3.5 h-3.5 text-rose-700" />
                         )}
-                        <span>{gcsProbe.ok ? 'GCS Connection Verified' : 'GCS Connection Failed'}</span>
+                        <span>
+                          {driveProbe.ok
+                            ? `Connected: ${driveProbe.folder_name || driveProbe.folder_id}`
+                            : 'Google Drive Connection Failed'}
+                        </span>
                       </div>
-                      {gcsProbe.checks && (
+                      {driveProbe.checks && (
                         <div className="flex flex-wrap gap-2.5 font-mono text-[10px]">
-                          <span>Creds: {gcsProbe.checks.credentials ? 'OK' : 'FAIL'}</span>
-                          <span>Bucket: {gcsProbe.checks.bucket_access ? 'OK' : 'FAIL'}</span>
-                          <span>Write: {gcsProbe.checks.write_probe ? 'OK' : 'FAIL'}</span>
-                          <span>Cleanup: {gcsProbe.checks.delete_probe ? 'OK' : 'FAIL'}</span>
+                          <span>Creds: {driveProbe.checks.credentials ? 'OK' : 'FAIL'}</span>
+                          <span>Folder: {driveProbe.checks.folder_access ? 'OK' : 'FAIL'}</span>
+                          <span>Provision: {driveProbe.checks.subfolders_provisioned ? 'OK' : 'FAIL'}</span>
+                          <span>Write: {driveProbe.checks.write_probe ? 'OK' : 'FAIL'}</span>
+                          <span>Cleanup: {driveProbe.checks.delete_probe ? 'OK' : 'FAIL'}</span>
                         </div>
                       )}
-                      {gcsProbe.service_account_email && (
-                        <div className="text-[10px] font-mono">SA: {gcsProbe.service_account_email}</div>
-                      )}
-                      {gcsProbe.error && <div className="text-rose-800">{gcsProbe.error}</div>}
+                      {driveProbe.error && <div className="text-rose-800">{driveProbe.error}</div>}
                     </div>
                   )}
-                </div>
-              )}
-
-              {configForm.driver_mode === 'OBJECT_STORAGE' && (
-                <div className="space-y-3 p-3.5 rounded-xl bg-neutral-50 border border-neutral-200">
-                  <p className="text-[11px] text-neutral-600">
-                    Set <code className="font-mono">S3_ACCESS_KEY_ID</code> and <code className="font-mono">S3_SECRET_ACCESS_KEY</code> in Coolify environment variables.
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-medium text-neutral-600 mb-1">S3/R2 Endpoint</label>
-                      <input
-                        type="text"
-                        disabled={!isAdmin}
-                        value={configForm.s3_endpoint}
-                        onChange={(e) => setConfigForm((p) => ({ ...p, s3_endpoint: e.target.value }))}
-                        placeholder="https://<account>.r2.cloudflarestorage.com"
-                        className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-xs font-mono bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-neutral-600 mb-1">Bucket Name</label>
-                      <input
-                        type="text"
-                        disabled={!isAdmin}
-                        value={configForm.s3_bucket}
-                        onChange={(e) => setConfigForm((p) => ({ ...p, s3_bucket: e.target.value }))}
-                        placeholder="nrxtoo-media"
-                        className="w-full px-3 py-1.5 border border-neutral-200 rounded-lg text-xs font-mono bg-white"
-                      />
-                    </div>
-                  </div>
                 </div>
               )}
 
@@ -778,49 +897,194 @@ export const FilesModulePage = () => {
                   />
                 </div>
               </div>
+            </div>
 
-              <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200 text-xs space-y-1">
-                <div className="flex items-center gap-1.5 font-medium text-neutral-800">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Container Volume Path:</span>
+            <div className="space-y-5">
+              <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FolderCheck className="w-4 h-4 text-amber-700" />
+                    <h2 className="text-sm font-semibold text-neutral-900">Standard Shop Subfolder Hierarchy</h2>
+                  </div>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={handleProvisionFolders}
+                      disabled={provisioningFolders}
+                      className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${provisioningFolders ? 'animate-spin' : ''}`} />
+                      <span>{provisioningFolders ? 'Provisioning...' : 'Provision / Check Folders'}</span>
+                    </button>
+                  )}
                 </div>
-                <p className="font-mono text-[11px] text-neutral-600 break-all">{config?.media_root_dir}</p>
+                <p className="text-xs text-neutral-500">
+                  Auto-initialized under <code className="font-mono">shop_&lt;shopId&gt;/</code> for your active storage driver (<span className="font-medium text-neutral-700">{configForm.driver_mode}</span>).
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {STANDARD_MEDIA_SUBFOLDERS.map((sub) => {
+                    const matchedStatus = folderStatuses.find((f) => f.subfolder === sub || f.path === sub);
+                    const badge = matchedStatus?.status || 'Pending';
+                    return (
+                      <div
+                        key={sub}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50/70 text-[11px]"
+                      >
+                        <span className="font-mono text-neutral-700 truncate" title={sub}>
+                          {sub}
+                        </span>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                            badge === 'Created' || badge === 'Ready' || badge === 'Configured'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-neutral-100 text-neutral-500'
+                          }`}
+                        >
+                          {badge}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
-              {isAdmin && (
+              <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
+                <div className="flex items-center gap-2">
+                  <Download className="w-4 h-4 text-amber-700" />
+                  <h2 className="text-sm font-semibold text-neutral-900">Local PC Test Sync & Export Manifest</h2>
+                </div>
+                <p className="text-xs text-neutral-600 leading-relaxed">
+                  Download a shop-scoped JSON manifest of all uploaded files so your local PC dev environment can mirror live assets into <code className="font-mono">backend/uploads/</code> without breaking storefront URLs.
+                </p>
                 <button
-                  type="submit"
-                  disabled={savingConfig}
-                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                  type="button"
+                  onClick={handleDownloadManifest}
+                  className="px-4 py-2 rounded-xl border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-xs font-medium text-neutral-800 inline-flex items-center gap-2 cursor-pointer"
                 >
-                  {savingConfig ? 'Validating & Saving...' : 'Validate Writability & Save Config'}
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Shop Export Manifest (.json)</span>
                 </button>
-              )}
-            </form>
-
-            <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
-              <div className="flex items-center gap-2">
-                <Download className="w-4 h-4 text-amber-700" />
-                <h2 className="text-sm font-semibold text-neutral-900">Local PC Test Sync & Export Manifest</h2>
+                {manifestData && (
+                  <div className="p-3 rounded-xl bg-neutral-900 text-neutral-100 text-[11px] font-mono overflow-x-auto">
+                    <div># Synced {manifestData.total_files} files for shop {manifestData.shop_id}</div>
+                    <div># Each entry includes relative_path &amp; public_url</div>
+                  </div>
+                )}
               </div>
-              <p className="text-xs text-neutral-600 leading-relaxed">
-                Download a shop-scoped JSON manifest of all uploaded files so your local PC dev environment can mirror live assets into <code className="font-mono">backend/uploads/</code> without breaking storefront URLs.
-              </p>
+            </div>
+          </div>
+        )}
+
+        {skuSyncResult && activeTab !== 'settings' && (
+          <div className="bg-white rounded-2xl border border-amber-200 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-700" />
+                <h3 className="text-sm font-semibold text-neutral-900">SKU Auto-Match Results</h3>
+                <span className="text-xs text-neutral-500">
+                  {skuSyncResult.summary?.matched_skus || 0} SKU(s) matched • {skuSyncResult.summary?.unmatched_files || 0} unmatched file(s)
+                </span>
+              </div>
               <button
                 type="button"
-                onClick={handleDownloadManifest}
-                className="px-4 py-2 rounded-xl border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-xs font-medium text-neutral-800 inline-flex items-center gap-2 cursor-pointer"
+                onClick={() => setSkuSyncResult(null)}
+                className="p-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                title="Close sync report"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download Shop Export Manifest (.json)</span>
+                <X className="w-4 h-4" />
               </button>
-              {manifestData && (
-                <div className="p-3 rounded-xl bg-neutral-900 text-neutral-100 text-[11px] font-mono overflow-x-auto">
-                  <div># Synced {manifestData.total_files} files for shop {manifestData.shop_id}</div>
-                  <div># Each entry includes relative_path &amp; public_url</div>
-                </div>
-              )}
             </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+              <div className="p-2.5 rounded-xl bg-neutral-50 border border-neutral-200">
+                <span className="text-[10px] text-neutral-500 block">Scanned Files</span>
+                <span className="font-semibold text-neutral-900">{skuSyncResult.summary?.scanned_files || 0}</span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-neutral-50 border border-neutral-200">
+                <span className="text-[10px] text-neutral-500 block">New Discovered</span>
+                <span className="font-semibold text-neutral-900">{skuSyncResult.summary?.newly_discovered_files || 0}</span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                <span className="text-[10px] text-emerald-700 block">Matched SKUs</span>
+                <span className="font-semibold text-emerald-900">{skuSyncResult.summary?.matched_skus || 0}</span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                <span className="text-[10px] text-emerald-700 block">Matched Images</span>
+                <span className="font-semibold text-emerald-900">{skuSyncResult.summary?.matched_files || 0}</span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-neutral-50 border border-neutral-200">
+                <span className="text-[10px] text-neutral-500 block">BOMs / Inv Linked</span>
+                <span className="font-semibold text-neutral-900">
+                  {(skuSyncResult.summary?.bom_records_updated || 0)} / {(skuSyncResult.summary?.inventory_records_updated || 0)}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                <span className="text-[10px] text-amber-700 block">Unmatched Files</span>
+                <span className="font-semibold text-amber-900">{skuSyncResult.summary?.unmatched_files || 0}</span>
+              </div>
+            </div>
+
+            {Array.isArray(skuSyncResult.matched) && skuSyncResult.matched.length > 0 ? (
+              <div className="overflow-x-auto border border-neutral-200 rounded-xl">
+                <table className="w-full text-xs">
+                  <thead className="bg-neutral-50 text-neutral-600">
+                    <tr>
+                      <th className="text-left px-3 py-2 font-medium">SKU</th>
+                      <th className="text-left px-3 py-2 font-medium">Ordered Images</th>
+                      <th className="text-left px-3 py-2 font-medium">BOM</th>
+                      <th className="text-left px-3 py-2 font-medium">Inventory</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-100">
+                    {skuSyncResult.matched.map((row) => (
+                      <tr key={row.sku}>
+                        <td className="px-3 py-2 font-mono font-semibold text-neutral-900">{row.sku}</td>
+                        <td className="px-3 py-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {(row.files || []).map((f) => (
+                              <div key={f.file_id || f.filename} className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-neutral-50 border border-neutral-200">
+                                <img src={resolveImageUrl(f.public_url)} alt={f.filename} className="w-6 h-6 object-contain rounded" />
+                                <span className="text-[10px] font-mono text-neutral-700">#{f.sort_order} {f.filename}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">{row.updated_bom ? 'Updated' : '—'}</td>
+                        <td className="px-3 py-2">{row.updated_inventory_count || 0}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="text-xs text-neutral-400">No record matched to existing SKUs.</p>
+            )}
+
+            {Array.isArray(skuSyncResult.unmatched) && skuSyncResult.unmatched.length > 0 && (
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold text-neutral-700">Unmatched Files</h4>
+                <div className="overflow-x-auto border border-neutral-200 rounded-xl max-h-48">
+                  <table className="w-full text-xs">
+                    <thead className="bg-neutral-50 text-neutral-600">
+                      <tr>
+                        <th className="text-left px-3 py-2 font-medium">Filename</th>
+                        <th className="text-left px-3 py-2 font-medium">Folder</th>
+                        <th className="text-left px-3 py-2 font-medium">Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100">
+                      {skuSyncResult.unmatched.map((u) => (
+                        <tr key={u.file_id || u.filename}>
+                          <td className="px-3 py-1.5 font-mono text-neutral-800">{u.filename}</td>
+                          <td className="px-3 py-1.5 text-neutral-500">{u.folder}</td>
+                          <td className="px-3 py-1.5 text-rose-700">{u.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </main>

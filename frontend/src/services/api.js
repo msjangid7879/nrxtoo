@@ -38,6 +38,7 @@ export async function apiRequest(endpoint, options = {}, isPlatform = false) {
     err.status = response.status;
     err.code = data?.code || null;
     err.details = data?.details || null;
+    err.data = data;
     throw err;
   }
 

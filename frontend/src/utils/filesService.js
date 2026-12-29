@@ -67,6 +67,27 @@ export async function testGcsConnection(payload) {
   });
 }
 
+export async function testGoogleDriveConnection(payload) {
+  return apiRequest('/files/test-gdrive', {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export async function provisionShopFolders(payload) {
+  return apiRequest('/files/provision-folders', {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export async function syncSkuMedia(payload) {
+  return apiRequest('/files/sync-skus', {
+    method: 'POST',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
 export async function getFilesExportManifest() {
   return apiRequest('/files/export-manifest');
 }
