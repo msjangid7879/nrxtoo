@@ -58,6 +58,7 @@ const SECURITY_DEFAULTS = {
   assigned_locations: [],
   allow_edit_days: '',
   allow_data_export: true,
+  allow_data_import: false,
   hide_costing: false,
   hide_valuation: false,
   reveal_real_client_name: false,
@@ -97,6 +98,10 @@ const extractUserSecurityForm = (u) => {
         : sec.allow_data_export !== undefined
           ? Boolean(sec.allow_data_export)
           : true,
+    allow_data_import:
+      u.allow_data_import !== undefined && u.allow_data_import !== null
+        ? Boolean(u.allow_data_import)
+        : Boolean(sec.allow_data_import),
     hide_costing:
       u.hide_costing !== undefined && u.hide_costing !== null
         ? Boolean(u.hide_costing)
@@ -192,6 +197,7 @@ export const UserMasterPermissionsPanel = ({
     assigned_locations: [],
     allow_edit_days: '1',
     allow_data_export: false,
+    allow_data_import: false,
     hide_costing: true,
     hide_valuation: true,
     reveal_real_client_name: false,
@@ -434,6 +440,7 @@ export const UserMasterPermissionsPanel = ({
           allow_edit_days:
             securityForm.allow_edit_days === '' ? null : Math.max(0, Number(securityForm.allow_edit_days)),
           allow_data_export: Boolean(securityForm.allow_data_export),
+          allow_data_import: Boolean(securityForm.allow_data_import),
           hide_costing: Boolean(securityForm.hide_costing),
           hide_valuation: Boolean(securityForm.hide_valuation),
         },
@@ -451,6 +458,7 @@ export const UserMasterPermissionsPanel = ({
           allow_edit_days:
             securityForm.allow_edit_days === '' ? null : Math.max(0, Number(securityForm.allow_edit_days)),
           allow_data_export: Boolean(securityForm.allow_data_export),
+          allow_data_import: Boolean(securityForm.allow_data_import),
           hide_costing: Boolean(securityForm.hide_costing),
           hide_valuation: Boolean(securityForm.hide_valuation),
         }),
@@ -484,6 +492,7 @@ export const UserMasterPermissionsPanel = ({
           allow_edit_days:
             securityForm.allow_edit_days === '' ? null : Math.max(0, Number(securityForm.allow_edit_days)),
           allow_data_export: Boolean(securityForm.allow_data_export),
+          allow_data_import: Boolean(securityForm.allow_data_import),
           hide_costing: Boolean(securityForm.hide_costing),
           hide_valuation: Boolean(securityForm.hide_valuation),
         },
@@ -525,6 +534,7 @@ export const UserMasterPermissionsPanel = ({
       assigned_locations: [],
       allow_edit_days: sec.allow_edit_days !== null && sec.allow_edit_days !== undefined ? String(sec.allow_edit_days) : '',
       allow_data_export: Boolean(sec.allow_data_export),
+      allow_data_import: Boolean(sec.allow_data_import),
       hide_costing: Boolean(sec.hide_costing),
       hide_valuation: Boolean(sec.hide_valuation),
       reveal_real_client_name: false,
@@ -550,6 +560,7 @@ export const UserMasterPermissionsPanel = ({
       assigned_locations: sec.assigned_locations,
       allow_edit_days: sec.allow_edit_days,
       allow_data_export: sec.allow_data_export,
+      allow_data_import: sec.allow_data_import,
       hide_costing: sec.hide_costing,
       hide_valuation: sec.hide_valuation,
       reveal_real_client_name: sec.reveal_real_client_name,
@@ -587,6 +598,7 @@ export const UserMasterPermissionsPanel = ({
           assigned_locations: userForm.assigned_locations,
           allow_edit_days: cleanEditDays,
           allow_data_export: Boolean(userForm.allow_data_export),
+          allow_data_import: Boolean(userForm.allow_data_import),
           hide_costing: Boolean(userForm.hide_costing),
           hide_valuation: Boolean(userForm.hide_valuation),
           tab_permissions: updatedMatrix,
@@ -835,6 +847,11 @@ export const UserMasterPermissionsPanel = ({
                             {u.role !== 'ADMIN' && !sec.allow_data_export && (
                               <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px]">
                                 Export Off
+                              </span>
+                            )}
+                            {u.role !== 'ADMIN' && sec.allow_data_import && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 text-[10px]">
+                                Import On
                               </span>
                             )}
                             {u.role !== 'ADMIN' && sec.hide_costing && (
@@ -1152,6 +1169,15 @@ export const UserMasterPermissionsPanel = ({
                           className="accent-amber-700 w-3.5 h-3.5"
                         />
                         <span>Allow Data Export</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-neutral-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={securityForm.allow_data_import}
+                          onChange={(e) => setSecurityForm((p) => ({ ...p, allow_data_import: e.target.checked }))}
+                          className="accent-amber-700 w-3.5 h-3.5"
+                        />
+                        <span>Allow Data Import</span>
                       </label>
                       <label className="inline-flex items-center gap-1.5 text-neutral-700 cursor-pointer">
                         <input
@@ -1900,6 +1926,7 @@ export const UserMasterPermissionsPanel = ({
                                   ? String(sec.allow_edit_days)
                                   : '',
                               allow_data_export: Boolean(sec.allow_data_export),
+                              allow_data_import: Boolean(sec.allow_data_import),
                               hide_costing: Boolean(sec.hide_costing),
                               hide_valuation: Boolean(sec.hide_valuation),
                             }
@@ -2035,6 +2062,15 @@ export const UserMasterPermissionsPanel = ({
                     className="accent-amber-700 w-4 h-4"
                   />
                   <span>Allow Data Export (CSV / Excel)</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={userForm.allow_data_import}
+                    onChange={(e) => setUserForm((p) => ({ ...p, allow_data_import: e.target.checked }))}
+                    className="accent-amber-700 w-4 h-4"
+                  />
+                  <span>Allow Data Import (Templates &amp; Upload)</span>
                 </label>
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input

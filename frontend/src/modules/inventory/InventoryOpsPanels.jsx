@@ -1,16 +1,18 @@
-import React, { useEffect, useState } from 'react';
-import { QrCode, ArrowLeftRight, Coins, Check, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { QrCode, ArrowLeftRight, Coins, Check, RefreshCw, Lock } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
 import { AuditBadge } from '../../components/AuditBadge.jsx';
+import { fetchAllShopMasters } from '../../utils/mastersClient.js';
+import {
+  DEFAULT_TRANSFER_LOCATIONS,
+  getItemTransferState,
+  getLocationLabel,
+  validateLocationTransferRequest,
+} from '../../utils/locationTransferUtils.js';
 
-export const VAULT_LOCATIONS = [
-  { id: 'MAIN_VAULT', label: 'Main Vault' },
-  { id: 'SHOWROOM', label: 'Showroom' },
-  { id: 'SAFE', label: 'Safe' },
-  { id: 'EXHIBITION', label: 'Exhibition' },
-];
+export const VAULT_LOCATIONS = DEFAULT_TRANSFER_LOCATIONS;
 
 export const StockAuditPanel = ({ items = [], onRefresh }) => {
   const { canTab } = useModulePermissions('inventory');
@@ -275,9 +277,9 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
   const { canTab } = useModulePermissions('inventory');
   const canCreateTransfer = canTab('VAULT_TRANSFERS', 'create');
   const [transfers, setTransfers] = useState([]);
+  const [locationOptions, setLocationOptions] = useState(VAULT_LOCATIONS);
   const [itemId, setItemId] = useState(items[0]?.id || '');
-  const [fromLoc, setFromLoc] = useState('MAIN_VAULT');
-  const [toLoc, setToLoc] = useState('SHOWROOM');
+  const [toLoc, setToLoc] = useState('');
   const [qty, setQty] = useState('1');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -294,36 +296,125 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
 
   useEffect(() => {
     loadTransfers();
+    fetchAllShopMasters()
+      .then((all) => {
+        const dynamicLocs = (all || [])
+          .filter(
+            (m) =>
+              m.module_key === 'inventory' &&
+              m.master_type === 'vault_location' &&
+              m.is_active !== false
+          )
+          .map((m) => ({
+            id: String(m.code || '').toUpperCase().trim(),
+            label: m.label || m.code,
+          }))
+          .filter((l) => l.id);
+        if (dynamicLocs.length > 0) {
+          const mergedMap = new Map(VAULT_LOCATIONS.map((d) => [d.id, d]));
+          for (const d of dynamicLocs) {
+            mergedMap.set(d.id, d);
+          }
+          setLocationOptions(Array.from(mergedMap.values()));
+        }
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (!itemId && items[0]?.id) setItemId(items[0].id);
-  }, [items]);
+    if ((!itemId || !items.some((it) => it.id === itemId)) && items[0]?.id) {
+      setItemId(items[0].id);
+    }
+  }, [items, itemId]);
+
+  const selectedItem = useMemo(
+    () => items.find((it) => it.id === itemId) || null,
+    [items, itemId]
+  );
+
+  const transferState = useMemo(() => getItemTransferState(selectedItem), [selectedItem]);
+  const actualFromLoc = transferState.fromLocation;
+  const availableBalance = transferState.availableBalance;
+  const fromLabel = actualFromLoc ? getLocationLabel(actualFromLoc, locationOptions) : '—';
+
+  const destinationOptions = useMemo(
+    () => locationOptions.filter((l) => l.id !== actualFromLoc),
+    [locationOptions, actualFromLoc]
+  );
+
+  // Keep destination valid whenever selected item's source location changes
+  useEffect(() => {
+    if (actualFromLoc && toLoc === actualFromLoc) {
+      setToLoc('');
+    }
+  }, [actualFromLoc, toLoc]);
+
+  const liveValidation = useMemo(() => {
+    if (!selectedItem) {
+      return { ok: false, message: 'Select an inventory item first.' };
+    }
+    if (!toLoc) {
+      return { ok: false, message: '' };
+    }
+    return validateLocationTransferRequest({
+      item: selectedItem,
+      requestedFromLocation: actualFromLoc,
+      toLocation: toLoc,
+      qty: Number(qty),
+    });
+  }, [selectedItem, actualFromLoc, toLoc, qty]);
 
   const handleTransfer = async (e) => {
     e.preventDefault();
     setError('');
+    if (!selectedItem) {
+      setError('Select an inventory item first.');
+      return;
+    }
+    const clientCheck = validateLocationTransferRequest({
+      item: selectedItem,
+      requestedFromLocation: actualFromLoc,
+      toLocation: toLoc,
+      qty: Number(qty),
+    });
+    if (!clientCheck.ok) {
+      setError(clientCheck.message);
+      return;
+    }
+
     setSaving(true);
     try {
       await apiRequest('/inventory/transfers', {
         method: 'POST',
         body: JSON.stringify({
           item_id: itemId,
-          from_location: fromLoc,
+          from_location: actualFromLoc,
           to_location: toLoc,
-          qty: Number(qty || 1),
+          qty: clientCheck.qty,
           notes,
         }),
       });
       setNotes('');
+      setToLoc('');
+      setQty('1');
       await loadTransfers();
       if (onSuccess) onSuccess();
     } catch (err) {
-      setError(err.message || 'Transfer failed.');
+      setError(err.message || 'Location transfer failed.');
     } finally {
       setSaving(false);
     }
   };
+
+  const canSubmit =
+    Boolean(selectedItem) &&
+    Boolean(actualFromLoc) &&
+    Boolean(toLoc) &&
+    toLoc !== actualFromLoc &&
+    availableBalance > 0 &&
+    Number(qty) > 0 &&
+    Number(qty) <= availableBalance &&
+    !saving;
 
   return (
     <div className="space-y-4">
@@ -333,45 +424,100 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
             <div>
               <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
                 <ArrowLeftRight className="w-4 h-4 text-amber-700" />
-                <span>Multi-Vault / Location Stock Transfer</span>
+                <span>Location Transfers</span>
               </h2>
               <p className="text-xs text-neutral-500 mt-0.5">
-                Move stock between Main Vault, Showroom, Safe, and Exhibition with paired TRANSFER_OUT / TRANSFER_IN entries.
+                Move stock exclusively out of the selected item&apos;s locked current location with paired TRANSFER_OUT / TRANSFER_IN audit entries.
               </p>
             </div>
-            <button type="button" onClick={loadTransfers} className="p-2 text-neutral-400 hover:text-neutral-800 cursor-pointer">
+            <button type="button" onClick={loadTransfers} className="p-2 text-neutral-400 hover:text-neutral-800 cursor-pointer" title="Refresh Location Transfers">
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
           </div>
 
           {error && <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">{error}</div>}
+          {!error && toLoc && !liveValidation.ok && liveValidation.message && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">{liveValidation.message}</div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
             <div className="lg:col-span-2">
               <label className="block font-medium text-neutral-700 mb-1">Inventory Item *</label>
-              <select value={itemId} onChange={(e) => setItemId(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50">
-                {items.map((it) => (
-                  <option key={it.id} value={it.id}>
-                    {it.name} ({it.sku}) — {it.vault_location || 'MAIN_VAULT'}
+              <select
+                value={itemId}
+                onChange={(e) => {
+                  setItemId(e.target.value);
+                  setError('');
+                }}
+                className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
+              >
+                {items.map((it) => {
+                  const st = getItemTransferState(it);
+                  return (
+                    <option key={it.id} value={it.id}>
+                      {it.name} ({it.sku}) — {getLocationLabel(st.fromLocation, locationOptions)} ({st.availableBalance} {it.unit || 'pcs'})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium text-neutral-700 mb-1">
+                From <span className="text-[10px] text-amber-800 font-semibold">(Auto-Locked)</span>
+              </label>
+              <div
+                aria-label="Locked source location"
+                className="w-full px-3 py-2 border border-amber-200 bg-amber-50/70 rounded-xl text-neutral-900 flex items-center justify-between gap-2 select-none"
+                title="Automatically locked to the selected item's current location"
+              >
+                <span className="font-medium truncate">{fromLabel}</span>
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold shrink-0">
+                  <Lock className="w-2.5 h-2.5" />
+                  <span>Locked</span>
+                </span>
+              </div>
+              <input type="hidden" value={actualFromLoc} readOnly />
+            </div>
+            <div>
+              <label className="block font-medium text-neutral-700 mb-1">To Destination *</label>
+              <select
+                value={toLoc}
+                onChange={(e) => {
+                  setToLoc(e.target.value);
+                  setError('');
+                }}
+                className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
+              >
+                <option value="">Select destination...</option>
+                {destinationOptions.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.label}
                   </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block font-medium text-neutral-700 mb-1">From *</label>
-              <select value={fromLoc} onChange={(e) => setFromLoc(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50">
-                {VAULT_LOCATIONS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block font-medium text-neutral-700 mb-1">To *</label>
-              <select value={toLoc} onChange={(e) => setToLoc(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50">
-                {VAULT_LOCATIONS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
-              </select>
-            </div>
-            <div>
-              <label className="block font-medium text-neutral-700 mb-1">Qty *</label>
-              <input type="number" min="0.01" step="any" value={qty} onChange={(e) => setQty(e.target.value)} className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono" />
+              <label className="block font-medium text-neutral-700 mb-1">
+                Qty *{' '}
+                {selectedItem && (
+                  <span className={`text-[10px] font-mono ${availableBalance > 0 ? 'text-neutral-500' : 'text-rose-600'}`}>
+                    (Max: {availableBalance} {selectedItem.unit || 'pcs'})
+                  </span>
+                )}
+              </label>
+              <input
+                type="number"
+                min="0.01"
+                max={availableBalance > 0 ? availableBalance : undefined}
+                step="any"
+                value={qty}
+                onChange={(e) => {
+                  setQty(e.target.value);
+                  setError('');
+                }}
+                disabled={!selectedItem || availableBalance <= 0}
+                className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono disabled:opacity-50"
+              />
             </div>
           </div>
 
@@ -385,16 +531,22 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
             />
             <button
               type="submit"
-              disabled={saving || items.length === 0}
-              className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+              disabled={!canSubmit}
+              className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {saving ? 'Transferring...' : 'Execute Stock Transfer'}
+              {saving ? 'Transferring...' : 'Execute Location Transfer'}
             </button>
           </div>
         </form>
       )}
 
       <div className="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
+        <div className="px-4 py-3 border-b border-neutral-100 flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-neutral-900 uppercase tracking-wider">
+            Location Transfers Register
+          </h3>
+          <span className="text-[11px] font-mono text-neutral-500">{transfers.length} entry(s)</span>
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
@@ -411,7 +563,7 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
             </thead>
             <tbody className="divide-y divide-neutral-100">
               {transfers.length === 0 ? (
-                <tr><td colSpan={8} className="py-10 text-center text-neutral-400">No vault transfers recorded yet.</td></tr>
+                <tr><td colSpan={8} className="py-10 text-center text-neutral-400">No location transfers recorded yet.</td></tr>
               ) : (
                 transfers.map((t) => (
                   <tr key={t.id} className="hover:bg-neutral-50">
@@ -422,8 +574,8 @@ export const VaultTransferPanel = ({ items = [], onSuccess }) => {
                       </span>
                     </td>
                     <td className="py-2.5 px-4 font-medium text-neutral-900">{t.item_name} <span className="text-neutral-400 font-mono">({t.item_sku})</span></td>
-                    <td className="py-2.5 px-4">{t.location}</td>
-                    <td className="py-2.5 px-4 text-neutral-500">{t.counterparty_location}</td>
+                    <td className="py-2.5 px-4">{getLocationLabel(t.location, locationOptions)}</td>
+                    <td className="py-2.5 px-4 text-neutral-500">{getLocationLabel(t.counterparty_location, locationOptions)}</td>
                     <td className="py-2.5 px-4 text-right font-mono font-semibold">{t.qty}</td>
                     <td className="py-2.5 px-4 text-neutral-500">{t.notes || '—'}</td>
                     <td className="py-2.5 px-4">

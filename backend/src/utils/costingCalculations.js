@@ -6,6 +6,7 @@ import {
   round2,
   round3,
 } from './orderCalculations.js';
+import { deriveTargetReadyDate, formatDateIso } from './productionScheduleUtils.js';
 
 export { parsePurityFactor, round2, round3 };
 
@@ -15,15 +16,28 @@ export const normalizeCostingJobNo = (val) =>
 export const isJobPipelineCompleted = (job) =>
   Boolean(job && String(job.status || '').trim().toUpperCase() === 'COMPLETED');
 
-export const buildPostedJobIndex = (costings = [], excludeCostingId = null) => {
+export const buildPostedJobIndex = (
+  costings = [],
+  excludeCostingId = null,
+  { includeDrafts = false, jobRepairCycleMap = null } = {}
+) => {
   const postedJobIds = new Set();
   const postedJobNos = new Set();
   for (const c of costings || []) {
     if (!c || (excludeCostingId && c.id === excludeCostingId)) continue;
-    const isPosted =
+    const st = String(c.status || '').trim().toUpperCase();
+    const isPostedOrSaved =
       Boolean(c.inventory_posted) ||
-      String(c.status || '').trim().toUpperCase() === 'POSTED';
-    if (!isPosted) continue;
+      st === 'POSTED' ||
+      (includeDrafts && (st === 'DRAFT' || Boolean(c.voucher_id)));
+    if (!isPostedOrSaved) continue;
+
+    if (jobRepairCycleMap && c.job_id && jobRepairCycleMap.has(String(c.job_id))) {
+      const activeCycle = Number(jobRepairCycleMap.get(String(c.job_id)) || 0);
+      const costingCycle = Number(c.repair_cycle || 0);
+      if (costingCycle < activeCycle) continue;
+    }
+
     if (c.job_id) postedJobIds.add(String(c.job_id));
     const cleanNo = normalizeCostingJobNo(c.job_no).toUpperCase();
     if (cleanNo) postedJobNos.add(cleanNo);
@@ -37,6 +51,8 @@ export const isJobEligibleForCosting = ({
   postedJobNos = new Set(),
 } = {}) => {
   if (!isJobPipelineCompleted(job)) return false;
+  if (String(job.costing_status || '').trim().toUpperCase() === 'POSTED') return false;
+  if (job.costing_voucher_id) return false;
   const jid = String(job.id || '');
   const jno = normalizeCostingJobNo(job.job_no).toUpperCase();
   if (jid && postedJobIds.has(jid)) return false;
@@ -228,6 +244,15 @@ export const extractJobCostingLineDefaults = ({
     component_bom: compBom,
     labour_lines: labourLines,
     sku_images: Array.isArray(bom?.images) ? bom.images : [],
+    target_ready_date:
+      formatDateIso(job.target_ready_date) ||
+      deriveTargetReadyDate({
+        stage_schedule: job.stage_schedule || [],
+        stages: job.stages || [],
+        process_due_dates: job.process_due_dates || {},
+        del_date: job.del_date || orderItem?.del_date || orderRow?.del_date,
+      }) ||
+      null,
   };
 };
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus,
   Search,
@@ -12,12 +12,18 @@ import {
   Play,
   X,
   LayoutDashboard,
+  RotateCcw,
+  Edit3,
+  AlertTriangle,
+  Calendar,
 } from 'lucide-react';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
 import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { OrdersWorkspacePanel } from '../../components/OrdersWorkspacePanel.jsx';
 import { ReadyCostingPanel } from './ReadyCostingPanel.jsx';
+import { JobDefinitionPanel } from './JobDefinitionPanel.jsx';
+import { ProductionDashboardPanel } from './ProductionDashboardPanel.jsx';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
@@ -30,6 +36,12 @@ import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../componen
 import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
 import { hasProductionModuleAccess } from '../../utils/moduleAccess.js';
 import { formatJobNo } from '../../utils/jobNumber.js';
+import {
+  deriveTargetReadyDate,
+  getStageDueStatus,
+  normalizeStageSchedule,
+  resolveStageDueDate,
+} from '../../utils/productionScheduleUtils.js';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
 
 const WIP_STAGES = [
@@ -46,7 +58,7 @@ import { JobStatusPanel } from './JobStatusPanel.jsx';
 
 export const ProductionModulePage = () => {
   const { user, activeShop, enabledModules, hasPermission } = useAuth();
-  const { isAdmin: isPermAdmin, canTab, canRevealClientNames } = useModulePermissions('production');
+  const { isAdmin: isPermAdmin, canTab, canPrint, canRevealClientNames } = useModulePermissions('production');
   const isAdmin =
     isPermAdmin ||
     user?.role === 'ADMIN' ||
@@ -56,6 +68,8 @@ export const ProductionModulePage = () => {
   const canCreateOrder = canTab('orders', 'create');
   const canCreateJob = canTab('jobs', 'create');
   const canUpdateJob = canTab('jobs', 'update');
+  const canDeleteJob = canTab('jobs', 'delete');
+  const canPrintJobs = canPrint('jobs');
   const canUpdateFloor = canTab('floor', 'update');
   const canCreateBom = canTab('bom', 'create');
   const canUpdateBom = canTab('bom', 'update');
@@ -133,6 +147,9 @@ export const ProductionModulePage = () => {
   const [search, setSearch] = useState('');
   const [isBomFilePickerOpen, setIsBomFilePickerOpen] = useState(false);
   const [skuBomModal, setSkuBomModal] = useState({ open: false, initialBom: null });
+  const [bomRefreshTick, setBomRefreshTick] = useState(0);
+  const [tabSyncTick, setTabSyncTick] = useState(0);
+  const [eligibleCostingCount, setEligibleCostingCount] = useState(0);
   const [registerRows, setRegisterRows] = useState([]);
   const [registerPreset, setRegisterPreset] = useState('ALL');
   const [registerSearch, setRegisterSearch] = useState('');
@@ -242,6 +259,7 @@ export const ProductionModulePage = () => {
   const [startJobFromInput, setStartJobFromInput] = useState('1');
   const [seqFeedback, setSeqFeedback] = useState(null);
   const [savingSeq, setSavingSeq] = useState(false);
+  const [repairableStockItems, setRepairableStockItems] = useState([]);
   const [jobForm, setJobForm] = useState({
     job_no: '',
     is_repair: false,
@@ -251,54 +269,98 @@ export const ProductionModulePage = () => {
     del_date: '',
     remarks: '',
     process_sequence: [],
+    process_due_dates: {},
   });
 
-  const loadAll = () => {
-    apiRequest('/production/overview')
-      .then((res) => {
-        if (res.success) {
-          setProcesses(res.processes || []);
-          setBoms(res.boms || []);
-          setOrders(res.orders || []);
-          setOrderItems(res.order_items || []);
-          setJobs(res.jobs || []);
-          setWipRoutes(res.wip_routes || []);
-          setLossRefineryBatches(res.loss_refinery || []);
-          if (res.job_sequence) {
-            setJobSeqConfig(res.job_sequence);
-            setStartJobFromInput(String(res.job_sequence.job_number_start || 1));
+  // Job Process Definition (with Stage Due Dates) modal state
+  const [processDefJob, setProcessDefJob] = useState(null);
+  const [processDefSequence, setProcessDefSequence] = useState([]);
+  const [processDefDueDates, setProcessDefDueDates] = useState({});
+  const [processDefError, setProcessDefError] = useState('');
+  const [processDefSaving, setProcessDefSaving] = useState(false);
+
+  // Repair from Stock modal state (reuses original Job #)
+  const [repairModalOpen, setRepairModalOpen] = useState(false);
+  const [repairForm, setRepairForm] = useState({
+    inventory_item_id: '',
+    qty: '1',
+    reason: '',
+    process_sequence: [],
+    process_due_dates: {},
+  });
+  const [repairError, setRepairError] = useState('');
+  const [repairSaving, setRepairSaving] = useState(false);
+
+  const loadAll = async () => {
+    const canCostingRead = canTab('costing', 'read');
+    return Promise.all([
+      apiRequest('/production/overview')
+        .then((res) => {
+          if (res.success) {
+            setProcesses(res.processes || []);
+            setBoms(res.boms || []);
+            setOrders(res.orders || []);
+            setOrderItems(res.order_items || []);
+            setJobs(res.jobs || []);
+            setRepairableStockItems(res.repairable_stock_items || []);
+            setWipRoutes(res.wip_routes || []);
+            setLossRefineryBatches(res.loss_refinery || []);
+            if (res.job_sequence) {
+              setJobSeqConfig(res.job_sequence);
+              setStartJobFromInput(String(res.job_sequence.job_number_start || 1));
+            }
+            if (res.jobs?.length > 0) {
+              setSelectedJob((prev) => (prev ? res.jobs.find((j) => j.id === prev.id) || res.jobs[0] : res.jobs[0]));
+            } else {
+              setSelectedJob(null);
+            }
           }
-          if (!selectedJob && res.jobs?.length > 0) {
-            setSelectedJob(res.jobs[0]);
-          }
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {}),
 
-    apiRequest('/inventory')
-      .then((res) => {
-        if (res.success) setInventoryItems(res.items || []);
-      })
-      .catch(() => {});
+      apiRequest('/inventory')
+        .then((res) => {
+          if (res.success) setInventoryItems(res.items || []);
+        })
+        .catch(() => {}),
 
-    apiRequest('/production/register')
-      .then((res) => {
-        if (res.success) setRegisterRows(res.rows || []);
-      })
-      .catch(() => {});
+      apiRequest('/production/register')
+        .then((res) => {
+          if (res.success) setRegisterRows(res.rows || []);
+        })
+        .catch(() => {}),
 
-    apiRequest('/inventory/client-codes')
-      .then((res) => {
-        if (res.success && Array.isArray(res.clients)) setClientCodes(res.clients);
-      })
-      .catch(() => {});
+      apiRequest('/inventory/client-codes')
+        .then((res) => {
+          if (res.success && Array.isArray(res.clients)) setClientCodes(res.clients);
+        })
+        .catch(() => {}),
+
+      canCostingRead
+        ? apiRequest('/production/costings/bootstrap')
+            .then((res) => {
+              if (res.success) {
+                const list = res.eligible_jobs || res.jobs || [];
+                setEligibleCostingCount(list.length);
+              }
+            })
+            .catch(() => {})
+        : Promise.resolve(),
+    ]);
   };
 
+  const didMountTabRef = useRef(false);
+
   useEffect(() => {
-    if (canAccessProduction) {
+    if (!canAccessProduction) return;
+    if (!didMountTabRef.current) {
+      didMountTabRef.current = true;
       loadAll();
+      return;
     }
-  }, [canAccessProduction]);
+    loadAll();
+    setTabSyncTick((n) => n + 1);
+  }, [canAccessProduction, activeTab]);
 
   useEffect(() => {
     if (!selectedJob) return;
@@ -309,10 +371,18 @@ export const ProductionModulePage = () => {
     }
   }, [selectedJob?.id, selectedJob?.current_process_idx]);
 
-  const pendingOrderItems = useMemo(
-    () => orderItems.filter((oi) => Number(oi.pcs || 1) > Number(oi.assigned_pcs || 0)),
-    [orderItems]
-  );
+  const pendingOrderItems = useMemo(() => {
+    const activeOrderIds = new Set(
+      (orders || [])
+        .filter((o) => String(o.status || '').toUpperCase() !== 'CANCELLED')
+        .map((o) => o.id)
+    );
+    return orderItems.filter(
+      (oi) =>
+        activeOrderIds.has(oi.order_id) &&
+        Number(oi.pcs || 1) > Number(oi.assigned_pcs || 0)
+    );
+  }, [orderItems, orders]);
 
   const filteredJobs = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -461,6 +531,7 @@ export const ProductionModulePage = () => {
       del_date: '',
       remarks: oi.order_remarks || '',
       process_sequence: processes.filter((p) => p.is_active).slice(0, 5).map((p) => p.code),
+      process_due_dates: {},
     });
   };
 
@@ -469,11 +540,17 @@ export const ProductionModulePage = () => {
     if (!assignItem) return;
     setAssignError('');
     try {
+      const stage_schedule = (jobForm.process_sequence || []).map((code, idx) => ({
+        stage_order: idx + 1,
+        process_code: code,
+        stage_due_date: jobForm.process_due_dates?.[code] || null,
+      }));
       const res = await apiRequest('/production/jobs', {
         method: 'POST',
         body: JSON.stringify({
           order_item_id: assignItem.id,
           ...jobForm,
+          stage_schedule,
         }),
       });
       if (res.success) {
@@ -484,6 +561,119 @@ export const ProductionModulePage = () => {
       }
     } catch (err) {
       setAssignError(err.message || 'Failed to assign job card.');
+    }
+  };
+
+  const openProcessDefModal = (job) => {
+    if (!job) return;
+    const norm = normalizeStageSchedule({
+      process_sequence: job.process_sequence || [],
+      process_due_dates: job.process_due_dates || {},
+      stage_schedule: job.stage_schedule || [],
+    });
+    setProcessDefJob(job);
+    setProcessDefSequence(norm.processSequence);
+    setProcessDefDueDates(norm.processDueDates);
+    setProcessDefError('');
+  };
+
+  const handleSaveProcessDef = async (e) => {
+    e.preventDefault();
+    if (!processDefJob) return;
+    if (processDefSequence.length === 0) {
+      setProcessDefError('Select at least one stage for this Job Card.');
+      return;
+    }
+    setProcessDefSaving(true);
+    setProcessDefError('');
+    try {
+      const stage_schedule = processDefSequence.map((code, idx) => ({
+        stage_order: idx + 1,
+        process_code: code,
+        stage_due_date: processDefDueDates?.[code] || null,
+      }));
+      const res = await apiRequest(`/production/jobs/${processDefJob.id}/process-definition`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          process_sequence: processDefSequence,
+          process_due_dates: processDefDueDates,
+          stage_schedule,
+        }),
+      });
+      if (res.success) {
+        setProcessDefJob(null);
+        loadAll();
+        setSeqFeedback({
+          type: 'success',
+          text: `Updated Process Definition & stage due dates for Job ${formatJobNo(processDefJob.job_no)}.`,
+        });
+      }
+    } catch (err) {
+      setProcessDefError(err.message || 'Failed to save process definition.');
+    } finally {
+      setProcessDefSaving(false);
+    }
+  };
+
+  const openRepairModal = () => {
+    const firstItem = repairableStockItems[0] || null;
+    const initSeq =
+      firstItem && Array.isArray(firstItem.process_sequence) && firstItem.process_sequence.length > 0
+        ? firstItem.process_sequence
+        : processes.filter((p) => p.is_active).slice(0, 5).map((p) => p.code);
+    setRepairForm({
+      inventory_item_id: firstItem?.inventory_item_id || '',
+      qty: '1',
+      reason: '',
+      process_sequence: initSeq,
+      process_due_dates: {},
+    });
+    setRepairError('');
+    setRepairModalOpen(true);
+  };
+
+  const handleCreateRepairFromStock = async (e) => {
+    e.preventDefault();
+    if (!repairForm.inventory_item_id) {
+      setRepairError('Select a posted Jewellery stock item first.');
+      return;
+    }
+    if ((repairForm.process_sequence || []).length === 0) {
+      setRepairError('Select at least one repair process stage.');
+      return;
+    }
+    setRepairSaving(true);
+    setRepairError('');
+    try {
+      const stage_schedule = (repairForm.process_sequence || []).map((code, idx) => ({
+        stage_order: idx + 1,
+        process_code: code,
+        stage_due_date: repairForm.process_due_dates?.[code] || null,
+      }));
+      const res = await apiRequest('/production/jobs/repair-from-stock', {
+        method: 'POST',
+        body: JSON.stringify({
+          inventory_item_id: repairForm.inventory_item_id,
+          qty: Number(repairForm.qty || 1),
+          reason: repairForm.reason,
+          process_sequence: repairForm.process_sequence,
+          process_due_dates: repairForm.process_due_dates,
+          stage_schedule,
+        }),
+      });
+      if (res.success) {
+        setRepairModalOpen(false);
+        setSelectedJob(res.job);
+        loadAll();
+        setSeqFeedback({
+          type: 'success',
+          text: res.message || `Repair initiated on existing Job #${res.reused_job_no}.`,
+        });
+      }
+    } catch (err) {
+      setRepairError(err.message || 'Failed to initiate repair from stock.');
+    } finally {
+      setRepairSaving(false);
     }
   };
 
@@ -558,6 +748,8 @@ export const ProductionModulePage = () => {
   const productionNavItems = MODULE_NAV_CONFIG.production.map((item) => {
     const badges = {
       floor: jobs.length,
+      job_status: jobs.length,
+      costing: eligibleCostingCount,
       registers: registerRows.length,
       jobs: pendingOrderItems.length,
       orders: orders.length,
@@ -574,48 +766,26 @@ export const ProductionModulePage = () => {
       activeTab={activeTab}
       onTabChange={setActiveTab}
     >
-      <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-3 sm:py-4 space-y-4">
+      <main className="max-w-[1480px] w-full mx-auto px-4 sm:px-6 py-3 sm:py-4 space-y-4">
         {/* TAB 0: PRODUCTION DASHBOARD */}
         {activeTab === 'dashboard' && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="bg-white border border-neutral-200 rounded-2xl p-5">
-                <span className="text-[11px] font-medium text-neutral-500 block">Active Job Cards</span>
-                <div className="text-2xl font-semibold text-neutral-900 mt-1">{jobs.length}</div>
-              </div>
-              <div className="bg-white border border-neutral-200 rounded-2xl p-5">
-                <span className="text-[11px] font-medium text-neutral-500 block">Pending Order Items</span>
-                <div className="text-2xl font-semibold text-amber-700 mt-1">{pendingOrderItems.length}</div>
-              </div>
-              <div className="bg-white border border-neutral-200 rounded-2xl p-5">
-                <span className="text-[11px] font-medium text-neutral-500 block">Production Orders</span>
-                <div className="text-2xl font-semibold text-neutral-900 mt-1">{orders.length}</div>
-              </div>
-              <div className="bg-white border border-neutral-200 rounded-2xl p-5">
-                <span className="text-[11px] font-medium text-neutral-500 block">Saved SKU BOMs</span>
-                <div className="text-2xl font-semibold text-neutral-900 mt-1">{boms.length}</div>
-              </div>
-            </div>
-
-            <div className="bg-white border border-neutral-200 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-neutral-900">Quick Actions</h2>
-                <p className="text-xs text-neutral-500">Jump directly to creating orders, assigning jobs, or tracking floor execution.</p>
-              </div>
-              <div className="flex flex-wrap gap-2 text-xs">
-                {canCreateOrder && (
-                  <button type="button" onClick={() => setActiveTab('orders')} className="px-3.5 py-2 bg-amber-700 text-white rounded-xl font-medium cursor-pointer">+ New Order</button>
-                )}
-                {canCreateJob && (
-                  <button type="button" onClick={() => setActiveTab('jobs')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Assign Job Card</button>
-                )}
-                {canTab('costing', 'read') && (
-                  <button type="button" onClick={() => setActiveTab('costing')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Ready Costing</button>
-                )}
-                <button type="button" onClick={() => setActiveTab('floor')} className="px-3.5 py-2 bg-white border border-neutral-200 rounded-xl font-medium cursor-pointer">Floor Execution</button>
-              </div>
-            </div>
-          </div>
+          <ProductionDashboardPanel
+            canCreateOrder={canCreateOrder}
+            canCreateJob={canCreateJob}
+            canCostingRead={canTab('costing', 'read')}
+            refreshTrigger={bomRefreshTick + tabSyncTick}
+            onNavigateTab={setActiveTab}
+            onJumpToJob={(jobOrRow, targetTab = 'floor') => {
+              const matched = jobs.find(
+                (j) =>
+                  j.id === jobOrRow?.id ||
+                  (jobOrRow?.job_no && String(j.job_no) === String(jobOrRow.job_no))
+              );
+              if (matched) setSelectedJob(matched);
+              else if (jobOrRow?.id) setSelectedJob(jobOrRow);
+              setActiveTab(targetTab);
+            }}
+          />
         )}
 
         {/* TAB 1: FLOOR EXECUTION */}
@@ -626,7 +796,10 @@ export const ProductionModulePage = () => {
               {jobs.length === 0 ? (
                 <p className="text-xs text-neutral-400 py-6 text-center">No data</p>
               ) : (
-                jobs.map((j) => (
+                jobs.map((j) => {
+                  const jTarget = deriveTargetReadyDate(j);
+                  const jDue = getStageDueStatus(jTarget, j.status === 'COMPLETED');
+                  return (
                   <button
                     key={j.id}
                     type="button"
@@ -639,11 +812,25 @@ export const ProductionModulePage = () => {
                       <span className="font-mono">#{formatJobNo(j.job_no)}</span>
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700">{j.status}</span>
                     </div>
-                    <div className="text-[11px] text-neutral-500 mt-0.5">
-                      {j.sku} • {getClientDisplay(j)} • {j.job_pcs} pcs
+                    <div className="text-[11px] text-neutral-500 mt-0.5 flex flex-wrap items-center justify-between gap-1">
+                      <span>{j.sku} • {getClientDisplay(j)} • {j.job_pcs} pcs</span>
+                      {jDue.dueDate && (
+                        <span
+                          className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                            jDue.isOverdue
+                              ? 'bg-rose-100 text-rose-800 font-semibold'
+                              : jDue.isDueToday
+                                ? 'bg-amber-100 text-amber-900 font-semibold'
+                                : 'bg-neutral-100 text-neutral-600'
+                          }`}
+                        >
+                          Ready: {jDue.dueDate}
+                        </span>
+                      )}
                     </div>
                   </button>
-                ))
+                  );
+                })
               )}
             </div>
 
@@ -671,12 +858,39 @@ export const ProductionModulePage = () => {
                               </div>
                             )}
                             <div>
-                              <h3 className="text-sm font-semibold text-neutral-900">
-                                {formatJobNo(selectedJob.job_no)} • {selectedJob.item_name || selectedJob.sku}
+                              <h3 className="text-sm font-semibold text-neutral-900 flex flex-wrap items-center gap-2">
+                                <span>{formatJobNo(selectedJob.job_no)} • {selectedJob.item_name || selectedJob.sku}</span>
+                                {(selectedJob.repair_flag || selectedJob.is_repair) && (
+                                  <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-semibold">
+                                    Repair{Number(selectedJob.repair_cycle || 0) > 0 ? ` C${selectedJob.repair_cycle}` : ''}
+                                  </span>
+                                )}
                               </h3>
                               <p className="text-xs text-neutral-500">
                                 Order: {selectedJob.order_no} • Client: {getClientDisplay(selectedJob)} • {selectedJob.metal} ({selectedJob.color})
                               </p>
+                              {(() => {
+                                const targetReady = deriveTargetReadyDate(selectedJob);
+                                const targetState = getStageDueStatus(targetReady, selectedJob.status === 'COMPLETED');
+                                if (!targetState.dueDate) return null;
+                                return (
+                                  <span
+                                    className={`inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md text-[10px] font-mono border ${
+                                      targetState.isOverdue
+                                        ? 'bg-rose-50 text-rose-800 border-rose-300 font-semibold'
+                                        : targetState.isDueToday
+                                          ? 'bg-amber-50 text-amber-900 border-amber-300 font-semibold'
+                                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    }`}
+                                  >
+                                    <Calendar className="w-3 h-3" />
+                                    <span>
+                                      Target Ready: {targetState.dueDate}
+                                      {targetState.isOverdue ? ' (OVERDUE)' : ''}
+                                    </span>
+                                  </span>
+                                );
+                              })()}
                               <AuditBadge variant="inline" record={selectedJob} className="mt-1" />
                             </div>
                           </div>
@@ -710,31 +924,120 @@ export const ProductionModulePage = () => {
                         Math.max(0, seq.length - 1)
                       );
                       const currentDefinedProcess = seq[curIdx] || null;
+                      const jobStageList =
+                        Array.isArray(selectedJob.stage_schedule) && selectedJob.stage_schedule.length > 0
+                          ? selectedJob.stage_schedule
+                          : Array.isArray(selectedJob.stages)
+                          ? selectedJob.stages
+                          : [];
+                      const activeStageObj = jobStageList.find(
+                        (s) => String(s.process_code) === String(currentDefinedProcess)
+                      );
+                      const currentDueIso = currentDefinedProcess
+                        ? resolveStageDueDate(selectedJob, currentDefinedProcess)
+                        : '';
+                      const currentDueState = getStageDueStatus(
+                        currentDueIso,
+                        selectedJob.status === 'COMPLETED'
+                      );
+
                       return (
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-100">
-                          <div className="flex items-center gap-2 text-xs">
-                            <span className="text-neutral-500">Current Defined Process:</span>
-                            {currentDefinedProcess ? (
-                              <span className="px-3 py-1 rounded-lg bg-amber-700 text-white font-mono text-xs font-semibold">
-                                {currentDefinedProcess}
-                              </span>
-                            ) : (
-                              <span className="text-neutral-400">No process defined</span>
-                            )}
-                            {seq.length > 0 && (
-                              <span className="text-[11px] text-neutral-400">
-                                (Stage {curIdx + 1} of {seq.length})
-                              </span>
-                            )}
+                        <div className="space-y-2 pt-2 border-t border-neutral-100">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="text-neutral-500">Current Defined Process:</span>
+                              {currentDefinedProcess ? (
+                                <span className="px-3 py-1 rounded-lg bg-amber-700 text-white font-mono text-xs font-semibold">
+                                  {currentDefinedProcess}
+                                </span>
+                              ) : (
+                                <span className="text-neutral-400">No process defined</span>
+                              )}
+                              {currentDueState.dueDate && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
+                                    currentDueState.isOverdue
+                                      ? 'bg-rose-50 text-rose-800 border-rose-300 font-semibold'
+                                      : currentDueState.isDueToday
+                                        ? 'bg-amber-50 text-amber-900 border-amber-300 font-semibold'
+                                        : 'bg-neutral-50 text-neutral-700 border-neutral-200'
+                                  }`}
+                                >
+                                  {currentDueState.isOverdue ? (
+                                    <AlertTriangle className="w-3 h-3 text-rose-700" />
+                                  ) : (
+                                    <Calendar className="w-3 h-3 text-neutral-500" />
+                                  )}
+                                  <span>{currentDueState.label}</span>
+                                </span>
+                              )}
+                              {activeStageObj?.process_remark && (
+                                <span className="px-2 py-0.5 rounded-lg bg-neutral-100 border border-neutral-200 text-neutral-700 text-[11px]">
+                                  Note: {activeStageObj.process_remark}
+                                </span>
+                              )}
+                              {seq.length > 0 && (
+                                <span className="text-[11px] text-neutral-400">
+                                  (Stage {curIdx + 1} of {seq.length})
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {canUpdateJob && (
+                                <button
+                                  type="button"
+                                  onClick={() => openProcessDefModal(selectedJob)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3 h-3" /> Edit Due Dates
+                                </button>
+                              )}
+                              {currentDefinedProcess && (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveProcessCode(currentDefinedProcess)}
+                                  className="px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
+                                >
+                                  Open {currentDefinedProcess} Console
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          {currentDefinedProcess && (
-                            <button
-                              type="button"
-                              onClick={() => setActiveProcessCode(currentDefinedProcess)}
-                              className="px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium cursor-pointer"
-                            >
-                              Open {currentDefinedProcess} Console
-                            </button>
+
+                          {seq.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {seq.map((code, sIdx) => {
+                                const isDone = selectedJob.status === 'COMPLETED' || sIdx < curIdx;
+                                const isCurrent = selectedJob.status !== 'COMPLETED' && sIdx === curIdx;
+                                const stageObj = jobStageList.find(
+                                  (s) => String(s.process_code) === String(code)
+                                );
+                                const dueIso = resolveStageDueDate(selectedJob, code);
+                                const dState = getStageDueStatus(dueIso, isDone);
+                                return (
+                                  <div
+                                    key={`${code}-${sIdx}`}
+                                    title={stageObj?.process_remark ? `${code}: ${stageObj.process_remark}` : code}
+                                    className={`px-2 py-1 rounded-lg border text-[10px] font-mono inline-flex items-center gap-1.5 ${
+                                      dState.isOverdue
+                                        ? 'bg-rose-50 border-rose-300 text-rose-800'
+                                        : isCurrent
+                                          ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                          : isDone
+                                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                            : 'bg-neutral-50 border-neutral-200 text-neutral-600'
+                                    }`}
+                                  >
+                                    <span className="font-semibold">{code}</span>
+                                    {dState.dueDate && (
+                                      <span className={dState.isOverdue ? 'font-bold underline' : 'opacity-80'}>
+                                        P:{dState.dueDate}{dState.isOverdue ? '!' : ''}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           )}
                         </div>
                       );
@@ -1057,6 +1360,7 @@ export const ProductionModulePage = () => {
             canCreate={canTab('costing', 'create')}
             canUpdate={canTab('costing', 'update')}
             canDelete={canTab('costing', 'delete')}
+            refreshTrigger={bomRefreshTick + tabSyncTick}
             onInventoryPosted={loadAll}
           />
         )}
@@ -1066,6 +1370,7 @@ export const ProductionModulePage = () => {
           const filteredReg = registerRows.filter((r) => {
             if (registerPreset === 'WIP' && r.stage_status !== 'WIP') return false;
             if (registerPreset === 'PENDING' && r.stage_status !== 'PENDING') return false;
+            if (registerPreset === 'OVERDUE' && !(r.is_overdue && r.stage_status !== 'COMPLETED')) return false;
             if (registerPreset === 'ISSUE' && r.issue_voucher === '—') return false;
             if (registerPreset === 'RETURN' && r.return_voucher === '—') return false;
             if (registerPreset === 'QC' && r.qc_status === 'PENDING') return false;
@@ -1078,6 +1383,8 @@ export const ProductionModulePage = () => {
                 (r.client_code || '').toLowerCase().includes(q) ||
                 (canShowNames && (r.client_name || '').toLowerCase().includes(q)) ||
                 (r.process_code || '').toLowerCase().includes(q) ||
+                (r.p_date || r.stage_due_date || '').toLowerCase().includes(q) ||
+                (r.target_ready_date || '').toLowerCase().includes(q) ||
                 (r.worker_name || '').toLowerCase().includes(q);
               if (!hit) return false;
             }
@@ -1085,11 +1392,13 @@ export const ProductionModulePage = () => {
           });
 
           const exportRegCsv = () => {
-            const headers = ['Job No', 'Order No', 'Client', 'SKU', 'Process', 'Status', 'Worker', 'Issue Voucher', 'Return Voucher', 'Iss Wt', 'Ret Wt', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'QC', ...AUDIT_CSV_HEADERS];
+            const headers = ['Job No', 'Order No', 'Client', 'SKU', 'Process', 'P-Date', 'Target Ready', 'Overdue', 'Stage Remark', 'Status', 'Worker', 'Issue Voucher', 'Return Voucher', 'Iss Wt', 'Ret Wt', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'QC', ...AUDIT_CSV_HEADERS];
             const csv = [
               headers.join(','),
               ...filteredReg.map((r) => [
-                formatJobNo(r.job_no), r.order_no, `"${getClientDisplay(r)}"`, r.sku, r.process_code, r.stage_status,
+                formatJobNo(r.job_no), r.order_no, `"${getClientDisplay(r)}"`, r.sku, r.process_code,
+                r.p_date || r.stage_due_date || '', r.target_ready_date || '', r.is_overdue ? 'YES' : 'NO',
+                `"${String(r.process_remark || '').replace(/"/g, '""')}"`, r.stage_status,
                 `"${r.worker_name}"`, r.issue_voucher, r.return_voucher, r.iss_gross_wt, r.ret_gross_wt,
                 r.scrap_wt, r.dust_wt, r.loss_wt, r.loss_pct, r.qc_status,
                 ...getAuditCsvValues(r).map((v) => `"${String(v).replace(/"/g, '""')}"`),
@@ -1112,6 +1421,7 @@ export const ProductionModulePage = () => {
                     { id: 'ALL', label: 'All Rows' },
                     { id: 'WIP', label: 'WIP Register' },
                     { id: 'PENDING', label: 'Pending Register' },
+                    { id: 'OVERDUE', label: 'Overdue P-Date' },
                     { id: 'ISSUE', label: 'Issue Register' },
                     { id: 'RETURN', label: 'Return / Performance' },
                     { id: 'QC', label: 'QC Confirmation' },
@@ -1154,6 +1464,8 @@ export const ProductionModulePage = () => {
                       <th className="py-2.5 px-3">SKU</th>
                       <th className="py-2.5 px-3">Client</th>
                       <th className="py-2.5 px-3">Process</th>
+                      <th className="py-2.5 px-3">P-Date</th>
+                      <th className="py-2.5 px-3">Target Ready</th>
                       <th className="py-2.5 px-3">Status</th>
                       <th className="py-2.5 px-3">Worker</th>
                       <th className="py-2.5 px-3">Issue Vch</th>
@@ -1168,14 +1480,42 @@ export const ProductionModulePage = () => {
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
                     {filteredReg.length === 0 ? (
-                      <tr><td colSpan={14} className="py-10 text-center text-neutral-400">No record</td></tr>
+                      <tr><td colSpan={16} className="py-10 text-center text-neutral-400">No record</td></tr>
                     ) : (
-                      filteredReg.map((r) => (
-                        <tr key={r.row_id} className="hover:bg-neutral-50/70">
+                      filteredReg.map((r) => {
+                        const pDateVal = r.p_date || r.stage_due_date || null;
+                        const pState = getStageDueStatus(pDateVal, r.stage_status === 'COMPLETED');
+                        return (
+                        <tr key={r.row_id} className={pState.isOverdue ? 'bg-rose-50/45 hover:bg-rose-50/70' : 'hover:bg-neutral-50/70'}>
                           <td className="py-2 px-3 font-mono font-semibold text-amber-800">{formatJobNo(r.job_no)}</td>
                           <td className="py-2 px-3 font-mono">{r.sku}</td>
                           <td className="py-2 px-3 font-mono">{getClientDisplay(r)}</td>
-                          <td className="py-2 px-3 font-mono font-semibold">{r.process_code}</td>
+                          <td className="py-2 px-3">
+                            <div className="font-mono font-semibold">{r.process_code}</div>
+                            {r.process_remark && (
+                              <div className="text-[10px] text-neutral-500 max-w-[140px] truncate" title={r.process_remark}>
+                                {r.process_remark}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 font-mono">
+                            {pState.dueDate ? (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  pState.isOverdue
+                                    ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                    : pState.isDueToday
+                                      ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                                      : 'bg-neutral-100 text-neutral-700'
+                                }`}
+                              >
+                                {pState.dueDate}{pState.isOverdue ? ' OVERDUE' : ''}
+                              </span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-neutral-700">{r.target_ready_date || '—'}</td>
                           <td className="py-2 px-3">{r.stage_status}</td>
                           <td className="py-2 px-3">{r.worker_name}</td>
                           <td className="py-2 px-3 font-mono">{r.issue_voucher}</td>
@@ -1187,7 +1527,8 @@ export const ProductionModulePage = () => {
                           <td className="py-2 px-3">{r.qc_status}</td>
                           <td className="py-2 px-3"><AuditBadge variant="table" record={r} /></td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1198,185 +1539,43 @@ export const ProductionModulePage = () => {
 
         {/* TAB 2: JOB DEFINITION & REGISTER */}
         {activeTab === 'jobs' && (
-          <div className="space-y-4">
-            {pendingOrderItems.length > 0 && (
-              <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
-                <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">
-                  Pending Orders Ready for Job Assignment ({pendingOrderItems.length})
-                </div>
-                <div className="divide-y divide-neutral-100 text-xs">
-                  {pendingOrderItems.map((oi) => {
-                    const bomExists = Boolean(findActiveBomForSku(oi.sku));
-                    return (
-                      <div key={oi.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <span className="font-mono font-semibold text-neutral-900">{oi.sku}</span>
-                          <span className="ml-2 text-neutral-700">{oi.item_name}</span>
-                          <span className="ml-2 text-neutral-400">
-                            • {oi.metal} {oi.fineness} • Pending: {Number(oi.pcs) - Number(oi.assigned_pcs || 0)} pcs
-                          </span>
-                          {!bomExists && (
-                            <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium">
-                              BOM Required
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {!bomExists && canCreateBom && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSkuBomModal({
-                                  open: true,
-                                  initialBom: {
-                                    sku: oi.sku || '',
-                                    item_name: oi.item_name || '',
-                                    metal: oi.metal || 'Gold',
-                                    fineness: oi.fineness || '22K (916)',
-                                    color: oi.color || 'Yellow',
-                                    size: oi.size || '',
-                                    gross_wt: oi.gross_wt ?? '',
-                                    net_wt: oi.net_wt ?? '',
-                                  },
-                                })
-                              }
-                              className="px-3 py-1.5 bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 rounded-lg font-medium cursor-pointer"
-                            >
-                              + Create SKU &amp; BOM
-                            </button>
-                          )}
-                          {canCreateJob && (
-                            <button
-                              type="button"
-                              disabled={!bomExists}
-                              onClick={() => openAssignModal(oi)}
-                              title={!bomExists ? 'Create active SKU & BOM first' : 'Assign Job Card'}
-                              className="px-3 py-1.5 bg-amber-700 text-white rounded-lg font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                            >
-                              Assign Job Card
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-neutral-100 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-neutral-900">Job Definition Register</h2>
-                  <p className="text-[11px] text-neutral-500 mt-0.5">
-                    Next auto-assigned numeric Job #: <strong className="font-mono text-amber-800">{jobSeqConfig.next_job_number}</strong>
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {canUpdateJob && (
-                    <form onSubmit={handleSaveJobSequence} className="inline-flex items-center gap-1.5 bg-neutral-50 border border-neutral-200 rounded-xl px-2.5 py-1">
-                      <label className="text-[11px] font-medium text-neutral-600 whitespace-nowrap">Start Job From:</label>
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        value={startJobFromInput}
-                        onChange={(e) => setStartJobFromInput(e.target.value)}
-                        className="w-20 px-2 py-1 text-xs font-mono bg-white border border-neutral-200 rounded-lg focus:outline-none focus:border-amber-700"
-                      />
-                      <button
-                        type="submit"
-                        disabled={savingSeq}
-                        className="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer disabled:opacity-50"
-                      >
-                        {savingSeq ? '...' : 'Save'}
-                      </button>
-                    </form>
-                  )}
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      placeholder="Search job, order, SKU..."
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      className="pl-8 pr-3 py-1.5 text-xs border border-neutral-200 rounded-lg"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={exportJobsCsv}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-neutral-900 text-white text-xs font-medium rounded-lg cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" /> CSV
-                  </button>
-                </div>
-              </div>
-              {seqFeedback && (
-                <div
-                  className={`px-5 py-2.5 text-xs border-b ${
-                    seqFeedback.type === 'error'
-                      ? 'bg-rose-50 border-rose-200 text-rose-800'
-                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  }`}
-                >
-                  {seqFeedback.text}
-                </div>
-              )}
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap">
-                  <thead>
-                    <tr className="bg-neutral-50 border-b border-neutral-200 font-semibold text-neutral-500 uppercase">
-                      <th className="py-2.5 px-3">Date</th>
-                      <th className="py-2.5 px-3">Job No</th>
-                      <th className="py-2.5 px-3">Repair</th>
-                      <th className="py-2.5 px-3">Process</th>
-                      <th className="py-2.5 px-3">Order No</th>
-                      <th className="py-2.5 px-3">Client</th>
-                      <th className="py-2.5 px-3">SKU</th>
-                      <th className="py-2.5 px-3">Item</th>
-                      <th className="py-2.5 px-3">Metal</th>
-                      <th className="py-2.5 px-3 text-right">Ord Pcs</th>
-                      <th className="py-2.5 px-3 text-right">Job Pcs</th>
-                      <th className="py-2.5 px-3 text-right">Gross Wt</th>
-                      <th className="py-2.5 px-3 text-right">Net Wt</th>
-                      <th className="py-2.5 px-3">JLot No</th>
-                      <th className="py-2.5 px-3">Audit</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-neutral-100">
-                    {filteredJobs.length === 0 ? (
-                      <tr>
-                        <td colSpan={15} className="py-10 text-center text-neutral-400">
-                          No record
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredJobs.map((j) => (
-                      <tr key={j.id} className="hover:bg-neutral-50/70">
-                        <td className="py-2.5 px-3">{new Date(j.created_at).toLocaleDateString()}</td>
-                        <td className="py-2.5 px-3 font-mono font-semibold text-amber-800">{formatJobNo(j.job_no)}</td>
-                        <td className="py-2.5 px-3">{j.is_repair ? 'Yes' : 'No'}</td>
-                        <td className="py-2.5 px-3 font-mono">{(j.process_sequence || []).join(' → ')}</td>
-                        <td className="py-2.5 px-3 font-mono">{j.order_no}</td>
-                        <td className="py-2.5 px-3 font-mono">{getClientDisplay(j)}</td>
-                        <td className="py-2.5 px-3 font-mono">{j.sku}</td>
-                        <td className="py-2.5 px-3">{j.item_name}</td>
-                        <td className="py-2.5 px-3">{j.metal}</td>
-                        <td className="py-2.5 px-3 text-right">{j.ord_pcs}</td>
-                        <td className="py-2.5 px-3 text-right font-semibold">{j.job_pcs}</td>
-                        <td className="py-2.5 px-3 text-right font-mono">{j.gross_wt}g</td>
-                        <td className="py-2.5 px-3 text-right font-mono">{j.net_wt}g</td>
-                        <td className="py-2.5 px-3 font-mono">{j.jlot_no || '—'}</td>
-                        <td className="py-2.5 px-3"><AuditBadge variant="table" record={j} /></td>
-                      </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+          <JobDefinitionPanel
+            activeShop={activeShop}
+            currentUser={user}
+            canRevealNames={canShowNames}
+            canCreate={canCreateJob}
+            canUpdate={canUpdateJob}
+            canDelete={canDeleteJob}
+            canPrint={canPrintJobs}
+            canCreateBom={canCreateBom}
+            refreshTrigger={bomRefreshTick + tabSyncTick}
+            onOpenSkuBomModal={(oi) =>
+              setSkuBomModal({
+                open: true,
+                initialBom: {
+                  sku: oi.sku || '',
+                  item_name: oi.item_name || '',
+                  metal: oi.metal || 'Gold',
+                  fineness: oi.fineness || '22K (916)',
+                  color: oi.color || 'Yellow',
+                  size: oi.size || '',
+                  gross_wt: oi.gross_wt ?? '',
+                  net_wt: oi.net_wt ?? '',
+                },
+              })
+            }
+            onJobChanged={loadAll}
+            onJumpToJob={(jobOrRow, targetTab = 'floor') => {
+              const matched = jobs.find(
+                (j) =>
+                  j.id === jobOrRow?.id ||
+                  (jobOrRow?.job_no && String(j.job_no) === String(jobOrRow.job_no))
+              );
+              if (matched) setSelectedJob(matched);
+              else if (jobOrRow?.id) setSelectedJob(jobOrRow);
+              setActiveTab(targetTab);
+            }}
+          />
         )}
 
         {/* TAB 3: ORDERS */}
@@ -1879,8 +2078,8 @@ export const ProductionModulePage = () => {
                   <span>Repair Job</span>
                 </label>
               </div>
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1.5">Select Process Sequence</label>
+              <div className="space-y-2">
+                <label className="block font-medium text-neutral-700">Job Process Definition (Select Stages &amp; Set Due Dates)</label>
                 <div className="flex flex-wrap gap-1.5">
                   {processes.map((pr) => {
                     const active = jobForm.process_sequence.includes(pr.code);
@@ -1905,6 +2104,49 @@ export const ProductionModulePage = () => {
                     );
                   })}
                 </div>
+                {jobForm.process_sequence.length > 0 && (
+                  <div className="border border-neutral-200 rounded-xl overflow-hidden max-h-48 overflow-y-auto">
+                    <table className="w-full text-left text-[11px] border-collapse">
+                      <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-500 uppercase">
+                        <tr>
+                          <th className="py-1.5 px-2.5 w-8">#</th>
+                          <th className="py-1.5 px-2.5">Stage</th>
+                          <th className="py-1.5 px-2.5">Stage Due Date</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-100">
+                        {jobForm.process_sequence.map((code, sIdx) => {
+                          const pInfo = processes.find((p) => p.code === code);
+                          return (
+                            <tr key={code}>
+                              <td className="py-1.5 px-2.5 font-mono text-neutral-400">{sIdx + 1}</td>
+                              <td className="py-1.5 px-2.5 font-medium text-neutral-800">
+                                <span className="font-mono text-amber-800">{code}</span>
+                                {pInfo?.name ? <span className="text-neutral-500 ml-1.5">— {pInfo.name}</span> : null}
+                              </td>
+                              <td className="py-1.5 px-2.5">
+                                <input
+                                  type="date"
+                                  value={jobForm.process_due_dates?.[code] || ''}
+                                  onChange={(e) =>
+                                    setJobForm((prev) => ({
+                                      ...prev,
+                                      process_due_dates: {
+                                        ...(prev.process_due_dates || {}),
+                                        [code]: e.target.value,
+                                      },
+                                    }))
+                                  }
+                                  className="px-2 py-1 border border-neutral-200 rounded-lg text-[11px] bg-white font-mono"
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
               <button
                 type="submit"
@@ -1916,6 +2158,319 @@ export const ProductionModulePage = () => {
             </form>
           </div>
         </div>
+        );
+      })()}
+
+      {/* Job Process Definition (Stage Sequence + Due Dates) Modal */}
+      {processDefJob && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-4 text-xs shadow-xl">
+            <div className="flex items-center justify-between pb-2 border-b border-neutral-100">
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-900">
+                  Job Process Definition — {formatJobNo(processDefJob.job_no)} ({processDefJob.sku})
+                </h3>
+                <p className="text-[11px] text-neutral-500 mt-0.5">
+                  Configure workshop stages and target Due Date per stage row.
+                </p>
+              </div>
+              <button type="button" onClick={() => setProcessDefJob(null)} className="p-1 text-neutral-400 hover:text-neutral-800 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {processDefError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                {processDefError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveProcessDef} className="space-y-3">
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1.5">Toggle Stages</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {processes.map((pr) => {
+                    const active = processDefSequence.includes(pr.code);
+                    return (
+                      <button
+                        key={pr.code}
+                        type="button"
+                        onClick={() =>
+                          setProcessDefSequence((prev) =>
+                            active ? prev.filter((c) => c !== pr.code) : [...prev, pr.code]
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-lg font-mono border cursor-pointer ${
+                          active ? 'bg-amber-700 text-white border-amber-700' : 'bg-neutral-50 text-neutral-600 border-neutral-200'
+                        }`}
+                      >
+                        {pr.code}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="border border-neutral-200 rounded-xl overflow-hidden max-h-60 overflow-y-auto">
+                <table className="w-full text-left text-[11px] border-collapse">
+                  <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-500 uppercase">
+                    <tr>
+                      <th className="py-2 px-3 w-8">#</th>
+                      <th className="py-2 px-3">Process Stage</th>
+                      <th className="py-2 px-3">Due Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-100">
+                    {processDefSequence.length === 0 ? (
+                      <tr>
+                        <td colSpan={3} className="py-5 text-center text-neutral-400">Select at least one process stage above.</td>
+                      </tr>
+                    ) : (
+                      processDefSequence.map((code, sIdx) => {
+                        const pInfo = processes.find((p) => p.code === code);
+                        return (
+                          <tr key={code}>
+                            <td className="py-2 px-3 font-mono text-neutral-400">{sIdx + 1}</td>
+                            <td className="py-2 px-3 font-medium text-neutral-800">
+                              <span className="font-mono text-amber-800">{code}</span>
+                              {pInfo?.name ? <span className="text-neutral-500 ml-1.5">— {pInfo.name}</span> : null}
+                            </td>
+                            <td className="py-2 px-3">
+                              <input
+                                type="date"
+                                value={processDefDueDates?.[code] || ''}
+                                onChange={(e) =>
+                                  setProcessDefDueDates((prev) => ({ ...prev, [code]: e.target.value }))
+                                }
+                                className="px-2 py-1 border border-neutral-200 rounded-lg bg-white font-mono text-[11px]"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setProcessDefJob(null)}
+                  className="px-3.5 py-2 rounded-xl border border-neutral-200 text-neutral-600 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={processDefSaving || processDefSequence.length === 0}
+                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {processDefSaving ? 'Saving...' : 'Save Process Definition'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Repair From Stock Modal (Reuses Existing Original Job #) */}
+      {repairModalOpen && (() => {
+        const selectedRepItem =
+          repairableStockItems.find((s) => s.inventory_item_id === repairForm.inventory_item_id) || null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-4 text-xs shadow-xl">
+              <div className="flex items-center justify-between pb-2 border-b border-neutral-100">
+                <div>
+                  <h3 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
+                    <RotateCcw className="w-4 h-4 text-rose-700" />
+                    <span>Repair from Stock (Reuse Original Job #)</span>
+                  </h3>
+                  <p className="text-[11px] text-neutral-500 mt-0.5">
+                    Moves finished jewellery posted via Costing back into production while preserving its original Job #.
+                  </p>
+                </div>
+                <button type="button" onClick={() => setRepairModalOpen(false)} className="p-1 text-neutral-400 hover:text-neutral-800 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {repairError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                  {repairError}
+                </div>
+              )}
+
+              {repairableStockItems.length === 0 ? (
+                <div className="py-8 text-center text-neutral-500 space-y-1 border border-dashed border-neutral-200 rounded-xl">
+                  <p className="font-medium text-neutral-700">No costed Jewellery inventory items available for repair.</p>
+                  <p className="text-[11px] text-neutral-400">
+                    Post a Ready Jewellery Costing voucher to Inventory first before initiating Repair from Stock.
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={handleCreateRepairFromStock} className="space-y-3">
+                  <div>
+                    <label className="block font-medium text-neutral-700 mb-1">Select Costed Inventory Item *</label>
+                    <select
+                      value={repairForm.inventory_item_id}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        const match = repairableStockItems.find((s) => s.inventory_item_id === nextId);
+                        const initSeq =
+                          match && Array.isArray(match.process_sequence) && match.process_sequence.length > 0
+                            ? match.process_sequence
+                            : processes.filter((p) => p.is_active).slice(0, 5).map((p) => p.code);
+                        setRepairForm({
+                          inventory_item_id: nextId,
+                          qty: '1',
+                          reason: '',
+                          process_sequence: initSeq,
+                          process_due_dates: {},
+                        });
+                        setRepairError('');
+                      }}
+                      className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
+                    >
+                      {repairableStockItems.map((it) => (
+                        <option key={it.inventory_item_id} value={it.inventory_item_id}>
+                          {it.sku} — {it.name} ({it.vault_location} • Avail: {it.available_stock} • Orig Job {formatJobNo(it.original_job_no)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {selectedRepItem && (
+                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] text-amber-900 font-semibold">
+                          Reused Original Job #: <span className="font-mono text-sm">{formatJobNo(selectedRepItem.original_job_no)}</span>
+                        </div>
+                        <div className="text-[10px] text-amber-800">
+                          Source: {selectedRepItem.origin_ref || 'COSTING'} • Next Cycle: C{(selectedRepItem.repair_cycle || 0) + 1} • Available Stock: {selectedRepItem.available_stock}
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                        No New Job # Created
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block font-medium text-neutral-700 mb-1">
+                        Repair Qty {selectedRepItem ? `(Max ${selectedRepItem.available_stock})` : ''} *
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max={selectedRepItem ? selectedRepItem.available_stock : undefined}
+                        step="1"
+                        required
+                        value={repairForm.qty}
+                        onChange={(e) => setRepairForm((p) => ({ ...p, qty: e.target.value }))}
+                        className="w-full px-3 py-2 border border-neutral-200 rounded-xl font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-neutral-700 mb-1">Repair Instructions / Reason</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Prong tightening, rhodium re-polish..."
+                        value={repairForm.reason}
+                        onChange={(e) => setRepairForm((p) => ({ ...p, reason: e.target.value }))}
+                        className="w-full px-3 py-2 border border-neutral-200 rounded-xl"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block font-medium text-neutral-700">Repair Stages &amp; Due Dates</label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {processes.map((pr) => {
+                        const active = (repairForm.process_sequence || []).includes(pr.code);
+                        return (
+                          <button
+                            key={pr.code}
+                            type="button"
+                            onClick={() =>
+                              setRepairForm((p) => ({
+                                ...p,
+                                process_sequence: active
+                                  ? p.process_sequence.filter((c) => c !== pr.code)
+                                  : [...p.process_sequence, pr.code],
+                              }))
+                            }
+                            className={`px-2.5 py-1 rounded-lg font-mono border cursor-pointer ${
+                              active ? 'bg-amber-700 text-white border-amber-700' : 'bg-neutral-50 text-neutral-600 border-neutral-200'
+                            }`}
+                          >
+                            {pr.code}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {(repairForm.process_sequence || []).length > 0 && (
+                      <div className="border border-neutral-200 rounded-xl overflow-hidden max-h-40 overflow-y-auto">
+                        <table className="w-full text-left text-[11px] border-collapse">
+                          <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-500 uppercase">
+                            <tr>
+                              <th className="py-1.5 px-2.5 w-8">#</th>
+                              <th className="py-1.5 px-2.5">Stage</th>
+                              <th className="py-1.5 px-2.5">Due Date</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-neutral-100">
+                            {repairForm.process_sequence.map((code, sIdx) => (
+                              <tr key={code}>
+                                <td className="py-1.5 px-2.5 font-mono text-neutral-400">{sIdx + 1}</td>
+                                <td className="py-1.5 px-2.5 font-mono font-semibold text-amber-800">{code}</td>
+                                <td className="py-1.5 px-2.5">
+                                  <input
+                                    type="date"
+                                    value={repairForm.process_due_dates?.[code] || ''}
+                                    onChange={(e) =>
+                                      setRepairForm((p) => ({
+                                        ...p,
+                                        process_due_dates: {
+                                          ...(p.process_due_dates || {}),
+                                          [code]: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    className="px-2 py-1 border border-neutral-200 rounded-lg bg-white font-mono text-[11px]"
+                                  />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setRepairModalOpen(false)}
+                      className="px-3.5 py-2 rounded-xl border border-neutral-200 text-neutral-600 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={repairSaving || !selectedRepItem || (selectedRepItem.available_stock || 0) <= 0}
+                      className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      {repairSaving ? 'Initiating Repair...' : 'Initiate Repair & Deduct Stock'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
         );
       })()}
       <FilePickerModal
@@ -1935,7 +2490,10 @@ export const ProductionModulePage = () => {
         isOpen={skuBomModal.open}
         initialBom={skuBomModal.initialBom}
         onClose={() => setSkuBomModal({ open: false, initialBom: null })}
-        onSaved={() => loadAll()}
+        onSaved={() => {
+          loadAll();
+          setBomRefreshTick((n) => n + 1);
+        }}
       />
     </ModuleShell>
   );

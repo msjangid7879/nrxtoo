@@ -31,9 +31,11 @@ import { FilePickerModal } from '../../components/FilePickerModal.jsx';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
 import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
 import {
+  buildPostedJobIndex,
   computeReadyCostingTotals,
   computeVoucherTotals,
   extractJobCostingLineDefaults,
+  isJobEligibleForCosting,
   isJobPipelineCompleted,
   normalizeCostingJobNo,
 } from '../../utils/costingCalculations.js';
@@ -41,6 +43,7 @@ import { printCostingTag, printCostingVoucher } from '../../utils/printDocument.
 import { PendingJobsPickerModal } from './PendingJobsPickerModal.jsx';
 import { CostingBottomWorkspace } from './CostingBottomWorkspace.jsx';
 import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
+import { formatDateIso, getStageDueStatus } from '../../utils/productionScheduleUtils.js';
 
 const CURRENCY_OPTIONS = ['INR', 'USD', 'AED', 'EUR', 'GBP'];
 
@@ -87,6 +90,7 @@ const normalizeLoadedRow = (raw = {}) => {
     component_bom: Array.isArray(raw.component_bom) ? raw.component_bom : [],
     labour_lines: labourLines,
     sku_images: Array.isArray(raw.sku_images) ? raw.sku_images : [],
+    target_ready_date: formatDateIso(raw.target_ready_date) || null,
   };
 };
 
@@ -115,6 +119,7 @@ export const ReadyCostingPanel = ({
   canCreate = true,
   canUpdate = true,
   canDelete = false,
+  refreshTrigger = 0,
   onInventoryPosted,
 }) => {
   const { user } = useAuth();
@@ -167,15 +172,26 @@ export const ReadyCostingPanel = ({
     loadBootstrap();
   }, []);
 
+  useEffect(() => {
+    if (refreshTrigger > 0) {
+      loadBootstrap(true);
+    }
+  }, [refreshTrigger]);
+
   const notify = (text, type = 'success') => {
     setFeedback({ text, type });
     setTimeout(() => setFeedback(null), 4500);
   };
 
-  const eligibleJobs = useMemo(
-    () => (bootstrap?.eligible_jobs || bootstrap?.jobs || []).filter((j) => isJobPipelineCompleted(j)),
-    [bootstrap]
-  );
+  const eligibleJobs = useMemo(() => {
+    const rawList = bootstrap?.eligible_jobs || bootstrap?.jobs || [];
+    const cycleMap = new Map(rawList.map((j) => [String(j.id), Number(j.repair_cycle || 0)]));
+    const { postedJobIds, postedJobNos } = buildPostedJobIndex(bootstrap?.costings || [], null, {
+      includeDrafts: true,
+      jobRepairCycleMap: cycleMap,
+    });
+    return rawList.filter((j) => isJobEligibleForCosting({ job: j, postedJobIds, postedJobNos }));
+  }, [bootstrap]);
   const boms = bootstrap?.boms || [];
   const suppliers = bootstrap?.suppliers || [];
   const savedVouchers = bootstrap?.vouchers || [];
@@ -316,6 +332,26 @@ export const ReadyCostingPanel = ({
         }),
       });
       if (res.success && res.voucher) {
+        const processedJobIds = new Set(
+          (res.voucher.rows || []).map((r) => String(r.job_id || '')).filter(Boolean)
+        );
+        const processedJobNos = new Set(
+          (res.voucher.rows || []).map((r) => normalizeCostingJobNo(r.job_no).toUpperCase()).filter(Boolean)
+        );
+        if (processedJobIds.size > 0 || processedJobNos.size > 0) {
+          setBootstrap((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  eligible_jobs: (prev.eligible_jobs || []).filter(
+                    (j) =>
+                      !processedJobIds.has(String(j.id || '')) &&
+                      !processedJobNos.has(normalizeCostingJobNo(j.job_no).toUpperCase())
+                  ),
+                }
+              : prev
+          );
+        }
         handleOpenVoucher(res.voucher);
         await loadBootstrap(true);
         if (action === 'POST' && !res.already_posted) {
@@ -710,6 +746,7 @@ export const ReadyCostingPanel = ({
                   <th className="py-2 px-2 w-8 text-center"></th>
                   <th className="py-2 px-2 w-10">SNo</th>
                   <th className="py-2 px-2">Job No</th>
+                  <th className="py-2 px-2">Target Ready</th>
                   <th className="py-2 px-2">SKU</th>
                   <th className="py-2 px-2">Item</th>
                   <th className="py-2 px-2">Collection</th>
@@ -766,6 +803,22 @@ export const ReadyCostingPanel = ({
                       <td className="py-1.5 px-2 font-mono text-neutral-500">{idx + 1}</td>
                       <td className="py-1.5 px-2 font-mono font-semibold text-amber-900 bg-neutral-50/60">
                         {row.job_no || '—'}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono bg-neutral-50/60">
+                        {row.target_ready_date ? (() => {
+                          const ds = getStageDueStatus(row.target_ready_date, Boolean(voucher.inventory_posted));
+                          return (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                ds.isOverdue
+                                  ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                  : 'bg-neutral-100 text-neutral-700'
+                              }`}
+                            >
+                              {ds.dueDate}
+                            </span>
+                          );
+                        })() : '—'}
                       </td>
                       <td className="py-1.5 px-2 font-mono font-semibold text-neutral-900 bg-neutral-50/60">
                         <span className="inline-flex items-center gap-1">
@@ -969,7 +1022,7 @@ export const ReadyCostingPanel = ({
               </tbody>
               <tfoot className="sticky bottom-0 bg-neutral-100 border-t-2 border-neutral-300 font-mono font-semibold text-[11px] text-neutral-900">
                 <tr>
-                  <td colSpan={14} className="py-2 px-3 text-right font-sans text-neutral-600">
+                  <td colSpan={15} className="py-2 px-3 text-right font-sans text-neutral-600">
                     Voucher Totals ({voucherTotals.row_count} jobs)
                   </td>
                   <td className="py-2 px-2 text-right">{voucherTotals.pcs}</td>
@@ -1162,6 +1215,7 @@ export const ReadyCostingPanel = ({
                 <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] text-neutral-500 uppercase">
                   <th className="py-3 px-4">Vr #</th>
                   <th className="py-3 px-3">Date</th>
+                  <th className="py-3 px-3">Target Ready</th>
                   <th className="py-3 px-3">Job Card(s)</th>
                   <th className="py-3 px-3">SKUs</th>
                   <th className="py-3 px-3">Supplier / Associate</th>
@@ -1183,6 +1237,22 @@ export const ReadyCostingPanel = ({
                     <tr key={v.id} className="hover:bg-neutral-50/70">
                       <td className="py-3 px-4 font-mono font-semibold text-neutral-900">COSTING-{v.vr_no}</td>
                       <td className="py-3 px-3 text-neutral-600">{v.vr_date ? String(v.vr_date).slice(0, 10) : '—'}</td>
+                      <td className="py-3 px-3 font-mono text-neutral-700">
+                        {v.target_ready_date ? (() => {
+                          const ts = getStageDueStatus(v.target_ready_date, Boolean(v.inventory_posted));
+                          return (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                ts.isOverdue
+                                  ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                  : 'bg-neutral-100 text-neutral-700'
+                              }`}
+                            >
+                              {ts.dueDate}
+                            </span>
+                          );
+                        })() : '—'}
+                      </td>
                       <td className="py-3 px-3 font-mono text-amber-800">{jobBadges || '—'}</td>
                       <td className="py-3 px-3 font-mono text-neutral-700">{skuBadges || '—'}</td>
                       <td className="py-3 px-3 text-neutral-600">

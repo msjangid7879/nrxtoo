@@ -270,7 +270,12 @@ export const OrdersWorkspacePanel = ({
                   return (
                     <tr key={ord.id} className="hover:bg-neutral-50/70">
                       <td className="py-3 px-4 font-mono font-semibold text-neutral-900">
-                        #{ord.order_no}
+                        <div>#{ord.order_no}</div>
+                        {(ord.catalogue_title || ord.source_catalogue_token) && (
+                          <span className="mt-0.5 inline-block px-1.5 py-0.5 rounded bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-sans font-medium">
+                            Cat: {ord.catalogue_title || ord.source_catalogue_token}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-neutral-600">
                         {ord.order_date ? String(ord.order_date).slice(0, 10) : new Date(ord.created_at).toLocaleDateString('en-IN')}

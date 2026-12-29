@@ -593,7 +593,7 @@ export const MODULE_PERMISSIONS_REGISTRY = [
       { key: 'SALES', label: 'Sales' },
       { key: 'PURCHASES', label: 'Purchase' },
       { key: 'STOCK_AUDIT', label: 'Stock Audit' },
-      { key: 'VAULT_TRANSFERS', label: 'Vault Transfers' },
+      { key: 'VAULT_TRANSFERS', label: 'Location Transfers' },
       { key: 'OLD_GOLD', label: 'Old Gold' },
       { key: 'TOOLS_REG', label: 'Tools Register' },
       { key: 'STONE_REG', label: 'Stone Register' },
@@ -730,6 +730,7 @@ export const MODULE_PERMISSIONS_REGISTRY = [
       { key: 'permissions', label: 'Granular Permissions' },
       { key: 'masters', label: 'Masters Registry' },
       { key: 'accounts', label: 'Account Master' },
+      { key: 'data-migration', label: 'Data Import & Export' },
       { key: 'modules', label: 'Module Visibility' },
     ],
   },
@@ -1258,6 +1259,7 @@ export const normalizeMatrixWithRegistry = (rawMatrix, fallbackRole = 'STAFF', f
           ? null
           : Math.max(0, Number(s.allow_edit_days)),
       allow_data_export: s.allow_data_export !== undefined ? Boolean(s.allow_data_export) : true,
+      allow_data_import: Boolean(s.allow_data_import),
       hide_costing: Boolean(s.hide_costing),
       hide_valuation: Boolean(s.hide_valuation),
     };
@@ -1422,7 +1424,7 @@ export const VOUCHER_PERMISSIONS_REGISTRY = [
   { key: 'APPROVAL_MEMO_OUT', label: 'Outward Client Approval Memo', moduleKey: 'inventory' },
   { key: 'APPROVAL_MEMO_IN', label: 'Inward Vendor Approval Memo', moduleKey: 'inventory' },
   { key: 'STOCK_AUDIT_SESSION', label: 'Stock Audit Session', moduleKey: 'inventory' },
-  { key: 'VAULT_TRANSFER', label: 'Inter-Vault Stock Transfer Voucher', moduleKey: 'inventory' },
+  { key: 'VAULT_TRANSFER', label: 'Location Stock Transfer Voucher', moduleKey: 'inventory' },
   { key: 'PRODUCTION_ORDER', label: 'Jewellery Sales / Production Order', moduleKey: 'production' },
   { key: 'JOB_CARD_ISSUE', label: 'Job Card / NPD Stone & Metal Issue/Return', moduleKey: 'production' },
   { key: 'READY_JEWELLERY_COSTING', label: 'Ready Jewellery Costing Voucher', moduleKey: 'production' },
@@ -1472,7 +1474,7 @@ export const USER_MASTER_MODULE_TREE = [
       { moduleKey: 'inventory', tabKey: 'Tools & Equipment', label: 'Tools & Equipment' },
       { moduleKey: 'inventory', tabKey: 'Metals & Components', label: 'Metals & Components' },
       { moduleKey: 'inventory', tabKey: 'STOCK_AUDIT', label: 'Stock Audit' },
-      { moduleKey: 'inventory', tabKey: 'VAULT_TRANSFERS', label: 'Vault Transfers' },
+      { moduleKey: 'inventory', tabKey: 'VAULT_TRANSFERS', label: 'Location Transfers' },
       { moduleKey: 'inventory', tabKey: 'OLD_GOLD', label: 'Old Gold Bucket' },
       { moduleKey: 'inventory', tabKey: 'TOOLS_REG', label: 'Tools Register' },
       { moduleKey: 'inventory', tabKey: 'STONE_REG', label: 'Stone Register' },
@@ -1608,6 +1610,7 @@ export const USER_MASTER_MODULE_TREE = [
       { moduleKey: 'admin', tabKey: 'permissions', label: 'Granular Permissions' },
       { moduleKey: 'admin', tabKey: 'masters', label: 'Masters Registry' },
       { moduleKey: 'admin', tabKey: 'accounts', label: 'Account Master' },
+      { moduleKey: 'admin', tabKey: 'data-migration', label: 'Data Import & Export' },
       { moduleKey: 'admin', tabKey: 'modules', label: 'Module Visibility & Billing' },
     ],
   },
@@ -1733,6 +1736,7 @@ export const buildNamedPresetMatrix = (presetKey = 'STORE_STAFF') => {
       assigned_locations: [],
       allow_edit_days: null,
       allow_data_export: true,
+      allow_data_import: true,
       hide_costing: false,
       hide_valuation: false,
     };
@@ -1793,6 +1797,7 @@ export const buildNamedPresetMatrix = (presetKey = 'STORE_STAFF') => {
       assigned_locations: [],
       allow_edit_days: 30,
       allow_data_export: true,
+      allow_data_import: false,
       hide_costing: false,
       hide_valuation: false,
     };
@@ -1826,6 +1831,7 @@ export const buildNamedPresetMatrix = (presetKey = 'STORE_STAFF') => {
       assigned_locations: [],
       allow_edit_days: 15,
       allow_data_export: true,
+      allow_data_import: false,
       hide_costing: false,
       hide_valuation: false,
     };
@@ -1861,6 +1867,7 @@ export const buildNamedPresetMatrix = (presetKey = 'STORE_STAFF') => {
       assigned_locations: [],
       allow_edit_days: 3,
       allow_data_export: false,
+      allow_data_import: false,
       hide_costing: true,
       hide_valuation: true,
     };
@@ -1889,6 +1896,7 @@ export const buildNamedPresetMatrix = (presetKey = 'STORE_STAFF') => {
       assigned_locations: [],
       allow_edit_days: 0,
       allow_data_export: false,
+      allow_data_import: false,
       hide_costing: true,
       hide_valuation: true,
     };
@@ -1923,6 +1931,7 @@ export const buildNamedPresetMatrix = (presetKey = 'STORE_STAFF') => {
     assigned_locations: [],
     allow_edit_days: 1,
     allow_data_export: false,
+    allow_data_import: false,
     hide_costing: true,
     hide_valuation: true,
   };
@@ -1937,6 +1946,7 @@ export const getEffectiveSecurityControls = (user) => {
       assigned_locations: [],
       allow_edit_days: 0,
       allow_data_export: false,
+      allow_data_import: false,
       hide_costing: true,
       hide_valuation: true,
       reveal_real_client_name: false,
@@ -1949,6 +1959,7 @@ export const getEffectiveSecurityControls = (user) => {
       assigned_locations: [],
       allow_edit_days: null,
       allow_data_export: true,
+      allow_data_import: true,
       hide_costing: false,
       hide_valuation: false,
       reveal_real_client_name: true,
@@ -1980,6 +1991,10 @@ export const getEffectiveSecurityControls = (user) => {
         : sec.allow_data_export !== undefined
           ? Boolean(sec.allow_data_export)
           : true,
+    allow_data_import:
+      user.allow_data_import !== undefined && user.allow_data_import !== null
+        ? Boolean(user.allow_data_import)
+        : Boolean(sec.allow_data_import),
     hide_costing:
       user.hide_costing !== undefined && user.hide_costing !== null
         ? Boolean(user.hide_costing)
@@ -2031,6 +2046,14 @@ export const checkExportPermission = ({ user, reportKey = null }) => {
     return checkReportPermission({ user, reportKey, action: 'export' });
   }
   return true;
+};
+
+export const checkImportPermission = ({ user }) => {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return true;
+  const controls = getEffectiveSecurityControls(user);
+  if (!controls.allow_data_import) return false;
+  return checkTabPermission({ user, moduleKey: 'admin', tabKey: 'data-migration', action: 'create' });
 };
 
 export const checkVoucherPermission = ({ user, voucherKey, action = 'read' }) => {

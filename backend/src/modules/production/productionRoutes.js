@@ -14,6 +14,8 @@ import {
   upsertSkuBom,
   createProductionOrder,
   createProductionJob,
+  updateJobProcessDefinition,
+  createRepairJobFromStock,
   advanceProductionJob,
   getProductionRegister,
   routeProductionJobWip,
@@ -26,6 +28,12 @@ import {
   listCostings,
   saveOrPostCosting,
 } from './costingController.js';
+import {
+  deleteJobDefinitionVoucher,
+  getJobDefinitionBootstrap,
+  saveJobDefinitionVoucher,
+} from './jobDefinitionController.js';
+import { getProductionDashboardAnalytics } from './pmsDashboardController.js';
 
 const router = Router();
 
@@ -65,6 +73,7 @@ router.use(authGuard);
 router.use(requireProductionModule);
 
 router.get('/overview', requireTabPermission('production', '__ANY_READ__', 'read'), getProductionOverview);
+router.get('/dashboard-analytics', requireTabPermission('production', 'dashboard', 'read'), getProductionDashboardAnalytics);
 router.post(
   '/processes',
   requireAnyTabPermission([
@@ -91,6 +100,15 @@ router.put(
 );
 router.post('/orders', requireTabPermission('production', 'orders', 'create'), createProductionOrder);
 router.post('/jobs', requireTabPermission('production', 'jobs', 'create'), createProductionJob);
+router.put('/jobs/:id/process-definition', requireTabPermission('production', 'jobs', 'update'), updateJobProcessDefinition);
+router.post(
+  '/jobs/repair-from-stock',
+  requireAnyTabPermission([
+    { moduleKey: 'production', tabKey: 'jobs', action: 'create' },
+    { moduleKey: 'production', tabKey: 'jobs', action: 'update' },
+  ]),
+  createRepairJobFromStock
+);
 router.post(
   '/jobs/:id/advance',
   requireAnyTabPermission([
@@ -101,6 +119,10 @@ router.post(
 );
 router.post('/jobs/:id/wip-route', requireTabPermission('production', 'floor', 'update'), routeProductionJobWip);
 router.put('/job-sequence', requireTabPermission('production', 'jobs', 'update'), updateJobNumberSequence);
+router.get('/job-definition/bootstrap', requireTabPermission('production', 'jobs', 'read'), getJobDefinitionBootstrap);
+router.post('/job-definition/vouchers', requireTabPermission('production', 'jobs', 'create'), saveJobDefinitionVoucher);
+router.put('/job-definition/vouchers/:id', requireTabPermission('production', 'jobs', 'update'), saveJobDefinitionVoucher);
+router.delete('/job-definition/vouchers/:id', requireTabPermission('production', 'jobs', 'delete'), deleteJobDefinitionVoucher);
 router.post('/loss-refinery', requireTabPermission('production', 'floor', 'create'), recordLossOrRefineryRecovery);
 router.get('/register', requireTabPermission('production', 'registers', 'read'), getProductionRegister);
 

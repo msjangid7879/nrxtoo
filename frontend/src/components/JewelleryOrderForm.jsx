@@ -517,12 +517,16 @@ export const JewelleryOrderForm = ({
       });
     });
 
+    const firstCat = cartList.find((ci) => ci.catalogue_id || ci.source_catalogue_token);
     setHeader((h) => ({
       ...h,
       order_type: 'Client Order',
       client_id: String(cust.id),
       client_code: cust.client_code || '',
       client_name: cust.full_name || cust.client_name || '',
+      catalogue_id: firstCat?.catalogue_id || h.catalogue_id || null,
+      source_catalogue_token: firstCat?.source_catalogue_token || h.source_catalogue_token || null,
+      catalogue_title: firstCat?.catalogue_title || h.catalogue_title || null,
     }));
 
     setItems((prev) => {

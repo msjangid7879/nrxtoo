@@ -16,6 +16,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useRevealClientNames } from '../../hooks/usePermission.js';
 import { printDocument } from '../../utils/printDocument.js';
 import { formatJobNo } from '../../utils/jobNumber.js';
+import { deriveTargetReadyDate, getStageDueStatus, resolveStageDueDate } from '../../utils/productionScheduleUtils.js';
 import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
 
 export const JobStatusPanel = ({
@@ -155,10 +156,31 @@ export const JobStatusPanel = ({
       const lossPct = issGross > 0 ? Number(((lossWt / issGross) * 100).toFixed(2)) : 0;
       const labourRate = Number(retV?.labour_rate || procDef.default_labour_rate || 0);
       const labourAmt = Number(retV?.labour_amt || 0);
+      const isStageCompleted =
+        String(activeJob.status || '').toUpperCase() === 'COMPLETED' ||
+        idx < Number(activeJob.current_process_idx || 0);
+      const stageList =
+        Array.isArray(activeJob.stage_schedule) && activeJob.stage_schedule.length > 0
+          ? activeJob.stage_schedule
+          : Array.isArray(activeJob.stages)
+          ? activeJob.stages
+          : [];
+      const stageObj = stageList.find(
+        (s) => String(s.process_code) === String(code)
+      );
+      const stageRemark = stageObj?.process_remark || '';
+      const stageDueIso = resolveStageDueDate(activeJob, code);
+      const dueState = getStageDueStatus(stageDueIso, isStageCompleted);
 
       return {
         sno: idx + 1,
         code,
+        stageRemark,
+        stageDueDate: dueState.dueDate,
+        stageDueLabel: dueState.label,
+        isOverdue: dueState.isOverdue,
+        isDueToday: dueState.isDueToday,
+        isStageCompleted,
         worker: retV?.worker_name || issV?.worker_name || '—',
         issDate: issV ? new Date(issV.created_at).toLocaleDateString() : '—',
         issTime: issV ? new Date(issV.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—',
@@ -238,11 +260,12 @@ export const JobStatusPanel = ({
   }, [materials, ledgerTab]);
 
   const exportMatrixCsv = () => {
-    const headers = ['P.SNo', 'JobNo', 'Process', 'Worker', 'Iss Pcs', 'Iss Gross', 'Ret Pcs', 'Ret Gross', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'Allow %', 'Labour Amt', ...AUDIT_CSV_HEADERS];
+    const headers = ['P.SNo', 'JobNo', 'Process', 'Due Date', 'Worker', 'Iss Pcs', 'Iss Gross', 'Ret Pcs', 'Ret Gross', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'Allow %', 'Labour Amt', ...AUDIT_CSV_HEADERS];
     const rows = matrixRows.map((r) => [
       r.sno,
       formatJobNo(activeJob?.job_no || selectedJob?.job_no || ''),
       r.code,
+      r.stageDueDate ? `${r.stageDueDate}${r.isOverdue ? ' (OVERDUE)' : ''}` : '',
       `"${r.worker}"`,
       r.issPcs,
       r.issGross.toFixed(3),
@@ -281,6 +304,7 @@ export const JobStatusPanel = ({
       columns: [
         { key: 'sno', label: '#' },
         { key: 'code', label: 'Process' },
+        { key: 'dueDate', label: 'Due Date' },
         { key: 'worker', label: 'Worker' },
         { key: 'issGross', label: 'Iss Wt', align: 'right' },
         { key: 'retGross', label: 'Ret Wt', align: 'right' },
@@ -290,6 +314,7 @@ export const JobStatusPanel = ({
       rows: matrixRows.map((r) => ({
         sno: r.sno,
         code: r.code,
+        dueDate: r.stageDueDate ? `${r.stageDueDate}${r.isOverdue ? ' (OVERDUE)' : ''}` : '—',
         worker: r.worker,
         issGross: `${r.issGross.toFixed(3)}g`,
         retGross: `${r.retGross.toFixed(3)}g`,
@@ -460,6 +485,24 @@ export const JobStatusPanel = ({
             <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Size: <strong>{activeJob.size || '—'}</strong></span>
             <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Ord Pcs: <strong>{activeJob.ord_pcs}</strong></span>
             <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Job Pcs: <strong>{activeJob.job_pcs}</strong></span>
+            {(() => {
+              const targetIso = deriveTargetReadyDate(activeJob);
+              const tState = getStageDueStatus(targetIso, String(activeJob.status || '').toUpperCase() === 'COMPLETED');
+              if (!tState.dueDate) return null;
+              return (
+                <span
+                  className={`px-2 py-0.5 rounded-md font-mono border ${
+                    tState.isOverdue
+                      ? 'bg-rose-50 text-rose-800 border-rose-300 font-semibold'
+                      : tState.isDueToday
+                        ? 'bg-amber-50 text-amber-900 border-amber-300 font-semibold'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  }`}
+                >
+                  Target Ready: <strong>{tState.dueDate}</strong>{tState.isOverdue ? ' (OVERDUE)' : ''}
+                </span>
+              );
+            })()}
             {activeJob.remarks && (
               <span className="px-2 py-0.5 bg-amber-50 text-amber-800 rounded-md">Note: {activeJob.remarks}</span>
             )}
@@ -486,7 +529,7 @@ export const JobStatusPanel = ({
           <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap">
             <thead>
               <tr className="bg-neutral-100 border-b border-neutral-200 text-[10px] font-semibold uppercase text-neutral-600">
-                <th colSpan={4} className="py-1.5 px-3 border-r border-neutral-200">Stage</th>
+                <th colSpan={5} className="py-1.5 px-3 border-r border-neutral-200">Stage</th>
                 <th colSpan={6} className="py-1.5 px-3 border-r border-neutral-200 bg-amber-50/50 text-amber-900">Issue</th>
                 <th colSpan={10} className="py-1.5 px-3 bg-emerald-50/40 text-emerald-900">Receipt / Variance</th>
               </tr>
@@ -494,6 +537,7 @@ export const JobStatusPanel = ({
                 <th className="py-2 px-2.5">P.SNo</th>
                 <th className="py-2 px-2.5">JobNo</th>
                 <th className="py-2 px-2.5">Process</th>
+                <th className="py-2 px-2.5">P-Date (Due)</th>
                 <th className="py-2 px-2.5 border-r border-neutral-200">Worker</th>
                 <th className="py-2 px-2.5">Date</th>
                 <th className="py-2 px-2.5">Time</th>
@@ -516,16 +560,48 @@ export const JobStatusPanel = ({
             <tbody className="divide-y divide-neutral-100">
               {matrixRows.length === 0 ? (
                 <tr>
-                  <td colSpan={20} className="py-10 text-center text-neutral-400">
+                  <td colSpan={21} className="py-10 text-center text-neutral-400">
                     No data
                   </td>
                 </tr>
               ) : (
                 matrixRows.map((r) => (
-                  <tr key={r.sno} className={r.lossExceeded ? 'bg-red-50/50' : 'hover:bg-neutral-50/70'}>
+                  <tr
+                    key={r.sno}
+                    className={
+                      r.lossExceeded || r.isOverdue
+                        ? 'bg-red-50/55'
+                        : 'hover:bg-neutral-50/70'
+                    }
+                  >
                     <td className="py-2 px-2.5 font-mono">{r.sno}</td>
                     <td className="py-2 px-2.5 font-mono font-medium">{formatJobNo(activeJob.job_no)}</td>
-                    <td className="py-2 px-2.5 font-mono font-semibold text-amber-800">{r.code}</td>
+                    <td className="py-2 px-2.5">
+                      <div className="font-mono font-semibold text-amber-800">{r.code}</div>
+                      {r.stageRemark && (
+                        <div className="text-[10px] text-neutral-500 max-w-[140px] truncate" title={r.stageRemark}>
+                          {r.stageRemark}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 px-2.5">
+                      {r.stageDueDate ? (
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                            r.isOverdue
+                              ? 'bg-rose-100 text-rose-800 border border-rose-200 font-semibold'
+                              : r.isDueToday
+                                ? 'bg-amber-100 text-amber-900 border border-amber-200 font-semibold'
+                                : 'bg-neutral-100 text-neutral-700'
+                          }`}
+                        >
+                          {r.stageDueDate}
+                          {r.isOverdue && <span>OVERDUE</span>}
+                        </span>
+                      ) : (
+                        <span className="text-neutral-300">—</span>
+                      )}
+                    </td>
                     <td className="py-2 px-2.5 border-r border-neutral-200">{r.worker}</td>
                     <td className="py-2 px-2.5">{r.issDate}</td>
                     <td className="py-2 px-2.5">{r.issTime}</td>
@@ -552,7 +628,7 @@ export const JobStatusPanel = ({
             </tbody>
             <tfoot>
               <tr className="bg-neutral-100 border-t border-neutral-200 font-semibold text-neutral-900">
-                <td colSpan={7} className="py-2 px-2.5 text-right">Totals:</td>
+                <td colSpan={8} className="py-2 px-2.5 text-right">Totals:</td>
                 <td className="py-2 px-2.5 text-right font-mono">{totals.issGross.toFixed(3)}</td>
                 <td colSpan={4}></td>
                 <td className="py-2 px-2.5 text-right font-mono">{totals.retGross.toFixed(3)}</td>

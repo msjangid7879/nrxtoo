@@ -23,8 +23,10 @@ import {
   ZoomIn,
   RotateCcw,
   Wallet,
+  BookOpen,
 } from 'lucide-react';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
+import { getCatalogueModeBadgeLabel } from '../../utils/catalogueStorefrontHelpers.js';
 import { launchRazorpayCheckout } from '../../utils/razorpayCheckout.js';
 import {
   ApprovalsMemosTab,
@@ -43,7 +45,9 @@ export const CustomerAccountPage = () => {
 
   const initialTab = searchParams.get('tab') || 'cart';
   const [activeTab, setActiveTab] = useState(
-    ['cart', 'orders', 'approvals', 'custom_designs', 'exclusive'].includes(initialTab) ? initialTab : 'cart'
+    ['cart', 'orders', 'approvals', 'custom_designs', 'shared_catalogues', 'exclusive'].includes(initialTab)
+      ? initialTab
+      : 'cart'
   );
 
   const [shop, setShop] = useState(null);
@@ -143,7 +147,7 @@ export const CustomerAccountPage = () => {
       setInquiries(data.inquiries || []);
       setDesignRequests(data.design_requests || []);
       setExclusiveDesigns(data.exclusive_designs || []);
-      setPrivateCatalogues(data.private_catalogues || []);
+      setPrivateCatalogues(data.shared_catalogues || data.private_catalogues || []);
       setAccountStatement(data.account_statement || null);
       setCustomForm((p) => ({
         ...p,
@@ -770,9 +774,15 @@ export const CustomerAccountPage = () => {
                   icon: Sparkles,
                 },
                 {
+                  id: 'shared_catalogues',
+                  label: 'Shared Catalogues',
+                  count: privateCatalogues.length,
+                  icon: BookOpen,
+                },
+                {
                   id: 'exclusive',
                   label: 'Exclusive / Assigned Designs',
-                  count: exclusiveDesigns.length + privateCatalogues.length,
+                  count: exclusiveDesigns.length,
                   icon: Lock,
                 },
               ].map((t) => {
@@ -837,6 +847,11 @@ export const CustomerAccountPage = () => {
                           <div className="flex-1 min-w-0">
                             <div className="font-semibold text-neutral-900 truncate">{c.name}</div>
                             <div className="text-[11px] text-neutral-400 font-mono">{c.sku}</div>
+                            {(c.catalogue_title || c.source_catalogue_token) && (
+                              <span className="mt-0.5 inline-block px-1.5 py-0.5 rounded bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-medium">
+                                Catalogue: {c.catalogue_title || c.source_catalogue_token}
+                              </span>
+                            )}
                             <div className="text-xs font-mono font-semibold text-amber-800 mt-1">
                               {currency}{Number(c.selling_price || 0).toLocaleString('en-IN')}
                             </div>
@@ -991,6 +1006,11 @@ export const CustomerAccountPage = () => {
                           {ord.accounting_invoice_no && (
                             <span className="px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700 border border-neutral-200 text-[10px] font-mono">
                               Inv: {ord.accounting_invoice_no}
+                            </span>
+                          )}
+                          {(ord.catalogue_title || ord.source_catalogue_token) && (
+                            <span className="px-2 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-200 text-[10px] font-medium">
+                              Catalogue: {ord.catalogue_title || ord.source_catalogue_token}
                             </span>
                           )}
                         </div>
@@ -1239,6 +1259,11 @@ export const CustomerAccountPage = () => {
                                   {linkedDr.request_no} • {linkedDr.current_stage} ({linkedDr.progress_pct}%)
                                 </span>
                               )}
+                              {(inq.catalogue_title || inq.source_catalogue_token) && (
+                                <span className="px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-medium">
+                                  Catalogue: {inq.catalogue_title || inq.source_catalogue_token}
+                                </span>
+                              )}
                             </div>
                             <span className="text-[11px] text-neutral-400">
                               {new Date(inq.created_at).toLocaleString('en-IN')}
@@ -1282,7 +1307,76 @@ export const CustomerAccountPage = () => {
               </div>
             )}
 
-            {/* TAB 4: EXCLUSIVE / ASSIGNED DESIGNS */}
+            {/* TAB 4: SHARED CATALOGUES (ACTIVE, NON-EXPIRED ONLY) */}
+            {activeTab === 'shared_catalogues' && (
+              <div className="space-y-4">
+                <div className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-amber-700" />
+                      <span>Shared Catalogues</span>
+                    </h2>
+                    <p className="text-xs text-neutral-500 mt-0.5">
+                      Active, non-expired private catalogue selections curated exclusively for your account.
+                    </p>
+                  </div>
+                  <span className="px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold">
+                    {privateCatalogues.length} Active Selection(s)
+                  </span>
+                </div>
+
+                {privateCatalogues.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-neutral-200 p-12 text-center text-xs text-neutral-500">
+                    No record — no active shared catalogues are currently assigned to your account.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+                    {privateCatalogues.map((cat) => (
+                      <div
+                        key={cat.id}
+                        className="bg-white rounded-2xl border border-neutral-200 hover:border-amber-300 transition-colors p-5 flex flex-col justify-between gap-4"
+                      >
+                        <div className="space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-semibold inline-flex items-center gap-1">
+                              <Lock className="w-3 h-3" /> Private Client Selection
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-medium">
+                              {getCatalogueModeBadgeLabel(cat.visibility_mode)}
+                            </span>
+                          </div>
+                          <h3 className="text-base font-semibold text-neutral-900">{cat.title}</h3>
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-600">
+                            <span className="font-mono font-semibold text-neutral-900">
+                              {cat.item_count} design(s)
+                            </span>
+                            <span>•</span>
+                            <span className="inline-flex items-center gap-1 text-neutral-500">
+                              <Clock className="w-3 h-3 text-amber-700" />
+                              {cat.expires_at
+                                ? `Valid until ${new Date(cat.expires_at).toLocaleString('en-IN')}`
+                                : 'Active Selection'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-neutral-100 flex items-center justify-end">
+                          <Link
+                            to={cat.public_path || `/shop/${slug}/catalogue/${cat.token}`}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold"
+                          >
+                            <span>Open Catalogue</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </Link>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB 5: EXCLUSIVE / ASSIGNED DESIGNS */}
             {activeTab === 'exclusive' && (
               <div className="space-y-4">
                 <div className="bg-white rounded-2xl border border-neutral-200 p-4 sm:p-5">
@@ -1291,38 +1385,9 @@ export const CustomerAccountPage = () => {
                     <span>Exclusive &amp; Assigned Private Designs</span>
                   </h2>
                   <p className="text-xs text-neutral-500 mt-0.5">
-                    Bespoke SKUs and private curated catalogues mapped specifically for your account by the boutique.
+                    Bespoke SKUs and private pieces mapped specifically for your account by the boutique.
                   </p>
                 </div>
-
-                {privateCatalogues.length > 0 && (
-                  <div className="bg-white rounded-2xl border border-amber-200 p-4 sm:p-5 space-y-3">
-                    <h3 className="text-xs font-semibold text-amber-900 uppercase tracking-wider">
-                      Private Curated Catalogues ({privateCatalogues.length})
-                    </h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                      {privateCatalogues.map((cat) => (
-                        <Link
-                          key={cat.id}
-                          to={cat.public_path || `/catalogue/${cat.token}`}
-                          className="p-3.5 rounded-xl border border-neutral-200 hover:border-amber-400 bg-neutral-50 hover:bg-amber-50/30 transition-colors flex items-center justify-between gap-3"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-semibold text-neutral-900 truncate">{cat.title}</div>
-                            <div className="text-[11px] text-neutral-500 mt-0.5">
-                              {cat.item_count} design(s) • Valid until{' '}
-                              {cat.expires_at ? new Date(cat.expires_at).toLocaleDateString('en-IN') : '—'}
-                            </div>
-                          </div>
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-700 text-white text-[11px] font-medium shrink-0">
-                            <span>Open</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  </div>
-                )}
 
                 {exclusiveDesigns.length === 0 ? (
                   <div className="bg-white rounded-2xl border border-neutral-200 p-12 text-center text-xs text-neutral-500">

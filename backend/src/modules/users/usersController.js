@@ -73,6 +73,7 @@ const summarizeUserPolicyForAudit = (u) => {
     assigned_locations: sanitizeAssignedLocations(u.assigned_locations),
     allow_edit_days: u.allow_edit_days ?? null,
     allow_data_export: u.allow_data_export !== undefined ? Boolean(u.allow_data_export) : true,
+    allow_data_import: Boolean(u.allow_data_import),
     hide_costing: Boolean(u.hide_costing),
     hide_valuation: Boolean(u.hide_valuation),
     reveal_real_client_name: Boolean(matrix?.clients?.flags?.reveal_real_client_name),
@@ -138,7 +139,8 @@ export const getShopUsers = async (req, res) => {
     const [usersResult, templatesRes] = await Promise.all([
       query(
         `SELECT id, shop_id, user_id, full_name, email, role, hr_level, permissions, tab_permissions, is_active, phone, designation, last_login,
-                user_group, department, assigned_locations, allow_edit_days, allow_data_export, hide_costing, hide_valuation,
+                user_group, department, assigned_locations, allow_edit_days, allow_data_export, allow_data_import,
+                hide_costing, hide_valuation,
                 created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at
          FROM users 
          WHERE shop_id = $1
@@ -196,6 +198,7 @@ export const createShopUser = async (req, res) => {
       assigned_locations = [],
       allow_edit_days = null,
       allow_data_export = true,
+      allow_data_import = false,
       hide_costing = false,
       hide_valuation = false,
       is_active = true,
@@ -234,6 +237,12 @@ export const createShopUser = async (req, res) => {
     const cleanLocations = sanitizeAssignedLocations(assigned_locations);
     const cleanEditDays = sanitizeAllowEditDays(allow_edit_days);
     const cleanExport = allow_data_export !== undefined ? Boolean(allow_data_export) : true;
+    const cleanImport =
+      role === 'ADMIN'
+        ? true
+        : allow_data_import !== undefined
+          ? Boolean(allow_data_import)
+          : Boolean(resolvedTabPerms?._security?.allow_data_import);
     const cleanHideCosting = Boolean(hide_costing);
     const cleanHideValuation = Boolean(hide_valuation);
     const cleanActive = typeof is_active === 'boolean' ? is_active : true;
@@ -269,6 +278,7 @@ export const createShopUser = async (req, res) => {
       assigned_locations: cleanLocations,
       allow_edit_days: cleanEditDays,
       allow_data_export: cleanExport,
+      allow_data_import: cleanImport,
       hide_costing: cleanHideCosting,
       hide_valuation: cleanHideValuation,
     };
@@ -294,12 +304,13 @@ export const createShopUser = async (req, res) => {
     const createdUserRes = await query(
       `INSERT INTO users (
          id, shop_id, user_id, full_name, email, password_hash, role, hr_level, permissions, tab_permissions,
-         designation, phone, user_group, department, assigned_locations, allow_edit_days, allow_data_export,
+         designation, phone, user_group, department, assigned_locations, allow_edit_days, allow_data_export, allow_data_import,
          hide_costing, hide_valuation, is_active, created_by_id, created_by_name
        )
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23)
        RETURNING id, shop_id, user_id, full_name, email, role, hr_level, permissions, tab_permissions, designation, phone,
-                 user_group, department, assigned_locations, allow_edit_days, allow_data_export, hide_costing, hide_valuation,
+                 user_group, department, assigned_locations, allow_edit_days, allow_data_export, allow_data_import,
+                 hide_costing, hide_valuation,
                  is_active, created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at`,
       [
         userId,
@@ -319,6 +330,7 @@ export const createShopUser = async (req, res) => {
         JSON.stringify(cleanLocations),
         cleanEditDays,
         cleanExport,
+        cleanImport,
         cleanHideCosting,
         cleanHideValuation,
         cleanActive,
@@ -372,6 +384,7 @@ export const updateShopUser = async (req, res) => {
       assigned_locations,
       allow_edit_days,
       allow_data_export,
+      allow_data_import,
       hide_costing,
       hide_valuation,
     } = req.body;
@@ -460,6 +473,14 @@ export const updateShopUser = async (req, res) => {
           : targetUser.allow_data_export !== undefined
             ? Boolean(targetUser.allow_data_export)
             : true;
+    const nextAllowImport =
+      nextRole === 'ADMIN'
+        ? true
+        : allow_data_import !== undefined
+          ? Boolean(allow_data_import)
+          : tab_permissions?._security && 'allow_data_import' in tab_permissions._security
+            ? Boolean(tab_permissions._security.allow_data_import)
+            : Boolean(targetUser.allow_data_import);
     const nextHideCosting =
       hide_costing !== undefined
         ? Boolean(hide_costing)
@@ -487,6 +508,7 @@ export const updateShopUser = async (req, res) => {
             permissions: { read: true, create: true, update: true, delete: true },
             masters: { read: true, create: true, update: true, delete: true },
             accounts: { read: true, create: true, update: true, delete: true },
+            'data-migration': { read: true, create: true, update: true, delete: true },
             modules: { read: true, create: true, update: true, delete: true },
           },
           prints: { ...(nextTabPermissions.admin?.prints || {}), users: true, permissions: true, accounts: true },
@@ -502,6 +524,7 @@ export const updateShopUser = async (req, res) => {
         assigned_locations: nextLocations,
         allow_edit_days: nextEditDays,
         allow_data_export: nextAllowExport,
+        allow_data_import: nextAllowImport,
         hide_costing: nextHideCosting,
         hide_valuation: nextHideValuation,
       };
@@ -527,14 +550,16 @@ export const updateShopUser = async (req, res) => {
            assigned_locations = $17::jsonb,
            allow_edit_days = $18,
            allow_data_export = $19,
-           hide_costing = $20,
-           hide_valuation = $21,
+           allow_data_import = $20,
+           hide_costing = $21,
+           hide_valuation = $22,
            updated_by_id = $13,
            updated_by_name = $14,
            updated_at = NOW()
        WHERE id = $11 AND shop_id = $12
        RETURNING id, shop_id, user_id, full_name, email, role, hr_level, permissions, tab_permissions, is_active, phone, designation,
-                 user_group, department, assigned_locations, allow_edit_days, allow_data_export, hide_costing, hide_valuation,
+                 user_group, department, assigned_locations, allow_edit_days, allow_data_export, allow_data_import,
+                 hide_costing, hide_valuation,
                  last_login, created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at`,
       [
         full_name !== undefined ? full_name.trim() : targetUser.full_name,
@@ -556,6 +581,7 @@ export const updateShopUser = async (req, res) => {
         JSON.stringify(nextLocations),
         nextEditDays,
         nextAllowExport,
+        nextAllowImport,
         nextHideCosting,
         nextHideValuation,
       ]
@@ -570,6 +596,7 @@ export const updateShopUser = async (req, res) => {
     if (passwordChanged) diffNotes.push('Password Reset');
     if (tab_permissions) diffNotes.push('Permission Matrix Updated');
     if (allow_data_export !== undefined) diffNotes.push(`Export:${nextAllowExport ? 'On' : 'Off'}`);
+    if (allow_data_import !== undefined) diffNotes.push(`Import:${nextAllowImport ? 'On' : 'Off'}`);
     if (hide_costing !== undefined) diffNotes.push(`HideCosting:${nextHideCosting ? 'On' : 'Off'}`);
     if (hide_valuation !== undefined) diffNotes.push(`HideValuation:${nextHideValuation ? 'On' : 'Off'}`);
 

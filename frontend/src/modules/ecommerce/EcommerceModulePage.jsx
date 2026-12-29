@@ -258,6 +258,11 @@ export const EcommerceModulePage = () => {
                         <span className="font-medium text-neutral-800">{req.customer_name}</span>
                         <span className="text-neutral-400">•</span>
                         <span className="text-amber-800 font-medium">{req.type}</span>
+                        {(req.catalogue_title || req.source_catalogue_token) && (
+                          <span className="px-2 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-800 text-[10px] font-medium">
+                            Cat: {req.catalogue_title || req.source_catalogue_token}
+                          </span>
+                        )}
                       </div>
                       <p className="text-neutral-600 mt-1 line-clamp-1">{req.summary}</p>
                     </div>

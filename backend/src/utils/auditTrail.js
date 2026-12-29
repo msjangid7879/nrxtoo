@@ -34,7 +34,10 @@ export const ALL_AUDIT_DOMAIN_TABLES = [
   'production_sku_boms',
   'production_orders',
   'production_order_items',
+  'production_job_vouchers',
   'production_jobs',
+  'production_job_stages',
+  'production_repair_logs',
   'production_wip_routes',
   'production_loss_refinery_batches',
   'production_job_sequences',
@@ -67,6 +70,7 @@ export const ALL_AUDIT_DOMAIN_TABLES = [
   'shop_accounts',
   'shop_account_opening_entries',
   'stock_opening_ledger',
+  'data_import_jobs',
   // FMS
   'fms_flows',
   'fms_steps',

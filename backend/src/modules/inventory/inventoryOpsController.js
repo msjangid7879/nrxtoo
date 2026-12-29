@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import { getClient, query } from '../../database/db.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
+import { checkLocationScope } from '../../config/modulePermissionsConfig.js';
+import { DEFAULT_TRANSFER_LOCATIONS, validateLocationTransferRequest } from '../../utils/locationTransferUtils.js';
 
 let opsTablesEnsured = false;
 
@@ -194,7 +196,25 @@ export const listVaultTransfers = async (req, res, next) => {
   }
 };
 
-const VALID_LOCATIONS = new Set(['MAIN_VAULT', 'SHOWROOM', 'SAFE', 'EXHIBITION']);
+const BASE_VALID_LOCATIONS = DEFAULT_TRANSFER_LOCATIONS.map((l) => l.id);
+
+const loadShopValidLocations = async (dbQuery, shopId) => {
+  const validSet = new Set(BASE_VALID_LOCATIONS);
+  try {
+    const res = await dbQuery(
+      `SELECT code FROM shop_masters
+       WHERE shop_id = $1 AND module_key = 'inventory' AND master_type = 'vault_location' AND is_active = TRUE`,
+      [shopId]
+    );
+    for (const r of res.rows || []) {
+      const code = String(r.code || '').toUpperCase().trim();
+      if (code) validSet.add(code);
+    }
+  } catch {
+    // fallback safely to default locations if shop_masters not ready
+  }
+  return validSet;
+};
 
 export const createVaultTransfer = async (req, res, next) => {
   const client = await getClient();
@@ -203,39 +223,64 @@ export const createVaultTransfer = async (req, res, next) => {
     const shopId = req.shopId;
     const { item_id, from_location, to_location, qty = 1, notes = '' } = req.body || {};
 
-    if (!item_id || !VALID_LOCATIONS.has(from_location) || !VALID_LOCATIONS.has(to_location)) {
-      return res.status(400).json({ success: false, message: 'Valid item and locations are required.' });
-    }
-    if (from_location === to_location) {
-      return res.status(400).json({ success: false, message: 'Source and destination locations must differ.' });
-    }
-    const numQty = Number(qty || 0);
-    if (!Number.isFinite(numQty) || numQty <= 0) {
-      return res.status(400).json({ success: false, message: 'Quantity must be greater than zero.' });
+    if (!item_id || !to_location) {
+      return res.status(400).json({ success: false, message: 'Inventory item and destination location are required.' });
     }
 
     await client.query('BEGIN');
+    const validLocationCodes = await loadShopValidLocations(client.query.bind(client), shopId);
+
     const itemRes = await client.query(
-      `SELECT id, name, sku, current_stock FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      `SELECT id, name, sku, current_stock, approval_reserved_qty, vault_location
+       FROM inventory_items
+       WHERE id = $1 AND shop_id = $2
+       FOR UPDATE`,
       [item_id, shopId]
     );
     if (itemRes.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ success: false, message: 'Item not found for this shop.' });
     }
+
     const item = itemRes.rows[0];
-    if (numQty > Number(item.current_stock || 0)) {
+    const check = validateLocationTransferRequest({
+      item,
+      requestedFromLocation: from_location,
+      toLocation: to_location,
+      qty,
+      validLocationCodes,
+    });
+
+    if (!check.ok) {
       await client.query('ROLLBACK');
-      return res.status(400).json({
+      return res.status(check.statusCode || 400).json({
         success: false,
-        message: `Transfer qty (${numQty}) exceeds available stock (${item.current_stock}).`,
+        code: check.code,
+        message: check.message,
+      });
+    }
+
+    if (
+      !checkLocationScope({ user: req.user, location: check.actualFrom }) ||
+      !checkLocationScope({ user: req.user, location: check.toLocation })
+    ) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Access denied: Transfer between '${check.actualFrom}' and '${check.toLocation}' is outside your assigned location scope.`,
       });
     }
 
     const actor = getAuditActor(req);
     await client.query(
-      `UPDATE inventory_items SET vault_location = $1, updated_by_id = $4, updated_by_name = $5, updated_at = NOW() WHERE id = $2 AND shop_id = $3`,
-      [to_location, item.id, shopId, actor.id, actor.name]
+      `UPDATE inventory_items
+       SET vault_location = $1,
+           updated_by_id = $4,
+           updated_by_name = $5,
+           updated_at = NOW()
+       WHERE id = $2 AND shop_id = $3`,
+      [check.toLocation, item.id, shopId, actor.id, actor.name]
     );
 
     const groupId = crypto.randomUUID();
@@ -244,18 +289,48 @@ export const createVaultTransfer = async (req, res, next) => {
     await client.query(
       `INSERT INTO vault_transfer_ledger (
         id, shop_id, transfer_group_id, movement_type, item_id, item_name, item_sku,
-        location, counterparty_location, qty, notes, created_by, created_by_id, created_by_name
-      ) VALUES ($1,$2,$3,'TRANSFER_OUT',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-      [crypto.randomUUID(), shopId, groupId, item.id, item.name, item.sku, from_location, to_location, numQty, notes, createdBy, actor.id, actor.name]
+        location, counterparty_location, qty, notes, created_by,
+        created_by_id, created_by_name, updated_by_id, updated_by_name
+      ) VALUES ($1,$2,$3,'TRANSFER_OUT',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$12,$13)`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        groupId,
+        item.id,
+        item.name,
+        item.sku,
+        check.actualFrom,
+        check.toLocation,
+        check.qty,
+        notes,
+        createdBy,
+        actor.id,
+        actor.name,
+      ]
     );
 
     const inRes = await client.query(
       `INSERT INTO vault_transfer_ledger (
         id, shop_id, transfer_group_id, movement_type, item_id, item_name, item_sku,
-        location, counterparty_location, qty, notes, created_by, created_by_id, created_by_name
-      ) VALUES ($1,$2,$3,'TRANSFER_IN',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        location, counterparty_location, qty, notes, created_by,
+        created_by_id, created_by_name, updated_by_id, updated_by_name
+      ) VALUES ($1,$2,$3,'TRANSFER_IN',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$12,$13)
       RETURNING *`,
-      [crypto.randomUUID(), shopId, groupId, item.id, item.name, item.sku, to_location, from_location, numQty, notes, createdBy, actor.id, actor.name]
+      [
+        crypto.randomUUID(),
+        shopId,
+        groupId,
+        item.id,
+        item.name,
+        item.sku,
+        check.toLocation,
+        check.actualFrom,
+        check.qty,
+        notes,
+        createdBy,
+        actor.id,
+        actor.name,
+      ]
     );
 
     await client.query('COMMIT');

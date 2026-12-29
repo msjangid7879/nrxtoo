@@ -43,6 +43,7 @@ import filesRoutes from './modules/files/filesRoutes.js';
 import accountingRoutes from './modules/accounting/accountingRoutes.js';
 import mastersRoutes from './modules/masters/mastersRoutes.js';
 import accountsRoutes from './modules/accounts/accountsRoutes.js';
+import dataMigrationRoutes from './modules/dataMigration/dataMigrationRoutes.js';
 import clientsRoutes from './modules/clients/clientsRoutes.js';
 import { ensureCanonicalAccountsSchema } from './modules/accounts/accountsSchema.js';
 import { getPublicSharedCatalogue } from './modules/inventory/designCatalogueController.js';
@@ -114,7 +115,9 @@ app.post('/api/public/shop/:slug/customers/approvals/:memoId/request-return', re
 app.post('/api/public/shop/:slug/customers/orders/reorder', reorderClientOrderToCart);
 app.post('/api/public/shop/:slug/customers/design-variations', requestClientDesignVariation);
 app.post('/api/public/shop/:slug/inquiries', createPublicStorefrontInquiry);
+app.get('/api/catalogues/shared/:token', getPublicSharedCatalogue);
 app.get('/api/public/catalogue/:token', getPublicSharedCatalogue);
+app.get('/api/public/shop/:slug/catalogue/:token', getPublicSharedCatalogue);
 app.use('/api/payments', paymentsRoutes);
 app.use('/api/family', familyRoutes);
 app.use('/api/super-admin', superAdminRoutes);
@@ -127,6 +130,7 @@ app.use('/api/accounting', accountingRoutes);
 app.use('/api/masters', mastersRoutes);
 app.use('/api/accounts', accountsRoutes);
 app.use('/api/clients', clientsRoutes);
+app.use('/api/data-migration', dataMigrationRoutes);
 app.get('/api/module-pricing', getModulePricing);
 
 // Global Error Handler

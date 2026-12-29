@@ -35,6 +35,73 @@ export const SHARE_VISIBILITY_MODES = [
 ];
 
 export const VALID_SHARE_VISIBILITY_SET = new Set(SHARE_VISIBILITY_MODES.map((m) => m.key));
+export const VALID_SHARE_VISIBILITY_SCOPES = new Set(['PUBLIC', 'PRIVATE_CLIENT']);
+
+export const normalizeShareVisibilityScope = (scope, hasClientTarget = false) => {
+  const clean = String(scope || '').trim().toUpperCase();
+  if (clean === 'PRIVATE_CLIENT' || clean === 'PRIVATE') return 'PRIVATE_CLIENT';
+  if (clean === 'PUBLIC') return hasClientTarget ? 'PRIVATE_CLIENT' : 'PUBLIC';
+  return hasClientTarget ? 'PRIVATE_CLIENT' : 'PUBLIC';
+};
+
+export const evaluateCatalogueClientAccess = ({
+  catalogueRow = {},
+  customerAuth = null,
+  callerAccount = null,
+} = {}) => {
+  const targetAccountId = catalogueRow.client_account_id || catalogueRow.account_id || null;
+  const targetClientId = catalogueRow.client_id ? Number(catalogueRow.client_id) : null;
+  const targetClientCode = String(catalogueRow.client_code || '').trim().toUpperCase();
+  const scope = normalizeShareVisibilityScope(
+    catalogueRow.visibility_scope,
+    Boolean(targetAccountId || targetClientId || targetClientCode)
+  );
+
+  if (scope !== 'PRIVATE_CLIENT') {
+    return { allowed: true, visibility_scope: 'PUBLIC' };
+  }
+
+  if (!customerAuth || !callerAccount || callerAccount.is_active === false) {
+    return {
+      allowed: false,
+      status: 401,
+      error_code: 'CLIENT_LOGIN_REQUIRED',
+      visibility_scope: 'PRIVATE_CLIENT',
+      message: 'Please sign in with your Client Portal account to view this private catalogue.',
+    };
+  }
+
+  if (String(customerAuth.shopId || '') !== String(catalogueRow.shop_id || '')) {
+    return {
+      allowed: false,
+      status: 403,
+      error_code: 'CLIENT_ACCESS_FORBIDDEN',
+      visibility_scope: 'PRIVATE_CLIENT',
+      message: 'Access denied. This private catalogue belongs to another boutique.',
+    };
+  }
+
+  let identityMatches = false;
+  if (targetAccountId && callerAccount.id) {
+    identityMatches = String(callerAccount.id) === String(targetAccountId);
+  } else if (targetClientId && callerAccount.client_id) {
+    identityMatches = Number(callerAccount.client_id) === targetClientId;
+  } else if (targetClientCode && callerAccount.client_code) {
+    identityMatches = String(callerAccount.client_code).trim().toUpperCase() === targetClientCode;
+  }
+
+  if (!identityMatches) {
+    return {
+      allowed: false,
+      status: 403,
+      error_code: 'CLIENT_ACCESS_FORBIDDEN',
+      visibility_scope: 'PRIVATE_CLIENT',
+      message: 'Access denied. This private catalogue is assigned to a different client account.',
+    };
+  }
+
+  return { allowed: true, visibility_scope: 'PRIVATE_CLIENT' };
+};
 
 const SHARE_VISIBILITY_ALIASES = {
   IMAGES_ONLY: 'IMAGES_ONLY',
@@ -148,6 +215,7 @@ export const sanitizeSharedCatalogueItem = (item = {}, visibilityMode = 'FULL') 
 
   const base = {
     id: item.id,
+    inventory_item_id: item.linked_item_id || item.inventory_item_id || null,
     sku: item.sku,
     design_no: item.design_no || '',
     item_name: item.item_name || item.sku,
@@ -184,4 +252,10 @@ export const sanitizeSharedCatalogueItem = (item = {}, visibilityMode = 'FULL') 
     ...withSpecs,
     selling_price: Number(item.selling_price || 0),
   };
+};
+
+export const isCataloguePricingAllowed = (visibilityMode = 'FULL', item = null) => {
+  if (normalizeShareVisibilityMode(visibilityMode) !== 'FULL') return false;
+  if (!item) return true;
+  return Number(item.selling_price || 0) > 0;
 };

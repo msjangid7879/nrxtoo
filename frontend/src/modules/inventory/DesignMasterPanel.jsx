@@ -107,9 +107,11 @@ export const DesignMasterPanel = ({
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shareForm, setShareForm] = useState({
     title: 'Curated Jewellery Catalogue',
+    visibilityScope: 'PUBLIC',
     visibilityMode: 'FULL',
     preset: '168',
     customExpiresAt: '',
+    clientAccountId: '',
     clientId: '',
     clientCode: '',
   });
@@ -259,7 +261,17 @@ export const DesignMasterPanel = ({
     filteredSelectedIds.length > 0
       ? filteredDesigns.filter((d) => filteredSelectedIds.includes(d.id))
       : filteredDesigns;
-  const shareTargetDesigns = rawShareSelection.filter((d) => d.is_public !== false);
+  const shareTargetDesigns = rawShareSelection.filter((d) => {
+    if (d.is_public !== false) return true;
+    if (shareForm.visibilityScope === 'PRIVATE_CLIENT' && (shareForm.clientId || shareForm.clientCode)) {
+      const idMatch = shareForm.clientId && Number(d.assigned_client_id) === Number(shareForm.clientId);
+      const codeMatch =
+        shareForm.clientCode &&
+        String(d.assigned_client_code || '').toUpperCase() === String(shareForm.clientCode).toUpperCase();
+      return Boolean(idMatch || codeMatch);
+    }
+    return false;
+  });
   const excludedPrivateCount = rawShareSelection.length - shareTargetDesigns.length;
 
   const copyShareUrl = (token, key = token) => {
@@ -272,6 +284,15 @@ export const DesignMasterPanel = ({
   const handleGenerateShare = async (e) => {
     e.preventDefault();
     setShareError('');
+    if (
+      shareForm.visibilityScope === 'PRIVATE_CLIENT' &&
+      !shareForm.clientAccountId &&
+      !shareForm.clientId &&
+      !shareForm.clientCode
+    ) {
+      setShareError('Select a specific client from Account Master / Client Code for a Private Client link.');
+      return;
+    }
     if (shareTargetDesigns.length === 0) {
       setShareError('Select or filter at least 1 design to share.');
       return;
@@ -283,9 +304,11 @@ export const DesignMasterPanel = ({
 
     setCreatingShare(true);
     try {
+      const isPrivateScope = shareForm.visibilityScope === 'PRIVATE_CLIENT';
       const payload = {
         title: shareForm.title || 'Curated Jewellery Catalogue',
         visibility_mode: shareForm.visibilityMode || 'FULL',
+        visibility_scope: shareForm.visibilityScope || 'PUBLIC',
         filters: {
           search,
           category: categoryFilter,
@@ -298,8 +321,10 @@ export const DesignMasterPanel = ({
           maxPrice,
         },
         sku_ids: shareTargetDesigns.map((d) => d.id),
-        client_id: shareForm.clientId ? Number(shareForm.clientId) : null,
-        client_code: shareForm.clientCode || '',
+        client_account_id: isPrivateScope ? shareForm.clientAccountId || null : null,
+        account_id: isPrivateScope ? shareForm.clientAccountId || null : null,
+        client_id: isPrivateScope && shareForm.clientId ? Number(shareForm.clientId) : null,
+        client_code: isPrivateScope ? shareForm.clientCode || '' : '',
       };
       if (shareForm.preset === 'custom') {
         payload.expires_at = new Date(shareForm.customExpiresAt).toISOString();
@@ -409,9 +434,19 @@ export const DesignMasterPanel = ({
               onClick={() => {
                 setShareError('');
                 setLatestShare(null);
+                setShareForm({
+                  title: 'Curated Jewellery Catalogue',
+                  visibilityScope: 'PUBLIC',
+                  visibilityMode: 'FULL',
+                  preset: '168',
+                  customExpiresAt: '',
+                  clientAccountId: '',
+                  clientId: '',
+                  clientCode: '',
+                });
                 setShareModalOpen(true);
               }}
-              disabled={shareTargetDesigns.length === 0}
+              disabled={rawShareSelection.length === 0}
               className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
             >
               <Share2 className="w-3.5 h-3.5" />
@@ -745,10 +780,21 @@ export const DesignMasterPanel = ({
                       {s.is_expired ? 'Expired / Revoked' : 'Active'}
                     </span>
                     <span className="text-[11px] text-neutral-400">
-                      {s.item_count} design(s) • {s.view_count || 0} view(s)
+                      {s.item_count} design(s) • {s.view_count || 0} view(s) • {s.conversion_order_count || 0} order(s) • {s.conversion_inquiry_count || 0} quote(s)
                     </span>
                     <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-medium">
                       {SHARE_VISIBILITY_MODES.find((m) => m.key === s.visibility_mode)?.label || 'Images + Weights + Pricing'}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[10px] font-medium ${
+                        s.visibility_scope === 'PRIVATE_CLIENT' || s.client_code
+                          ? 'bg-purple-50 border-purple-200 text-purple-800'
+                          : 'bg-sky-50 border-sky-200 text-sky-800'
+                      }`}
+                    >
+                      {s.visibility_scope === 'PRIVATE_CLIENT' || s.client_code
+                        ? `Private • ${s.client_code || 'Assigned Client'}`
+                        : 'Public Link'}
                     </span>
                   </div>
                   <div className="text-[11px] text-neutral-500 mt-0.5 flex items-center gap-1.5">
@@ -993,28 +1039,86 @@ export const DesignMasterPanel = ({
                 </div>
 
                 <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Map to Client Portal (Optional)</label>
-                  <select
-                    value={shareForm.clientId || ''}
-                    onChange={(e) => {
-                      const cid = e.target.value;
-                      const match = clientCodes.find((c) => String(c.id || c.client_id) === cid);
-                      setShareForm((p) => ({
-                        ...p,
-                        clientId: cid,
-                        clientCode: match?.client_code || '',
-                      }));
-                    }}
-                    className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-white"
-                  >
-                    <option value="">Public / Unassigned Token Link</option>
-                    {clientCodes.map((c) => (
-                      <option key={c.id || c.client_id} value={c.id || c.client_id}>
-                        {c.client_code} {c.label && c.label !== c.client_code ? `— ${c.label}` : ''}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="block font-medium text-neutral-700 mb-1.5">Access Control</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setShareForm((p) => ({
+                          ...p,
+                          visibilityScope: 'PUBLIC',
+                          clientAccountId: '',
+                          clientId: '',
+                          clientCode: '',
+                        }))
+                      }
+                      className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                        shareForm.visibilityScope === 'PUBLIC'
+                          ? 'bg-amber-50 border-amber-600 text-amber-950'
+                          : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+                      }`}
+                    >
+                      <div className="font-semibold text-xs">Public Link</div>
+                      <div className="text-[10px] opacity-80 mt-0.5">
+                        Open viewing; login required for Bag, Order or Quote.
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setShareForm((p) => ({
+                          ...p,
+                          visibilityScope: 'PRIVATE_CLIENT',
+                        }))
+                      }
+                      className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                        shareForm.visibilityScope === 'PRIVATE_CLIENT'
+                          ? 'bg-purple-50 border-purple-600 text-purple-950'
+                          : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+                      }`}
+                    >
+                      <div className="font-semibold text-xs">Specific Client (Private)</div>
+                      <div className="text-[10px] opacity-80 mt-0.5">
+                        Requires matching Client Portal sign-in (401/403 enforced).
+                      </div>
+                    </button>
+                  </div>
                 </div>
+
+                {shareForm.visibilityScope === 'PRIVATE_CLIENT' && (
+                  <div>
+                    <label className="block font-medium text-neutral-700 mb-1">
+                      Select Client (Account Master / Client Code) *
+                    </label>
+                    <select
+                      required
+                      value={shareForm.clientAccountId || shareForm.clientId || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const match = clientCodes.find(
+                          (c) => String(c.account_id || '') === val || String(c.id || c.client_id || '') === val
+                        );
+                        setShareForm((p) => ({
+                          ...p,
+                          clientAccountId: match?.account_id || '',
+                          clientId: match?.id ? String(match.id) : '',
+                          clientCode: match?.client_code || '',
+                        }));
+                      }}
+                      className="w-full px-3 py-2 border border-purple-200 rounded-xl bg-purple-50/40"
+                    >
+                      <option value="">-- Choose Client Account --</option>
+                      {clientCodes.map((c) => {
+                        const valKey = c.account_id || String(c.id || c.client_id);
+                        return (
+                          <option key={valKey} value={valKey}>
+                            {c.client_code} {c.full_name || (c.label && c.label !== c.client_code) ? `— ${c.full_name || c.label}` : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
 
                 <div>
                   <label className="block font-medium text-neutral-700 mb-1.5">Shared Catalogue Content Visibility</label>

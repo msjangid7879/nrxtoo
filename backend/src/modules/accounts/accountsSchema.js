@@ -390,13 +390,30 @@ export const ensureCanonicalAccountsSchema = async () => {
           id SERIAL PRIMARY KEY,
           shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
           customer_id INTEGER NOT NULL,
-          item_id VARCHAR(36) NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+          item_id VARCHAR(36) NOT NULL,
+          sku_bom_id VARCHAR(36),
+          sku VARCHAR(80),
+          item_name VARCHAR(200),
+          image_url TEXT,
+          unit_price NUMERIC(12,2) DEFAULT 0,
+          catalogue_id VARCHAR(36),
+          source_catalogue_token VARCHAR(80),
+          catalogue_title VARCHAR(200),
           quantity INTEGER NOT NULL DEFAULT 1,
           selected_variant VARCHAR(120) DEFAULT '',
           updated_at TIMESTAMP DEFAULT NOW(),
           UNIQUE(customer_id, item_id, selected_variant)
         )
       `);
+      await dbExec(`ALTER TABLE storefront_customer_carts DROP CONSTRAINT IF EXISTS storefront_customer_carts_item_id_fkey`);
+      await dbExec(`ALTER TABLE storefront_customer_carts ADD COLUMN IF NOT EXISTS sku_bom_id VARCHAR(36)`);
+      await dbExec(`ALTER TABLE storefront_customer_carts ADD COLUMN IF NOT EXISTS sku VARCHAR(80)`);
+      await dbExec(`ALTER TABLE storefront_customer_carts ADD COLUMN IF NOT EXISTS item_name VARCHAR(200)`);
+      await dbExec(`ALTER TABLE storefront_customer_carts ADD COLUMN IF NOT EXISTS image_url TEXT`);
+      await dbExec(`ALTER TABLE storefront_customer_carts ADD COLUMN IF NOT EXISTS unit_price NUMERIC(12,2) DEFAULT 0`);
+      await dbExec(`ALTER TABLE storefront_customer_carts ADD COLUMN IF NOT EXISTS catalogue_id VARCHAR(36)`);
+      await dbExec(`ALTER TABLE storefront_customer_carts ADD COLUMN IF NOT EXISTS source_catalogue_token VARCHAR(80)`);
+      await dbExec(`ALTER TABLE storefront_customer_carts ADD COLUMN IF NOT EXISTS catalogue_title VARCHAR(200)`);
 
       await dbExec(`
         CREATE TABLE IF NOT EXISTS storefront_inquiries (
@@ -406,7 +423,12 @@ export const ensureCanonicalAccountsSchema = async () => {
           customer_name VARCHAR(150) NOT NULL,
           email VARCHAR(180),
           phone VARCHAR(40) NOT NULL,
-          item_id VARCHAR(36) NULL REFERENCES inventory_items(id) ON DELETE SET NULL,
+          item_id VARCHAR(36) NULL,
+          sku_bom_id VARCHAR(36),
+          sku VARCHAR(80),
+          catalogue_id VARCHAR(36),
+          source_catalogue_token VARCHAR(80),
+          catalogue_title VARCHAR(200),
           subject VARCHAR(255),
           message TEXT NOT NULL,
           status VARCHAR(40) DEFAULT 'NEW',
@@ -416,6 +438,11 @@ export const ensureCanonicalAccountsSchema = async () => {
         )
       `);
       await dbExec(`ALTER TABLE storefront_inquiries ADD COLUMN IF NOT EXISTS reference_image TEXT`);
+      await dbExec(`ALTER TABLE storefront_inquiries ADD COLUMN IF NOT EXISTS sku_bom_id VARCHAR(36)`);
+      await dbExec(`ALTER TABLE storefront_inquiries ADD COLUMN IF NOT EXISTS sku VARCHAR(80)`);
+      await dbExec(`ALTER TABLE storefront_inquiries ADD COLUMN IF NOT EXISTS catalogue_id VARCHAR(36)`);
+      await dbExec(`ALTER TABLE storefront_inquiries ADD COLUMN IF NOT EXISTS source_catalogue_token VARCHAR(80)`);
+      await dbExec(`ALTER TABLE storefront_inquiries ADD COLUMN IF NOT EXISTS catalogue_title VARCHAR(200)`);
 
       await dbExec(`
         CREATE TABLE IF NOT EXISTS storefront_orders (
@@ -433,6 +460,9 @@ export const ensureCanonicalAccountsSchema = async () => {
           razorpay_order_id VARCHAR(120),
           razorpay_payment_id VARCHAR(120),
           accounting_invoice_no VARCHAR(80),
+          catalogue_id VARCHAR(36),
+          source_catalogue_token VARCHAR(80),
+          catalogue_title VARCHAR(200),
           created_at TIMESTAMP DEFAULT NOW()
         )
       `);
@@ -441,6 +471,9 @@ export const ensureCanonicalAccountsSchema = async () => {
       await dbExec(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS razorpay_order_id VARCHAR(120)`);
       await dbExec(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS razorpay_payment_id VARCHAR(120)`);
       await dbExec(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS accounting_invoice_no VARCHAR(80)`);
+      await dbExec(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS catalogue_id VARCHAR(36)`);
+      await dbExec(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS source_catalogue_token VARCHAR(80)`);
+      await dbExec(`ALTER TABLE storefront_orders ADD COLUMN IF NOT EXISTS catalogue_title VARCHAR(200)`);
 
       await dbExec(`
         CREATE TABLE IF NOT EXISTS storefront_payment_transactions (
@@ -456,11 +489,20 @@ export const ensureCanonicalAccountsSchema = async () => {
           currency VARCHAR(10) DEFAULT 'INR',
           items_json JSONB DEFAULT '[]'::jsonb,
           notes TEXT,
+          catalogue_id VARCHAR(36),
+          source_catalogue_token VARCHAR(80),
+          catalogue_title VARCHAR(200),
           status VARCHAR(30) DEFAULT 'CREATED',
           paid_at TIMESTAMP,
           created_at TIMESTAMP DEFAULT NOW()
         )
       `);
+      await dbExec(`ALTER TABLE storefront_payment_transactions ADD COLUMN IF NOT EXISTS catalogue_id VARCHAR(36)`);
+      await dbExec(`ALTER TABLE storefront_payment_transactions ADD COLUMN IF NOT EXISTS source_catalogue_token VARCHAR(80)`);
+      await dbExec(`ALTER TABLE storefront_payment_transactions ADD COLUMN IF NOT EXISTS catalogue_title VARCHAR(200)`);
+      await dbExec(`CREATE INDEX IF NOT EXISTS idx_sf_carts_cat ON storefront_customer_carts(shop_id, catalogue_id) WHERE catalogue_id IS NOT NULL`);
+      await dbExec(`CREATE INDEX IF NOT EXISTS idx_sf_orders_cat ON storefront_orders(shop_id, catalogue_id) WHERE catalogue_id IS NOT NULL`);
+      await dbExec(`CREATE INDEX IF NOT EXISTS idx_sf_inquiries_cat ON storefront_inquiries(shop_id, catalogue_id) WHERE catalogue_id IS NOT NULL`);
       await dbExec(`ALTER TABLE stock_transactions ADD COLUMN IF NOT EXISTS client_id INTEGER`);
 
       // Idempotently consolidate & migrate legacy storefront_customers into shop_accounts

@@ -40,6 +40,12 @@ export const normalizeShareVisibilityMode = (mode) => {
   return 'FULL';
 };
 
+export const isCataloguePricingAllowed = (visibilityMode = 'FULL', item = null) => {
+  if (normalizeShareVisibilityMode(visibilityMode) !== 'FULL') return false;
+  if (!item) return true;
+  return Number(item.selling_price || 0) > 0;
+};
+
 export const computeDesignPipelineStages = ({ request_type = 'NEW_INTERNAL', is_stone_based = false } = {}) => {
   const isVariation = String(request_type || '').toUpperCase() === 'VARIATION';
   const isStone = Boolean(is_stone_based);

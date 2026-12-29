@@ -45,6 +45,7 @@ export const App = () => {
           <Route path="/shop/:slug" element={<PublicStorefrontPage />} />
         <Route path="/shop/:slug/account" element={<CustomerAccountPage />} />
         <Route path="/shop/:slug/product/:itemId" element={<PublicStorefrontPage />} />
+        <Route path="/shop/:slug/catalogue/:token" element={<PublicCataloguePage />} />
         <Route path="/catalogue/:token" element={<PublicCataloguePage />} />
         <Route path="/family" element={<FamilyPortalPage />} />
         <Route path="/super-admin" element={<SuperAdminPage />} />

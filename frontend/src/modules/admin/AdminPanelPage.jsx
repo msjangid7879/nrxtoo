@@ -18,6 +18,7 @@ import { ModuleShell } from '../../components/ModuleShell.jsx';
 import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { MastersManagerPanel } from '../../components/MastersManagerPanel.jsx';
 import { AccountMasterPanel } from './AccountMasterPanel.jsx';
+import { DataMigrationCenter } from './DataMigrationCenter.jsx';
 import { UserMasterPermissionsPanel } from './UserMasterPermissionsPanel.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
 import {
@@ -40,7 +41,7 @@ export const AdminPanelPage = () => {
 
   useEffect(() => {
     const urlTab = searchParams.get('tab');
-    if (urlTab && ['users', 'permissions', 'masters', 'accounts', 'modules'].includes(urlTab)) {
+    if (urlTab && ['users', 'permissions', 'masters', 'accounts', 'data-migration', 'modules'].includes(urlTab)) {
       setActiveTab(urlTab);
     }
   }, [searchParams]);
@@ -299,6 +300,9 @@ export const AdminPanelPage = () => {
 
         {/* Tab 2.6: Master Account Manager (admin?tab=accounts) */}
         {activeTab === 'accounts' && <AccountMasterPanel />}
+
+        {/* Tab 2.7: Data Import & Export Center (admin?tab=data-migration) */}
+        {activeTab === 'data-migration' && <DataMigrationCenter onFeedback={showFeedback} />}
 
         {/* Tab 3: Module Visibility & Settings */}
         {activeTab === 'modules' && (

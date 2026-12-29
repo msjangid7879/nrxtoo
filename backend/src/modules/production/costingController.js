@@ -17,6 +17,7 @@ import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/client
 import { resolveHsnCode } from '../../utils/accountingCalculations.js';
 import { emitFmsDomainEvent } from '../fms/fmsAutomationService.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
+import { deriveTargetReadyDate, formatDateIso, normalizeStageSchedule } from '../../utils/productionScheduleUtils.js';
 
 let costingTableEnsured = false;
 
@@ -143,7 +144,28 @@ export const ensureCostingTables = async () => {
   await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS attachments JSONB DEFAULT '[]'::jsonb`);
   await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS labour_lines JSONB DEFAULT '[]'::jsonb`);
   await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS sku_images JSONB DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS repair_cycle INTEGER DEFAULT 0`);
+  await query(`ALTER TABLE ready_jewellery_costings ADD COLUMN IF NOT EXISTS target_ready_date DATE`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS costing_status VARCHAR(30) DEFAULT 'PENDING'`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS costing_voucher_id VARCHAR(36)`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS repair_flag BOOLEAN DEFAULT FALSE`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS repair_cycle INTEGER DEFAULT 0`);
   await query(`CREATE INDEX IF NOT EXISTS idx_costings_voucher_id ON ready_jewellery_costings (shop_id, voucher_id)`);
+  try {
+    await query(
+      `UPDATE production_jobs j
+       SET costing_status = 'POSTED',
+           costing_voucher_id = COALESCE(j.costing_voucher_id, c.voucher_id, c.id)
+       FROM ready_jewellery_costings c
+       WHERE c.shop_id = j.shop_id
+         AND (c.inventory_posted = TRUE OR UPPER(COALESCE(c.status, '')) = 'POSTED')
+         AND (c.job_id = j.id OR UPPER(REPLACE(COALESCE(j.job_no, ''), 'JOB-', '')) = UPPER(REPLACE(COALESCE(c.job_no, ''), 'JOB-', '')))
+         AND COALESCE(j.costing_status, 'PENDING') <> 'POSTED'
+         AND COALESCE(j.repair_flag, FALSE) = FALSE`
+    );
+  } catch {
+    // ignore partial schema states on initial startup
+  }
   costingTableEnsured = true;
 };
 
@@ -178,10 +200,16 @@ const groupRowsIntoVouchers = ({ vouchersRows = [], costingsRows = [], allJobsMa
 
   const maskedCostings = (costingsRows || []).map((c) => {
     const linkedJob = c.job_id ? allJobsMap.get(c.job_id) : null;
+    const rowTargetReady =
+      formatDateIso(c.target_ready_date) ||
+      formatDateIso(linkedJob?.target_ready_date) ||
+      formatDateIso(linkedJob?.del_date) ||
+      null;
     return maskClientNameForRole(
       {
         ...c,
         order_no: c.order_no || linkedJob?.order_no || '',
+        target_ready_date: rowTargetReady,
         linked_job_status: linkedJob ? linkedJob.status : null,
         linked_job_completed: linkedJob ? isJobPipelineCompleted(linkedJob) : null,
       },
@@ -235,9 +263,15 @@ const groupRowsIntoVouchers = ({ vouchersRows = [], costingsRows = [], allJobsMa
   const vouchers = Array.from(grouped.values()).map((v) => {
     const sortedRows = [...v.rows].sort((a, b) => Number(a.line_no || 1) - Number(b.line_no || 1));
     const totals = computeVoucherTotals(sortedRows);
+    let maxTargetReady = '';
+    for (const r of sortedRows) {
+      const iso = formatDateIso(r.target_ready_date);
+      if (iso && iso > maxTargetReady) maxTargetReady = iso;
+    }
     return {
       ...v,
       rows: sortedRows,
+      target_ready_date: maxTargetReady || null,
       inventory_posted: v.inventory_posted || sortedRows.some((r) => Boolean(r.inventory_posted)),
       totals,
     };
@@ -253,14 +287,15 @@ export const getCostingsBootstrap = async (req, res) => {
     const shopId = req.shopId;
     const canSeeNames = isClientPiiAuthorized(req.user);
 
-    const [vrInfo, vouchersRes, costingsRes, jobsRes, bomsRes, ordItemsRes, ordsRes, invRes] = await Promise.all([
+    const [vrInfo, vouchersRes, costingsRes, jobsRes, jobStagesRes, bomsRes, ordItemsRes, ordsRes, invRes] = await Promise.all([
       computeNextCostingVrNo(shopId),
       query(`SELECT * FROM ready_jewellery_costing_vouchers WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
       query(`SELECT * FROM ready_jewellery_costings WHERE shop_id = $1 ORDER BY created_at DESC, line_no ASC`, [shopId]),
       query(`SELECT * FROM production_jobs WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
+      query(`SELECT job_id, stage_order, process_code, stage_due_date, p_date, process_remark, stage_status FROM production_job_stages WHERE shop_id = $1 ORDER BY stage_order ASC`, [shopId]).catch(() => ({ rows: [] })),
       query(`SELECT * FROM production_sku_boms WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE ORDER BY updated_at DESC`, [shopId]),
-      query(`SELECT id, order_id, sku, design_no, fineness, stone_bom, component_bom, gross_wt, net_wt, loss_pct, metal_rate, labour_amt, labour_details FROM production_order_items WHERE shop_id = $1`, [shopId]),
-      query(`SELECT id, order_no, client_id, client_code, client_name FROM production_orders WHERE shop_id = $1`, [shopId]),
+      query(`SELECT id, order_id, sku, design_no, fineness, del_date, stone_bom, component_bom, gross_wt, net_wt, loss_pct, metal_rate, labour_amt, labour_details FROM production_order_items WHERE shop_id = $1`, [shopId]),
+      query(`SELECT id, order_no, del_date, client_id, client_code, client_name FROM production_orders WHERE shop_id = $1`, [shopId]),
       query(`SELECT id, sku, name, category, vault_location, current_stock, cost_price, selling_price, origin_type, origin_ref, origin_job_no FROM inventory_items WHERE shop_id = $1 AND category = 'Jewellery' ORDER BY created_at DESC`, [shopId]),
     ]);
 
@@ -308,13 +343,47 @@ export const getCostingsBootstrap = async (req, res) => {
     const oiMap = new Map((ordItemsRes.rows || []).map((oi) => [oi.id, oi]));
     const ordMap = new Map((ordsRes.rows || []).map((o) => [o.id, o]));
     const bomBySku = new Map((bomsRes.rows || []).map((b) => [String(b.sku || '').toUpperCase().trim(), b]));
+    const stagesByJob = new Map();
+    for (const st of jobStagesRes.rows || []) {
+      if (!stagesByJob.has(st.job_id)) stagesByJob.set(st.job_id, []);
+      const stageIso = formatDateIso(st.p_date || st.stage_due_date) || null;
+      stagesByJob.get(st.job_id).push({
+        stage_order: Number(st.stage_order || 1),
+        process_code: st.process_code,
+        p_date: stageIso,
+        stage_due_date: stageIso,
+        process_remark: st.process_remark || '',
+        stage_status: st.stage_status || 'PENDING',
+      });
+    }
 
     const hydratedJobs = (jobsRes.rows || []).map((j) => {
       const oi = oiMap.get(j.order_item_id);
       const ord = ordMap.get(j.order_id);
       const bom = bomBySku.get(String(j.sku || '').toUpperCase().trim());
+      const normSched = normalizeStageSchedule({
+        process_sequence: j.process_sequence || [],
+        process_due_dates: j.process_due_dates || {},
+        stage_schedule: stagesByJob.get(j.id) || j.stage_schedule || [],
+      });
+      const derivedTargetReady =
+        formatDateIso(j.target_ready_date) ||
+        deriveTargetReadyDate({
+          stage_schedule: normSched.stageSchedule,
+          process_due_dates: normSched.processDueDates,
+          del_date: j.del_date || oi?.del_date || ord?.del_date,
+        }) ||
+        null;
+      const hydratedJ = {
+        ...j,
+        target_ready_date: derivedTargetReady,
+        process_sequence: normSched.processSequence,
+        process_due_dates: normSched.processDueDates,
+        stage_schedule: normSched.stageSchedule,
+        stages: normSched.stageSchedule,
+      };
       const defaults = extractJobCostingLineDefaults({
-        job: j,
+        job: hydratedJ,
         orderItem: oi,
         orderRow: ord,
         bom,
@@ -322,7 +391,7 @@ export const getCostingsBootstrap = async (req, res) => {
       });
       return maskClientNameForRole(
         {
-          ...j,
+          ...hydratedJ,
           ...defaults,
           fineness: defaults.purity,
           labour_rate: bom?.labour_rate || 0,
@@ -331,7 +400,13 @@ export const getCostingsBootstrap = async (req, res) => {
       );
     });
 
-    const { postedJobIds, postedJobNos } = buildPostedJobIndex(costingsRes.rows || []);
+    const jobRepairCycleMap = new Map(
+      (jobsRes.rows || []).map((j) => [String(j.id), Number(j.repair_cycle || 0)])
+    );
+    const { postedJobIds, postedJobNos } = buildPostedJobIndex(costingsRes.rows || [], null, {
+      includeDrafts: true,
+      jobRepairCycleMap,
+    });
     const allJobsMap = new Map(hydratedJobs.map((j) => [j.id, j]));
     const eligibleJobs = hydratedJobs.filter((j) =>
       isJobEligibleForCosting({ job: j, postedJobIds, postedJobNos })
@@ -444,14 +519,25 @@ const persistCostingRowTx = async ({
     }
 
     const canonicalJobNo = normalizeCostingJobNo(linkedJob.job_no);
+    const jobCycle = Number(linkedJob.repair_cycle || 0);
+    if (
+      String(linkedJob.costing_status || '').toUpperCase() === 'POSTED' &&
+      (!existingRow || existingRow.voucher_id !== linkedJob.costing_voucher_id)
+    ) {
+      const err = new Error(`Job #${canonicalJobNo} is already marked POSTED to Costing.`);
+      err.statusCode = 409;
+      throw err;
+    }
+
     const dupPostedRes = await dbExec(
       `SELECT id, vr_no FROM ready_jewellery_costings
        WHERE shop_id = $1
          AND id <> $2
+         AND COALESCE(repair_cycle, 0) = $5
          AND (inventory_posted = TRUE OR UPPER(COALESCE(status, '')) = 'POSTED')
          AND (job_id = $3 OR ($4::text <> '' AND UPPER(REPLACE(COALESCE(job_no, ''), 'JOB-', '')) = UPPER($4)))
        LIMIT 1`,
-      [shopId, finalId, linkedJob.id, canonicalJobNo]
+      [shopId, finalId, linkedJob.id, canonicalJobNo, jobCycle]
     );
     if (dupPostedRes.rowCount > 0) {
       const err = new Error(`Job #${canonicalJobNo} is already posted to Costing Vr #${dupPostedRes.rows[0].vr_no}.`);
@@ -555,6 +641,16 @@ const persistCostingRowTx = async ({
   const rowVrDate = voucherHeader.vr_date || mergedInput.vr_date || null;
   const rowCategory = String(mergedInput.category_item || bom?.category || 'Jewellery');
   const rowCollection = String(mergedInput.collection || bom?.collection || '');
+  const rowRepairCycle = Number(linkedJob?.repair_cycle ?? rawInput.repair_cycle ?? 0);
+  const rowTargetReadyDate =
+    formatDateIso(mergedInput.target_ready_date) ||
+    formatDateIso(linkedJob?.target_ready_date) ||
+    deriveTargetReadyDate({
+      stage_schedule: linkedJob?.stage_schedule || [],
+      process_due_dates: linkedJob?.process_due_dates || {},
+      del_date: linkedJob?.del_date || linkedOrdItem?.del_date,
+    }) ||
+    null;
 
   if (existingRow) {
     await dbExec(
@@ -573,7 +669,9 @@ const persistCostingRowTx = async ({
            stone_bom = $53::jsonb, component_bom = $54::jsonb, labour_details = $55::jsonb, labour_lines = $56::jsonb,
            currency = $57, exchange_rate = $58, supplier_name = $59, ref_no = $60, vnd_ref_no = $61, associate_name = $62,
            attachments = $63::jsonb, sku_images = $64::jsonb,
-           notes = $65, status = $66, mark_job_completed = $67, updated_by_id = $70, updated_by_name = $71, updated_at = NOW()
+           notes = $65, status = $66, mark_job_completed = $67, repair_cycle = $72,
+           target_ready_date = COALESCE($73, target_ready_date),
+           updated_by_id = $70, updated_by_name = $71, updated_at = NOW()
        WHERE id = $68 AND shop_id = $69`,
       [
         voucherId || null, lineNo, finalVrNo, finalVrSeq, rowVrDate,
@@ -604,7 +702,7 @@ const persistCostingRowTx = async ({
         String(voucherHeader.associate_name ?? mergedInput.associate_name ?? ''),
         JSON.stringify(headerAttach), JSON.stringify(bomImgs),
         String(voucherHeader.remarks ?? mergedInput.notes ?? ''), nextStatus, markJobCompleted,
-        finalId, shopId, actor.id, actor.name,
+        finalId, shopId, actor.id, actor.name, rowRepairCycle, rowTargetReadyDate,
       ]
     );
   } else {
@@ -620,7 +718,7 @@ const persistCostingRowTx = async ({
          total_cost, unit_cost, markup_pct, selling_price,
          stone_bom, component_bom, labour_details, labour_lines,
          currency, exchange_rate, supplier_name, ref_no, vnd_ref_no, associate_name, attachments, sku_images,
-         notes, status, mark_job_completed, created_by, created_by_id, created_by_name
+         notes, status, mark_job_completed, repair_cycle, target_ready_date, created_by, created_by_id, created_by_name
        ) VALUES (
          $1,$2,$3,$4,$5,$6,COALESCE($7, CURRENT_DATE),$8,$9,$10,
          $11,$12,$13,$14,$15,$16,
@@ -632,7 +730,7 @@ const persistCostingRowTx = async ({
          $51,$52,$53,$54,
          $55::jsonb,$56::jsonb,$57::jsonb,$58::jsonb,
          $59,$60,$61,$62,$63,$64,$65::jsonb,$66::jsonb,
-         $67,$68,$69,$70,$71,$72
+         $67,$68,$69,$73,$74,$70,$71,$72
        )`,
       [
         finalId, shopId, voucherId || null, lineNo, finalVrNo, finalVrSeq, rowVrDate,
@@ -661,8 +759,20 @@ const persistCostingRowTx = async ({
         String(voucherHeader.associate_name ?? mergedInput.associate_name ?? ''),
         JSON.stringify(headerAttach), JSON.stringify(bomImgs),
         String(voucherHeader.remarks ?? mergedInput.notes ?? ''), nextStatus, markJobCompleted, actor.name || userId || null,
-        actor.id, actor.name,
+        actor.id, actor.name, rowRepairCycle, rowTargetReadyDate,
       ]
+    );
+  }
+
+  if (!isPosting && jobId) {
+    await dbExec(
+      `UPDATE production_jobs
+       SET costing_voucher_id = COALESCE(costing_voucher_id, $3),
+           updated_by_id = $4,
+           updated_by_name = $5,
+           updated_at = NOW()
+       WHERE id = $1 AND shop_id = $2 AND COALESCE(costing_status, 'PENDING') <> 'POSTED'`,
+      [jobId, shopId, voucherId || finalId, actor.id, actor.name]
     );
   }
 
@@ -836,10 +946,18 @@ const persistCostingRowTx = async ({
       );
     }
 
-    if (jobId && markJobCompleted) {
+    if (jobId) {
       await dbExec(
-        `UPDATE production_jobs SET status = 'COMPLETED', qc_status = 'PASSED', updated_by_id = $3, updated_by_name = $4, updated_at = NOW() WHERE id = $1 AND shop_id = $2`,
-        [jobId, shopId, actor.id, actor.name]
+        `UPDATE production_jobs
+         SET status = CASE WHEN $3 THEN 'COMPLETED' ELSE status END,
+             qc_status = CASE WHEN $3 THEN 'PASSED' ELSE qc_status END,
+             costing_status = 'POSTED',
+             costing_voucher_id = $4,
+             updated_by_id = $5,
+             updated_by_name = $6,
+             updated_at = NOW()
+         WHERE id = $1 AND shop_id = $2`,
+        [jobId, shopId, Boolean(markJobCompleted), voucherId || finalId, actor.id, actor.name]
       );
     }
 
@@ -1054,11 +1172,21 @@ export const saveOrPostCosting = async (req, res) => {
       const existingRowMap = new Map(existingRows.map((r) => [r.id, r]));
       const keptIds = rowsInput.map((r) => r.id).filter((id) => Boolean(id && existingRowMap.has(id)));
       if (existingRows.length > 0) {
-        await dbExec(
+        const delDraftRes = await dbExec(
           `DELETE FROM ready_jewellery_costings
-           WHERE voucher_id = $1 AND shop_id = $2 AND inventory_posted = FALSE AND id <> ALL($3::text[])`,
+           WHERE voucher_id = $1 AND shop_id = $2 AND inventory_posted = FALSE AND id <> ALL($3::text[])
+           RETURNING job_id`,
           [voucherId, shopId, keptIds.length > 0 ? keptIds : ['__NONE__']]
         );
+        const removedJobIds = (delDraftRes.rows || []).map((r) => r.job_id).filter(Boolean);
+        if (removedJobIds.length > 0) {
+          await dbExec(
+            `UPDATE production_jobs
+             SET costing_voucher_id = NULL, updated_at = NOW()
+             WHERE shop_id = $1 AND id = ANY($2::text[]) AND costing_voucher_id = $3 AND COALESCE(costing_status, 'PENDING') <> 'POSTED'`,
+            [shopId, removedJobIds, voucherId]
+          );
+        }
       }
 
       const savedRows = [];
@@ -1314,6 +1442,14 @@ export const deleteCosting = async (req, res) => {
       }
       await client.query(`DELETE FROM ready_jewellery_costings WHERE voucher_id = $1 AND shop_id = $2`, [voucher.id, req.shopId]);
       await client.query(`DELETE FROM ready_jewellery_costing_vouchers WHERE id = $1 AND shop_id = $2`, [voucher.id, req.shopId]);
+      await client.query(
+        `UPDATE production_jobs
+         SET costing_voucher_id = NULL,
+             costing_status = CASE WHEN COALESCE(costing_status, 'PENDING') = 'POSTED' THEN costing_status ELSE 'PENDING' END,
+             updated_at = NOW()
+         WHERE shop_id = $1 AND costing_voucher_id = $2 AND COALESCE(costing_status, 'PENDING') <> 'POSTED'`,
+        [req.shopId, voucher.id]
+      );
       await client.query('COMMIT');
       return res.json({ success: true, message: `Draft Costing Vr #${voucher.vr_no} deleted.` });
     }
@@ -1334,6 +1470,14 @@ export const deleteCosting = async (req, res) => {
       });
     }
     await client.query(`DELETE FROM ready_jewellery_costings WHERE id = $1 AND shop_id = $2`, [req.params.id, req.shopId]);
+    await client.query(
+      `UPDATE production_jobs
+       SET costing_voucher_id = NULL,
+           costing_status = CASE WHEN COALESCE(costing_status, 'PENDING') = 'POSTED' THEN costing_status ELSE 'PENDING' END,
+           updated_at = NOW()
+       WHERE shop_id = $1 AND costing_voucher_id = $2 AND COALESCE(costing_status, 'PENDING') <> 'POSTED'`,
+      [req.shopId, req.params.id]
+    );
     await client.query('COMMIT');
     res.json({ success: true, message: `Draft Costing Vr #${resRow.rows[0].vr_no} deleted.` });
   } catch (err) {

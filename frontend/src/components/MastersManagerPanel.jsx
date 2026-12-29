@@ -12,6 +12,7 @@ import {
   Search,
   Trash2,
   BookUser,
+  ArrowUpDown,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -102,6 +103,12 @@ export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) 
     user,
     moduleKey: 'admin',
     tabKey: 'accounts',
+    action: 'read',
+  });
+  const canOpenDataMigration = checkTabPermission({
+    user,
+    moduleKey: 'admin',
+    tabKey: 'data-migration',
     action: 'read',
   });
 
@@ -307,6 +314,15 @@ export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) 
               >
                 <BookUser className="w-3.5 h-3.5" />
                 <span>Account Master</span>
+              </Link>
+            )}
+            {canOpenDataMigration && (
+              <Link
+                to="/admin?tab=data-migration"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-neutral-300 bg-neutral-50 hover:bg-neutral-100 text-xs font-medium text-neutral-800"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                <span>Data Import &amp; Export</span>
               </Link>
             )}
             {canCreate && (

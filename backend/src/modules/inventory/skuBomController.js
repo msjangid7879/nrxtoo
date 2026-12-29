@@ -625,17 +625,20 @@ export const listShopClientCodes = async (req, res, next) => {
     await ensureSkuBomTables();
     const canSeeNames = isClientPiiAuthorized(req.user);
     const rowsRes = await query(
-      `SELECT client_id AS id, client_code, COALESCE(client_source, 'OFFLINE') AS client_source, account_name AS full_name
+      `SELECT id AS account_id, client_id AS id, client_code, COALESCE(client_source, 'OFFLINE') AS client_source, account_name AS full_name
        FROM shop_accounts
-       WHERE shop_id = $1 AND client_id IS NOT NULL AND client_code IS NOT NULL AND TRIM(client_code) <> ''
+       WHERE shop_id = $1
+         AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL)
+         AND client_code IS NOT NULL AND TRIM(client_code) <> ''
        ORDER BY client_code ASC`,
       [req.shopId]
     );
     const clients = (rowsRes.rows || []).map((r) => ({
       id: r.id,
+      account_id: r.account_id,
       client_code: r.client_code,
       client_source: r.client_source || 'OFFLINE',
-      ...(canSeeNames ? { full_name: r.full_name } : {}),
+      ...(canSeeNames ? { full_name: r.full_name, label: r.full_name } : {}),
     }));
     res.json({ success: true, clients, can_view_names: canSeeNames });
   } catch (err) {

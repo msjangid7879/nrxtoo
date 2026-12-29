@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Lock, Search, Sparkles, X } from 'lucide-react';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
 import { normalizeCostingJobNo } from '../../utils/costingCalculations.js';
+import { deriveTargetReadyDate, getStageDueStatus } from '../../utils/productionScheduleUtils.js';
 
 /**
  * Multi-select modal for "Show Detail": lists completed, pending-costing job cards for the active shop.
@@ -18,6 +19,11 @@ export const PendingJobsPickerModal = ({
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState([]);
 
+  useEffect(() => {
+    const validIds = new Set((eligibleJobs || []).map((j) => j.id));
+    setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
+  }, [eligibleJobs, isOpen]);
+
   const inVoucherIds = useMemo(
     () => new Set((existingRows || []).map((r) => r.job_id).filter(Boolean)),
     [existingRows]
@@ -30,6 +36,9 @@ export const PendingJobsPickerModal = ({
   const availableJobs = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (eligibleJobs || []).filter((j) => {
+      if (String(j.costing_status || '').toUpperCase() === 'POSTED' || j.costing_voucher_id) {
+        return false;
+      }
       const cleanNo = normalizeCostingJobNo(j.job_no);
       const alreadyInVoucher =
         inVoucherIds.has(j.id) || (cleanNo && inVoucherNos.has(cleanNo.toUpperCase()));
@@ -152,6 +161,7 @@ export const PendingJobsPickerModal = ({
                     <th className="py-2.5 px-3 w-10">Pick</th>
                     <th className="py-2.5 px-3">Job #</th>
                     <th className="py-2.5 px-3">Order #</th>
+                    <th className="py-2.5 px-3">Target Ready</th>
                     <th className="py-2.5 px-3">SKU &amp; Item</th>
                     <th className="py-2.5 px-3">Metal / Purity</th>
                     <th className="py-2.5 px-3">Client Code</th>
@@ -193,6 +203,24 @@ export const PendingJobsPickerModal = ({
                           </span>
                         </td>
                         <td className="py-2.5 px-3 font-mono text-neutral-600">{j.order_no || '—'}</td>
+                        <td className="py-2.5 px-3 font-mono">
+                          {(() => {
+                            const tIso = j.target_ready_date || deriveTargetReadyDate(j);
+                            if (!tIso) return <span className="text-neutral-300">—</span>;
+                            const dState = getStageDueStatus(tIso, String(j.status || '').toUpperCase() === 'COMPLETED');
+                            return (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  dState.isOverdue
+                                    ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                    : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                }`}
+                              >
+                                {dState.dueDate}
+                              </span>
+                            );
+                          })()}
+                        </td>
                         <td className="py-2.5 px-3">
                           <div className="flex items-center gap-2">
                             {thumb && (

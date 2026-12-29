@@ -21,8 +21,15 @@ export const FMS_TRIGGER_EVENTS = [
     key: 'ORDER_CREATED',
     label: 'New Order Created',
     module: 'orders',
-    description: 'Fires when a new Jewellery Order is created in Production or Clients.',
+    description: 'Fires when a new Jewellery Order or attributed Catalogue Order is created in Production, Clients, or Storefront.',
     default_link: '/production?tab=orders',
+  },
+  {
+    key: 'CATALOGUE_QUOTE_REQUESTED',
+    label: 'Catalogue Quote / Inquiry Requested',
+    module: 'clients',
+    description: 'Fires when a client submits a quote request or inquiry from a Shared / Private Catalogue.',
+    default_link: '/clients?tab=messages',
   },
   {
     key: 'ORDER_CONFIRMATION_REQUESTED',

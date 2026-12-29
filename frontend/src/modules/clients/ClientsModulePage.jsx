@@ -852,6 +852,11 @@ export const ClientsModulePage = () => {
                           <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-neutral-100 text-neutral-700">
                             {inq.status || 'NEW'}
                           </span>
+                          {(inq.catalogue_title || inq.source_catalogue_token) && (
+                            <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-purple-50 text-purple-800 border border-purple-200">
+                              Catalogue: {inq.catalogue_title || inq.source_catalogue_token}
+                            </span>
+                          )}
                           {inq.subject && !isCustomDesign && (
                             <span className="text-[11px] text-amber-800 font-medium">• {inq.subject}</span>
                           )}

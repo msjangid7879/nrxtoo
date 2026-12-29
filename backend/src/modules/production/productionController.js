@@ -9,6 +9,8 @@ import {
   saveJewelleryOrder,
 } from '../orders/ordersController.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
+import { checkLocationScope } from '../../config/modulePermissionsConfig.js';
+import { deriveTargetReadyDate, formatDateIso, getStageDueStatus, normalizeStageSchedule, resolveStageDueDate } from '../../utils/productionScheduleUtils.js';
 
 let productionTablesEnsured = false;
 
@@ -194,6 +196,54 @@ export const ensureProductionTables = async () => {
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS client_code VARCHAR(40)`);
   await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS client_id INTEGER`);
   await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS client_code VARCHAR(40)`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS costing_status VARCHAR(30) DEFAULT 'PENDING'`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS costing_voucher_id VARCHAR(36)`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS repair_flag BOOLEAN DEFAULT FALSE`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS repair_cycle INTEGER DEFAULT 0`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS repair_source_inventory_id VARCHAR(36)`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS repair_source_costing_id VARCHAR(36)`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS repair_reason TEXT DEFAULT ''`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS process_due_dates JSONB DEFAULT '{}'::jsonb`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS stage_schedule JSONB DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS target_ready_date DATE`);
+  await query(`
+    CREATE TABLE IF NOT EXISTS production_job_stages (
+      id VARCHAR(36) PRIMARY KEY,
+      shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      job_id VARCHAR(36) NOT NULL REFERENCES production_jobs(id) ON DELETE CASCADE,
+      stage_order INTEGER NOT NULL DEFAULT 1,
+      process_code VARCHAR(30) NOT NULL,
+      stage_due_date DATE,
+      p_date DATE,
+      process_remark TEXT DEFAULT '',
+      stage_status VARCHAR(30) DEFAULT 'PENDING',
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE (job_id, stage_order, process_code)
+    )
+  `);
+  await query(`ALTER TABLE production_job_stages ADD COLUMN IF NOT EXISTS p_date DATE`);
+  await query(`UPDATE production_job_stages SET p_date = stage_due_date WHERE p_date IS NULL AND stage_due_date IS NOT NULL`).catch(() => {});
+  await query(`CREATE INDEX IF NOT EXISTS idx_prod_job_stages_shop_job ON production_job_stages (shop_id, job_id, stage_order)`);
+  await query(`
+    CREATE TABLE IF NOT EXISTS production_repair_logs (
+      id VARCHAR(36) PRIMARY KEY,
+      shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
+      job_id VARCHAR(36) NOT NULL REFERENCES production_jobs(id) ON DELETE CASCADE,
+      job_no VARCHAR(40) NOT NULL,
+      repair_cycle INTEGER NOT NULL DEFAULT 1,
+      inventory_item_id VARCHAR(36),
+      costing_id VARCHAR(36),
+      costing_voucher_id VARCHAR(36),
+      sku VARCHAR(80),
+      qty NUMERIC(12,3) DEFAULT 1,
+      vault_location VARCHAR(40) DEFAULT 'MAIN_VAULT',
+      reason TEXT DEFAULT '',
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+  await query(`CREATE INDEX IF NOT EXISTS idx_prod_repair_logs_shop_job ON production_repair_logs (shop_id, job_id, repair_cycle)`);
   await query(`
     CREATE TABLE IF NOT EXISTS production_job_sequences (
       shop_id VARCHAR(36) PRIMARY KEY,
@@ -202,7 +252,48 @@ export const ensureProductionTables = async () => {
       updated_at TIMESTAMP DEFAULT NOW()
     )
   `);
+  await ensureAuditColumnsForTables(['production_jobs', 'production_job_stages', 'production_repair_logs']);
   productionTablesEnsured = true;
+};
+
+const syncJobProcessStagesTx = async ({
+  dbExec,
+  shopId,
+  jobId,
+  processSequence = [],
+  processDueDates = {},
+  stageSchedule = [],
+  actor = { id: null, name: null },
+}) => {
+  const norm = normalizeStageSchedule({
+    process_sequence: processSequence,
+    process_due_dates: processDueDates,
+    stage_schedule: stageSchedule,
+  });
+
+  await dbExec(`DELETE FROM production_job_stages WHERE shop_id = $1 AND job_id = $2`, [shopId, jobId]);
+  for (const st of norm.stageSchedule) {
+    const stageDate = st.p_date || st.stage_due_date || null;
+    await dbExec(
+      `INSERT INTO production_job_stages (
+         id, shop_id, job_id, stage_order, process_code, stage_due_date, p_date, process_remark, stage_status,
+         created_by_id, created_by_name, updated_by_id, updated_by_name
+       ) VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$9,$10)`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        jobId,
+        st.stage_order,
+        st.process_code,
+        stageDate,
+        st.process_remark || '',
+        st.stage_status || 'PENDING',
+        actor.id,
+        actor.name,
+      ]
+    );
+  }
+  return norm;
 };
 
 const normalizeNumericJobStr = (raw) => String(raw ?? '').replace(/^JOB-/i, '').trim();
@@ -258,15 +349,34 @@ export const getProductionOverview = async (req, res) => {
     await ensureShopDefaultProcesses(req.shopId);
     const shopId = req.shopId;
 
-    const [procRes, bomRes, ordRes, ordItemsRes, jobsRes, wipRes, refRes, ordSeqInfo] = await Promise.all([
+    const [procRes, bomRes, ordRes, ordItemsRes, jobsRes, jobStagesRes, wipRes, refRes, ordSeqInfo, invJewelRes, costRowsRes] = await Promise.all([
       query(`SELECT * FROM production_processes WHERE shop_id = $1 ORDER BY sequence_order ASC, code ASC`, [shopId]),
       query(`SELECT * FROM production_sku_boms WHERE shop_id = $1 ORDER BY updated_at DESC`, [shopId]),
       query(`SELECT * FROM production_orders WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
       query(`SELECT * FROM production_order_items WHERE shop_id = $1 ORDER BY line_no ASC, created_at DESC`, [shopId]),
       query(`SELECT * FROM production_jobs WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
+      query(`SELECT * FROM production_job_stages WHERE shop_id = $1 ORDER BY stage_order ASC`, [shopId]).catch(() => ({ rows: [] })),
       query(`SELECT * FROM production_wip_routes WHERE shop_id = $1 ORDER BY updated_at DESC LIMIT 200`, [shopId]),
       query(`SELECT * FROM production_loss_refinery_batches WHERE shop_id = $1 ORDER BY created_at DESC LIMIT 200`, [shopId]),
       computeNextSequentialOrderNo(shopId),
+      query(
+        `SELECT id, sku, name, vault_location, current_stock, approval_reserved_qty,
+                origin_type, origin_ref, origin_job_no, gross_weight, net_weight, metal_type, purity, cost_price
+         FROM inventory_items
+         WHERE shop_id = $1
+           AND category = 'Jewellery'
+           AND (COALESCE(current_stock, 0) - COALESCE(approval_reserved_qty, 0)) > 0
+           AND (UPPER(COALESCE(origin_type, '')) = 'PRODUCTION' OR COALESCE(origin_job_no, '') <> '')
+         ORDER BY updated_at DESC NULLS LAST, created_at DESC`,
+        [shopId]
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT id, voucher_id, vr_no, job_id, job_no, inventory_item_id, sku, inventory_posted, status
+         FROM ready_jewellery_costings
+         WHERE shop_id = $1 AND (inventory_posted = TRUE OR UPPER(COALESCE(status, '')) = 'POSTED')
+         ORDER BY created_at DESC`,
+        [shopId]
+      ).catch(() => ({ rows: [] })),
     ]);
 
     const seqState = await computeJobSequenceState(shopId);
@@ -275,16 +385,100 @@ export const getProductionOverview = async (req, res) => {
     for (const b of bomRes.rows || []) {
       bomBySku.set(String(b.sku || '').toUpperCase().trim(), b);
     }
+
+    const stagesByJobId = new Map();
+    for (const st of jobStagesRes.rows || []) {
+      if (!stagesByJobId.has(st.job_id)) stagesByJobId.set(st.job_id, []);
+      const stageIso = formatDateIso(st.p_date || st.stage_due_date) || null;
+      stagesByJobId.get(st.job_id).push({
+        stage_order: Number(st.stage_order || 1),
+        process_code: st.process_code,
+        p_date: stageIso,
+        stage_due_date: stageIso,
+        process_remark: st.process_remark || '',
+        stage_status: st.stage_status || 'PENDING',
+      });
+    }
+
+    const jobsById = new Map();
+    const jobsByNo = new Map();
     const jobsWithSkuMedia = (jobsRes.rows || []).map((j) => {
       const matchedBom = bomBySku.get(String(j.sku || '').toUpperCase().trim());
-      return maskClientNameForRole(
+      const normSched = normalizeStageSchedule({
+        process_sequence: j.process_sequence || [],
+        process_due_dates: j.process_due_dates || {},
+        stage_schedule: stagesByJobId.get(j.id) || j.stage_schedule || [],
+      });
+      const derivedTargetReady =
+        formatDateIso(j.target_ready_date) ||
+        deriveTargetReadyDate({
+          stage_schedule: normSched.stageSchedule,
+          process_due_dates: normSched.processDueDates,
+          del_date: j.del_date,
+        }) ||
+        null;
+      const enriched = maskClientNameForRole(
         {
           ...j,
+          target_ready_date: derivedTargetReady,
+          process_sequence: normSched.processSequence,
+          process_due_dates: normSched.processDueDates,
+          stage_schedule: normSched.stageSchedule,
+          stages: normSched.stageSchedule,
           sku_images: Array.isArray(matchedBom?.images) ? matchedBom.images : [],
         },
         canSeeNames
       );
+      jobsById.set(enriched.id, enriched);
+      const cleanNo = normalizeNumericJobStr(enriched.job_no).toUpperCase();
+      if (cleanNo) jobsByNo.set(cleanNo, enriched);
+      return enriched;
     });
+
+    const repairableStockItems = [];
+    for (const inv of invJewelRes.rows || []) {
+      const availableStock = Math.max(0, Number(inv.current_stock || 0) - Number(inv.approval_reserved_qty || 0));
+      if (availableStock <= 0) continue;
+
+      const invJobNo = normalizeNumericJobStr(inv.origin_job_no).toUpperCase();
+      const matchedCosting = (costRowsRes.rows || []).find(
+        (c) =>
+          (c.inventory_item_id && c.inventory_item_id === inv.id) ||
+          (invJobNo && normalizeNumericJobStr(c.job_no).toUpperCase() === invJobNo) ||
+          (inv.origin_ref && `COSTING-${c.vr_no}` === String(inv.origin_ref).toUpperCase())
+      );
+      const origJob =
+        (matchedCosting?.job_id && jobsById.get(matchedCosting.job_id)) ||
+        (invJobNo && jobsByNo.get(invJobNo)) ||
+        (matchedCosting?.job_no && jobsByNo.get(normalizeNumericJobStr(matchedCosting.job_no).toUpperCase())) ||
+        null;
+
+      if (!origJob) continue;
+      repairableStockItems.push({
+        inventory_item_id: inv.id,
+        sku: inv.sku,
+        name: inv.name,
+        vault_location: inv.vault_location || 'MAIN_VAULT',
+        current_stock: Number(inv.current_stock || 0),
+        available_stock: Number(availableStock.toFixed(3)),
+        origin_type: inv.origin_type || 'PRODUCTION',
+        origin_ref: inv.origin_ref || (matchedCosting ? `COSTING-${matchedCosting.vr_no}` : ''),
+        gross_weight: Number(inv.gross_weight || origJob.gross_wt || 0),
+        net_weight: Number(inv.net_weight || origJob.net_wt || 0),
+        metal_type: inv.metal_type || origJob.metal || '',
+        purity: inv.purity || '',
+        costing_id: matchedCosting?.id || origJob.costing_voucher_id || null,
+        costing_voucher_id: matchedCosting?.voucher_id || matchedCosting?.id || null,
+        costing_vr_no: matchedCosting?.vr_no || null,
+        original_job_id: origJob.id,
+        original_job_no: normalizeNumericJobStr(origJob.job_no),
+        original_job_status: origJob.status,
+        repair_cycle: Number(origJob.repair_cycle || 0),
+        process_sequence: origJob.process_sequence || [],
+        process_due_dates: origJob.process_due_dates || {},
+        stage_schedule: origJob.stage_schedule || [],
+      });
+    }
 
     res.json({
       success: true,
@@ -294,6 +488,7 @@ export const getProductionOverview = async (req, res) => {
       orders: (ordRes.rows || []).map((o) => maskClientNameForRole(o, canSeeNames)),
       order_items: (ordItemsRes.rows || []).map((oi) => maskClientNameForRole(oi, canSeeNames)),
       jobs: jobsWithSkuMedia,
+      repairable_stock_items: repairableStockItems,
       wip_routes: wipRes.rows || [],
       loss_refinery: refRes.rows || [],
       job_sequence: {
@@ -430,6 +625,7 @@ export const createProductionJob = async (req, res) => {
     const {
       order_item_id, job_no, is_repair = false, job_pcs = 1, jlot_no = '',
       prod_date = null, del_date = null, remarks = '', process_sequence = [],
+      process_due_dates = {}, stage_schedule = [],
     } = req.body || {};
 
     if (!order_item_id) return res.status(400).json({ success: false, message: 'Order item is required.' });
@@ -495,23 +691,48 @@ export const createProductionJob = async (req, res) => {
     }
 
     const actor = getAuditActor(req);
+    const jobId = crypto.randomUUID();
     const jobNo = String(allocatedNum);
+    const normSched = normalizeStageSchedule({
+      process_sequence,
+      process_due_dates,
+      stage_schedule,
+    });
+    const derivedTargetReady = deriveTargetReadyDate({
+      stage_schedule: normSched.stageSchedule,
+      process_due_dates: normSched.processDueDates,
+      del_date: del_date || oi.del_date,
+    });
     const jobRes = await client.query(
       `INSERT INTO production_jobs (
          id, shop_id, job_no, order_id, order_item_id, order_no, order_date, client_id, client_code, client_name, ref_no,
          sku, item_name, metal, color, size, ord_pcs, job_pcs, gross_wt, net_wt,
-         is_repair, process_sequence, prod_date, del_date, jlot_no, remarks,
+         is_repair, repair_flag, repair_cycle, costing_status,
+         process_sequence, process_due_dates, stage_schedule, prod_date, del_date, target_ready_date, jlot_no, remarks,
          created_by_id, created_by_name
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25,$26,$27,$28)
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$21,0,'PENDING',$22::jsonb,$23::jsonb,$24::jsonb,$25,$26,$31,$27,$28,$29,$30)
        RETURNING *`,
       [
-        crypto.randomUUID(), shopId, jobNo, oi.order_id, oi.id, oi.order_no, oi.order_date,
+        jobId, shopId, jobNo, oi.order_id, oi.id, oi.order_no, oi.order_date,
         oi.client_id || null, oi.client_code || null, oi.client_name, oi.ref_no, oi.sku, oi.item_name, oi.metal, oi.color, oi.size,
         oi.pcs, Number(job_pcs || 1), oi.gross_wt, oi.net_wt, Boolean(is_repair),
-        JSON.stringify(process_sequence), prod_date || null, del_date || null, jlot_no, remarks,
-        actor.id, actor.name,
+        JSON.stringify(normSched.processSequence),
+        JSON.stringify(normSched.processDueDates),
+        JSON.stringify(normSched.stageSchedule),
+        prod_date || null, del_date || null, jlot_no, remarks,
+        actor.id, actor.name, derivedTargetReady,
       ]
     );
+
+    await syncJobProcessStagesTx({
+      dbExec: (sql, params) => client.query(sql, params),
+      shopId,
+      jobId,
+      processSequence: normSched.processSequence,
+      processDueDates: normSched.processDueDates,
+      stageSchedule: normSched.stageSchedule,
+      actor,
+    });
 
     await client.query(
       `UPDATE production_order_items SET assigned_pcs = assigned_pcs + $1 WHERE id = $2 AND shop_id = $3`,
@@ -532,6 +753,363 @@ export const createProductionJob = async (req, res) => {
     await client.query('ROLLBACK').catch(() => {});
     console.error('[createProductionJob Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to assign job', error: err.message });
+  } finally {
+    client.release();
+  }
+};
+
+export const updateJobProcessDefinition = async (req, res) => {
+  const client = await getClient();
+  try {
+    await ensureProductionTables();
+    const { id } = req.params;
+    const shopId = req.shopId;
+    const { process_sequence = [], process_due_dates = {}, stage_schedule = [] } = req.body || {};
+
+    await client.query('BEGIN');
+    const jobRes = await client.query(
+      `SELECT * FROM production_jobs WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [id, shopId]
+    );
+    if (jobRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Job card not found for this shop.' });
+    }
+    const job = jobRes.rows[0];
+    const actor = getAuditActor(req);
+
+    const synced = await syncJobProcessStagesTx({
+      dbExec: (sql, params) => client.query(sql, params),
+      shopId,
+      jobId: job.id,
+      processSequence: process_sequence,
+      processDueDates: process_due_dates,
+      stageSchedule: stage_schedule,
+      actor,
+    });
+
+    if (synced.processSequence.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Select at least one stage in the Job Process Definition.' });
+    }
+
+    const clampedIdx = Math.min(
+      Math.max(0, Number(job.current_process_idx || 0)),
+      Math.max(0, synced.processSequence.length - 1)
+    );
+
+    const derivedTargetReady = deriveTargetReadyDate({
+      stage_schedule: synced.stageSchedule,
+      process_due_dates: synced.processDueDates,
+      del_date: job.del_date,
+      target_ready_date: job.target_ready_date,
+    });
+
+    const updRes = await client.query(
+      `UPDATE production_jobs
+       SET process_sequence = $1::jsonb,
+           process_due_dates = $2::jsonb,
+           stage_schedule = $3::jsonb,
+           target_ready_date = COALESCE($9, target_ready_date),
+           current_process_idx = $4,
+           updated_by_id = $7,
+           updated_by_name = $8,
+           updated_at = NOW()
+       WHERE id = $5 AND shop_id = $6
+       RETURNING *`,
+      [
+        JSON.stringify(synced.processSequence),
+        JSON.stringify(synced.processDueDates),
+        JSON.stringify(synced.stageSchedule),
+        clampedIdx,
+        job.id,
+        shopId,
+        actor.id,
+        actor.name,
+        derivedTargetReady,
+      ]
+    );
+
+    await client.query('COMMIT');
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    res.json({ success: true, job: maskClientNameForRole(updRes.rows[0], canSeeNames) });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[updateJobProcessDefinition Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to update job process definition', error: err.message });
+  } finally {
+    client.release();
+  }
+};
+
+export const createRepairJobFromStock = async (req, res) => {
+  const client = await getClient();
+  try {
+    await ensureProductionTables();
+    const shopId = req.shopId;
+    const {
+      inventory_item_id,
+      qty = 1,
+      reason = '',
+      process_sequence = [],
+      process_due_dates = {},
+      stage_schedule = [],
+      remarks = '',
+    } = req.body || {};
+
+    if (!inventory_item_id) {
+      return res.status(400).json({ success: false, message: 'Select a costed inventory item to repair.' });
+    }
+    const repairQty = Number(qty || 1);
+    if (!Number.isFinite(repairQty) || repairQty <= 0) {
+      return res.status(400).json({ success: false, message: 'Repair quantity must be greater than zero.' });
+    }
+
+    await client.query('BEGIN');
+    const invRes = await client.query(
+      `SELECT * FROM inventory_items WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [inventory_item_id, shopId]
+    );
+    if (invRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Inventory item not found for this shop.' });
+    }
+    const inv = invRes.rows[0];
+    if (inv.category !== 'Jewellery') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Repair from Stock applies to finished Jewellery items posted via Costing.' });
+    }
+
+    const itemVault = String(inv.vault_location || 'MAIN_VAULT').toUpperCase().trim() || 'MAIN_VAULT';
+    if (!checkLocationScope({ user: req.user, location: itemVault })) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_LOCATION_SCOPE',
+        message: `Access denied: Vault '${itemVault}' is outside your assigned location scope.`,
+      });
+    }
+
+    const availableStock = Math.max(0, Number(inv.current_stock || 0) - Number(inv.approval_reserved_qty || 0));
+    if (repairQty > availableStock + 0.0001) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: `Requested repair qty (${repairQty}) exceeds available unreserved stock (${availableStock}) in '${itemVault}'.`,
+      });
+    }
+
+    // Locate linked costing record & original job card (must reuse existing/original job_no)
+    const invOriginJobNo = normalizeNumericJobStr(inv.origin_job_no);
+    const costingLookupRes = await client.query(
+      `SELECT * FROM ready_jewellery_costings
+       WHERE shop_id = $1
+         AND (inventory_posted = TRUE OR UPPER(COALESCE(status, '')) = 'POSTED')
+         AND (
+           inventory_item_id = $2
+           OR ($3::text <> '' AND UPPER(REPLACE(COALESCE(job_no, ''), 'JOB-', '')) = UPPER($3))
+         )
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [shopId, inv.id, invOriginJobNo || '']
+    );
+    const linkedCosting = costingLookupRes.rows[0] || null;
+    if (!linkedCosting && String(inv.origin_type || '').toUpperCase() !== 'PRODUCTION') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        success: false,
+        message: 'Selected inventory item is not linked to a posted Costing / Production job card.',
+      });
+    }
+
+    const candidateJobId = linkedCosting?.job_id || null;
+    const candidateJobNo = normalizeNumericJobStr(linkedCosting?.job_no || invOriginJobNo);
+    const jobLookupRes = candidateJobId
+      ? await client.query(`SELECT * FROM production_jobs WHERE id = $1 AND shop_id = $2 FOR UPDATE`, [candidateJobId, shopId])
+      : candidateJobNo
+        ? await client.query(
+            `SELECT * FROM production_jobs
+             WHERE shop_id = $1 AND UPPER(REPLACE(COALESCE(job_no, ''), 'JOB-', '')) = UPPER($2)
+             LIMIT 1 FOR UPDATE`,
+            [shopId, candidateJobNo]
+          )
+        : { rowCount: 0, rows: [] };
+
+    if (jobLookupRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({
+        success: false,
+        message: 'Original Job Card for this inventory item was not found in this shop.',
+      });
+    }
+    const origJob = jobLookupRes.rows[0];
+    if (String(origJob.status || '').toUpperCase() !== 'COMPLETED') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        success: false,
+        message: `Job #${normalizeNumericJobStr(origJob.job_no)} is currently '${origJob.status}' in production. Complete its active cycle before creating another Repair from Stock.`,
+      });
+    }
+
+    const actor = getAuditActor(req);
+    const nextCycle = Number(origJob.repair_cycle || 0) + 1;
+    const reusedJobNo = normalizeNumericJobStr(origJob.job_no);
+
+    const hasExplicitSchedule =
+      (Array.isArray(stage_schedule) && stage_schedule.length > 0) ||
+      (Array.isArray(process_sequence) && process_sequence.length > 0);
+    const synced = await syncJobProcessStagesTx({
+      dbExec: (sql, params) => client.query(sql, params),
+      shopId,
+      jobId: origJob.id,
+      processSequence: hasExplicitSchedule ? process_sequence : origJob.process_sequence || [],
+      processDueDates: hasExplicitSchedule ? process_due_dates : origJob.process_due_dates || {},
+      stageSchedule: hasExplicitSchedule ? stage_schedule : origJob.stage_schedule || [],
+      actor,
+    });
+
+    if (synced.processSequence.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ success: false, message: 'Select at least one repair process stage.' });
+    }
+
+    // Deduct/lock inventory stock back into Production cleanly
+    const nextInvStock = Math.max(0, Number((Number(inv.current_stock || 0) - repairQty).toFixed(3)));
+    const minInvStock = Number(inv.minimum_stock || 1);
+    const nextInvStatus =
+      nextInvStock <= 0
+        ? 'OUT_OF_STOCK'
+        : nextInvStock <= minInvStock
+          ? 'LOW_STOCK'
+          : 'IN_STOCK';
+
+    await client.query(
+      `UPDATE inventory_items
+       SET current_stock = $1,
+           status = $2,
+           updated_by_id = $5,
+           updated_by_name = $6,
+           updated_at = NOW()
+       WHERE id = $3 AND shop_id = $4`,
+      [nextInvStock, nextInvStatus, inv.id, shopId, actor.id, actor.name]
+    );
+
+    const cleanReason = String(reason || remarks || '').trim();
+    const nextRemarks = cleanReason
+      ? `${origJob.remarks ? `${origJob.remarks} | ` : ''}Repair C${nextCycle}: ${cleanReason}`
+      : origJob.remarks || `Repair Cycle ${nextCycle} from Stock (${inv.sku})`;
+
+    const repairTargetReady = deriveTargetReadyDate({
+      stage_schedule: synced.stageSchedule,
+      process_due_dates: synced.processDueDates,
+      del_date: origJob.del_date,
+      target_ready_date: origJob.target_ready_date,
+    });
+
+    const updJobRes = await client.query(
+      `UPDATE production_jobs
+       SET is_repair = TRUE,
+           repair_flag = TRUE,
+           repair_cycle = $1,
+           repair_source_inventory_id = $2,
+           repair_source_costing_id = $3,
+           repair_reason = $4,
+           job_pcs = $5,
+           status = 'IN_PROGRESS',
+           qc_status = 'PENDING',
+           current_process_idx = 0,
+           costing_status = 'PENDING',
+           costing_voucher_id = NULL,
+           process_sequence = $6::jsonb,
+           process_due_dates = $7::jsonb,
+           stage_schedule = $8::jsonb,
+           target_ready_date = COALESCE($14, target_ready_date),
+           remarks = $9,
+           stage_updated_at = NOW(),
+           updated_by_id = $12,
+           updated_by_name = $13,
+           updated_at = NOW()
+       WHERE id = $10 AND shop_id = $11
+       RETURNING *`,
+      [
+        nextCycle,
+        inv.id,
+        linkedCosting?.id || null,
+        cleanReason,
+        repairQty,
+        JSON.stringify(synced.processSequence),
+        JSON.stringify(synced.processDueDates),
+        JSON.stringify(synced.stageSchedule),
+        nextRemarks,
+        origJob.id,
+        shopId,
+        actor.id,
+        actor.name,
+        repairTargetReady,
+      ]
+    );
+
+    const unitCost = Number(inv.cost_price || linkedCosting?.unit_cost || 0);
+    await client.query(
+      `INSERT INTO stock_transactions (
+         id, shop_id, item_id, transaction_type, quantity, unit_price, total_amount,
+         invoice_no, origin_type, origin_ref, origin_job_no, notes, performed_by,
+         created_by_id, created_by_name, updated_by_id, updated_by_name
+       ) VALUES ($1,$2,$3,'ADJUSTMENT',$4,$5,$6,$7,'REPAIR',$8,$9,$10,$11,$12,$13,$12,$13)`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        inv.id,
+        repairQty,
+        unitCost,
+        Number((repairQty * unitCost).toFixed(2)),
+        `REPAIR-JOB-${reusedJobNo}-C${nextCycle}`,
+        inv.origin_ref || (linkedCosting ? `COSTING-${linkedCosting.vr_no}` : 'COSTING'),
+        reusedJobNo,
+        `Repair from Stock -> Job #${reusedJobNo} (Cycle ${nextCycle})${cleanReason ? `: ${cleanReason}` : ''}`,
+        actor.id || null,
+        actor.id,
+        actor.name,
+      ]
+    );
+
+    await client.query(
+      `INSERT INTO production_repair_logs (
+         id, shop_id, job_id, job_no, repair_cycle, inventory_item_id,
+         costing_id, costing_voucher_id, sku, qty, vault_location, reason,
+         created_by_id, created_by_name, updated_by_id, updated_by_name
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$13,$14)`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        origJob.id,
+        reusedJobNo,
+        nextCycle,
+        inv.id,
+        linkedCosting?.id || null,
+        linkedCosting?.voucher_id || null,
+        inv.sku,
+        repairQty,
+        itemVault,
+        cleanReason,
+        actor.id,
+        actor.name,
+      ]
+    );
+
+    await client.query('COMMIT');
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    res.status(200).json({
+      success: true,
+      reused_job_no: reusedJobNo,
+      repair_cycle: nextCycle,
+      message: `Repair from Stock initiated on existing Job #${reusedJobNo} (Cycle ${nextCycle}). Deducted ${repairQty} pc(s) from ${itemVault}.`,
+      job: maskClientNameForRole(updJobRes.rows[0], canSeeNames),
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[createRepairJobFromStock Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to create repair job from stock', error: err.message });
   } finally {
     client.release();
   }
@@ -619,6 +1197,24 @@ export const getProductionRegister = async (req, res) => {
       `SELECT * FROM production_jobs WHERE shop_id = $1 ORDER BY created_at DESC`,
       [shopId]
     );
+    const jobStagesRes = await query(
+      `SELECT job_id, stage_order, process_code, stage_due_date, p_date, process_remark, stage_status
+       FROM production_job_stages WHERE shop_id = $1 ORDER BY stage_order ASC`,
+      [shopId]
+    ).catch(() => ({ rows: [] }));
+    const stagesByJob = new Map();
+    for (const st of jobStagesRes.rows || []) {
+      if (!stagesByJob.has(st.job_id)) stagesByJob.set(st.job_id, []);
+      const stageIso = formatDateIso(st.p_date || st.stage_due_date) || null;
+      stagesByJob.get(st.job_id).push({
+        stage_order: Number(st.stage_order || 1),
+        process_code: st.process_code,
+        p_date: stageIso,
+        stage_due_date: stageIso,
+        process_remark: st.process_remark || '',
+        stage_status: st.stage_status || 'PENDING',
+      });
+    }
     let vouchers = [];
     let materials = [];
     try {
@@ -633,7 +1229,26 @@ export const getProductionRegister = async (req, res) => {
     const canSeeNames = isClientPiiAuthorized(req.user);
     const rows = [];
     (jobsRes.rows || []).forEach((job) => {
-      const seq = Array.isArray(job.process_sequence) ? job.process_sequence : [];
+      const normSched = normalizeStageSchedule({
+        process_sequence: job.process_sequence || [],
+        process_due_dates: job.process_due_dates || {},
+        stage_schedule: stagesByJob.get(job.id) || job.stage_schedule || [],
+      });
+      const hydratedJob = {
+        ...job,
+        process_sequence: normSched.processSequence,
+        process_due_dates: normSched.processDueDates,
+        stage_schedule: normSched.stageSchedule,
+      };
+      const targetReadyDate =
+        formatDateIso(job.target_ready_date) ||
+        deriveTargetReadyDate({
+          stage_schedule: normSched.stageSchedule,
+          process_due_dates: normSched.processDueDates,
+          del_date: job.del_date,
+        }) ||
+        null;
+      const seq = normSched.processSequence;
       seq.forEach((procCode, idx) => {
         const issV = vouchers.find((v) => v.flow_run_id === job.id && v.voucher_type === 'ISSUE' && v.stage_name === procCode);
         const retV = vouchers.find((v) => v.flow_run_id === job.id && v.voucher_type === 'RETURN' && v.stage_name === procCode);
@@ -651,12 +1266,18 @@ export const getProductionRegister = async (req, res) => {
         if (job.status === 'COMPLETED' || idx < job.current_process_idx) stageStatus = 'COMPLETED';
         else if (idx === job.current_process_idx) stageStatus = 'WIP';
 
+        const stageMeta = normSched.stageSchedule[idx] || {};
+        const stageDueIso = resolveStageDueDate(hydratedJob, procCode);
+        const dueState = getStageDueStatus(stageDueIso, stageStatus === 'COMPLETED');
+
         rows.push(
           maskClientNameForRole(
             {
               row_id: `${job.id}-${procCode}-${idx}`,
               job_id: job.id,
               job_no: job.job_no,
+              repair_flag: Boolean(job.repair_flag || job.is_repair),
+              repair_cycle: Number(job.repair_cycle || 0),
               order_no: job.order_no || '',
               client_code: job.client_code || null,
               client_name: job.client_name || 'Stock',
@@ -665,6 +1286,13 @@ export const getProductionRegister = async (req, res) => {
               metal: job.metal || '',
               process_code: procCode,
               stage_status: stageStatus,
+              p_date: dueState.dueDate || null,
+              stage_due_date: dueState.dueDate || null,
+              target_ready_date: targetReadyDate,
+              due_label: dueState.label || '',
+              is_overdue: Boolean(dueState.isOverdue),
+              is_due_today: Boolean(dueState.isDueToday),
+              process_remark: stageMeta.process_remark || '',
               worker_name: retV?.worker_name || issV?.worker_name || '—',
               issue_voucher: issV?.voucher_no || '—',
               return_voucher: retV?.voucher_no || '—',

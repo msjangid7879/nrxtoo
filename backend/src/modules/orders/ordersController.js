@@ -30,12 +30,18 @@ export const ensureExtendedOrderTables = async () => {
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS barcode_scan VARCHAR(120) DEFAULT ''`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS terms TEXT DEFAULT ''`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS source_module VARCHAR(40) DEFAULT 'production'`);
+  await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS catalogue_id VARCHAR(36)`);
+  await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS source_catalogue_token VARCHAR(80)`);
+  await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS catalogue_title VARCHAR(200)`);
+  await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS source_storefront_order_id INTEGER`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS approx_delivery_date DATE`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS total_pcs INTEGER DEFAULT 0`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS total_gross_wt NUMERIC(12,3) DEFAULT 0`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS total_net_wt NUMERIC(12,3) DEFAULT 0`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS total_amount NUMERIC(14,2) DEFAULT 0`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW()`);
+
+  await query(`CREATE INDEX IF NOT EXISTS idx_prod_orders_catalogue ON production_orders(shop_id, catalogue_id) WHERE catalogue_id IS NOT NULL`);
 
   await query(`ALTER TABLE production_order_items ADD COLUMN IF NOT EXISTS line_no INTEGER DEFAULT 1`);
   await query(`ALTER TABLE production_order_items ADD COLUMN IF NOT EXISTS design_no VARCHAR(80) DEFAULT ''`);
@@ -126,10 +132,20 @@ export const getOrdersBootstrap = async (req, res) => {
         [shopId]
       ),
       query(
-        `SELECT c.customer_id, c.item_id, c.quantity, c.selected_variant,
-                i.sku, i.name, i.category, i.metal_type, i.purity, i.gross_weight, i.net_weight, i.selling_price
+        `SELECT c.customer_id, c.item_id, c.sku_bom_id, c.quantity, c.selected_variant,
+                c.catalogue_id, c.source_catalogue_token, c.catalogue_title,
+                COALESCE(NULLIF(c.sku, ''), i.sku, b.sku, '') AS sku,
+                COALESCE(NULLIF(c.item_name, ''), i.name, b.item_name, b.sku, 'Item') AS name,
+                COALESCE(i.category, b.category, 'Jewellery') AS category,
+                COALESCE(i.metal_type, b.metal, 'Gold') AS metal_type,
+                COALESCE(i.purity, b.fineness, '22K (916)') AS purity,
+                COALESCE(i.gross_weight, b.gross_wt, 0) AS gross_weight,
+                COALESCE(i.net_weight, b.net_wt, 0) AS net_weight,
+                COALESCE(NULLIF(c.unit_price, 0), i.selling_price, b.selling_price, 0) AS selling_price
          FROM storefront_customer_carts c
-         JOIN inventory_items i ON i.id = c.item_id
+         LEFT JOIN inventory_items i ON i.id = c.item_id
+         LEFT JOIN production_sku_boms b ON b.shop_id = c.shop_id
+           AND (b.id = c.sku_bom_id OR b.id = c.item_id OR (COALESCE(c.sku, '') <> '' AND UPPER(TRIM(b.sku)) = UPPER(TRIM(c.sku))))
          WHERE c.shop_id = $1
          ORDER BY c.updated_at DESC`,
         [shopId]
@@ -274,6 +290,9 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
     remarks = '',
     terms = '',
     source_module = 'production',
+    catalogue_id = null,
+    source_catalogue_token = null,
+    catalogue_title = null,
     status = 'PENDING',
     items = [],
   } = body || {};
@@ -408,6 +427,9 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
              ref_no = $15, po_no = $16, ship_to = $17, shipping_method = $18, barcode_scan = $19,
              remarks = $20, terms = $21, approx_delivery_date = $22, status = $23,
              total_pcs = $24, total_gross_wt = $25, total_net_wt = $26, total_amount = $27,
+             catalogue_id = COALESCE($32, catalogue_id),
+             source_catalogue_token = COALESCE($33, source_catalogue_token),
+             catalogue_title = COALESCE($34, catalogue_title),
              updated_by_id = $30, updated_by_name = $31, updated_at = NOW()
          WHERE id = $28 AND shop_id = $29
          RETURNING *`,
@@ -419,6 +441,7 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
           remarks || '', terms || '', computed.approx_delivery_date || del_date || null, effectiveOrderStatus,
           computed.total_pcs, computed.total_gross_wt, computed.total_net_wt, computed.total_amount,
           finalOrderId, shopId, actor.id, actor.name,
+          catalogue_id || null, source_catalogue_token || null, catalogue_title || null,
         ]
       );
       savedOrderRow = upd.rows[0];
@@ -428,20 +451,24 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
            id, shop_id, order_no, order_seq, order_date, del_date, prod_date, order_type,
            client_id, client_code, client_name, location_vault, currency, exchange_rate,
            price_type, associate_name, ref_no, po_no, ship_to, shipping_method, barcode_scan,
-           remarks, terms, source_module, approx_delivery_date, status,
+           remarks, terms, source_module, catalogue_id, source_catalogue_token, catalogue_title,
+           approx_delivery_date, status,
            total_pcs, total_gross_wt, total_net_wt, total_amount, created_by_id, created_by_name
          ) VALUES (
            $1,$2,$3,$4,COALESCE($5, CURRENT_DATE),$6,$7,$8,
            $9,$10,$11,$12,$13,$14,
            $15,$16,$17,$18,$19,$20,$21,
-           $22,$23,$24,$25,$26,
-           $27,$28,$29,$30,$31,$32
+           $22,$23,$24,$25,$26,$27,
+           $28,$29,
+           $30,$31,$32,$33,$34,$35
          ) RETURNING *`,
         [
           finalOrderId, shopId, finalOrderNo, finalOrderSeq, order_date || null, del_date || null, prod_date || null, order_type,
           resolvedClientId, resolvedClientCode || null, resolvedClientName, location_vault || 'MAIN_VAULT', currency || 'INR', Number(exchange_rate || 1),
           price_type || 'Retail', associate_name || '', ref_no || '', po_no || '', ship_to || '', shipping_method || '', barcode_scan || '',
-          remarks || '', terms || '', String(source_module || 'production'), computed.approx_delivery_date || del_date || null, effectiveOrderStatus,
+          remarks || '', terms || '', catalogue_id || source_catalogue_token ? 'catalogue' : String(source_module || 'production'),
+          catalogue_id || null, source_catalogue_token || null, catalogue_title || null,
+          computed.approx_delivery_date || del_date || null, effectiveOrderStatus,
           computed.total_pcs, computed.total_gross_wt, computed.total_net_wt, computed.total_amount, actor.id, actor.name,
         ]
       );

@@ -20,19 +20,24 @@ export async function apiRequest(endpoint, options = {}, isPlatform = false) {
   }
 
   const url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+  const method = String(options.method || 'GET').toUpperCase();
 
   const response = await fetch(url, {
     ...options,
+    cache: options.cache || (method === 'GET' ? 'no-store' : undefined),
     headers,
   });
 
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    const errorMsg = data?.message || `Request failed with status ${response.status}`;
+    const baseMsg = data?.message || `Request failed with status ${response.status}`;
+    const detailMsg = data?.error && data.error !== data.message ? String(data.error) : '';
+    const errorMsg = detailMsg && !baseMsg.includes(detailMsg) ? `${baseMsg}: ${detailMsg}` : baseMsg;
     const err = new Error(errorMsg);
     err.status = response.status;
     err.code = data?.code || null;
+    err.details = data?.details || null;
     throw err;
   }
 

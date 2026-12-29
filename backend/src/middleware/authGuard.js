@@ -17,6 +17,7 @@ export const ensureUserTabPermissionsColumn = async () => {
         await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS assigned_locations JSONB DEFAULT '[]'::jsonb`);
         await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS allow_edit_days INTEGER DEFAULT NULL`);
         await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS allow_data_export BOOLEAN DEFAULT TRUE`);
+        await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS allow_data_import BOOLEAN DEFAULT FALSE`);
         await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_costing BOOLEAN DEFAULT FALSE`);
         await query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_valuation BOOLEAN DEFAULT FALSE`);
         tabPermsColEnsured = true;
@@ -46,7 +47,8 @@ export const authGuard = async (req, res, next) => {
       await ensureUserTabPermissionsColumn();
       const userRes = await query(
         `SELECT id, shop_id, user_id, email, full_name, role, hr_level, permissions, tab_permissions, is_active,
-                user_group, department, assigned_locations, allow_edit_days, allow_data_export, hide_costing, hide_valuation
+                user_group, department, assigned_locations, allow_edit_days, allow_data_export, allow_data_import,
+                hide_costing, hide_valuation
          FROM users
          WHERE id = $1 AND shop_id = $2
          LIMIT 1`,
@@ -76,6 +78,10 @@ export const authGuard = async (req, res, next) => {
         assigned_locations: Array.isArray(liveUser.assigned_locations) ? liveUser.assigned_locations : [],
         allow_edit_days: liveUser.allow_edit_days ?? null,
         allow_data_export: liveUser.allow_data_export !== undefined ? liveUser.allow_data_export : true,
+        allow_data_import:
+          liveUser.role === 'ADMIN'
+            ? true
+            : Boolean(liveUser.allow_data_import),
         hide_costing: Boolean(liveUser.hide_costing),
         hide_valuation: Boolean(liveUser.hide_valuation),
       };

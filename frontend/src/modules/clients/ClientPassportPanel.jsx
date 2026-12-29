@@ -376,6 +376,11 @@ export const ClientPassportPanel = ({
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
                                 {ord.status}
                               </span>
+                              {(ord.catalogue_title || ord.source_catalogue_token) && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-purple-50 text-purple-800 border border-purple-200">
+                                  Cat: {ord.catalogue_title || ord.source_catalogue_token}
+                                </span>
+                              )}
                             </div>
                             <span className="font-mono font-semibold text-neutral-900">
                               {currency}{Number(ord.total_amount || 0).toLocaleString('en-IN')}
@@ -436,7 +441,14 @@ export const ClientPassportPanel = ({
                       {passport.custom_designs.map((inq) => (
                         <div key={inq.id} className="p-3.5 rounded-xl border border-neutral-200 space-y-2">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-neutral-900">{inq.subject || 'Custom Design Request'}</span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-neutral-900">{inq.subject || 'Custom Design Request'}</span>
+                              {(inq.catalogue_title || inq.source_catalogue_token) && (
+                                <span className="px-2 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-200 text-[10px] font-medium">
+                                  Cat: {inq.catalogue_title || inq.source_catalogue_token}
+                                </span>
+                              )}
+                            </div>
                             <span className="px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700 text-[10px] font-semibold">
                               {inq.status || 'NEW'}
                             </span>
@@ -514,7 +526,7 @@ export const ClientPassportPanel = ({
                                   {sh.is_expired ? 'Expired' : 'Active'}
                                 </span>
                                 <div className="text-[11px] text-neutral-400">
-                                  {sh.item_count} design(s) • Expires {new Date(sh.expires_at).toLocaleString('en-IN')}
+                                  {sh.item_count} design(s) • {sh.conversion_order_count || 0} order(s) • {sh.conversion_inquiry_count || 0} quote(s) • Expires {new Date(sh.expires_at).toLocaleString('en-IN')}
                                 </div>
                               </div>
                               <div className="flex items-center gap-1.5">

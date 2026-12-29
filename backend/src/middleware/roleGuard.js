@@ -5,6 +5,7 @@ import {
   checkAnyMasterPermission,
   checkReportPermission,
   checkExportPermission,
+  checkImportPermission,
   checkVoucherPermission,
   checkDepartmentPermission,
   checkLocationScope,
@@ -250,6 +251,27 @@ export const requireExportPermission = (reportOrResolver = null) => {
           code: 'FORBIDDEN_EXPORT_PERMISSION',
           report: reportKey,
           message: 'Forbidden: Data export is disabled or report export permission is missing for your account.',
+        });
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+};
+
+export const requireImportPermission = () => {
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Unauthorized: User not authenticated' });
+      }
+      if (req.user.role === 'ADMIN' || req.user.role === 'PLATFORM_SUPER_ADMIN') return next();
+      if (!checkImportPermission({ user: req.user })) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_IMPORT_PERMISSION',
+          message: 'Forbidden: Data import is disabled or Data Import & Export create permission is missing.',
         });
       }
       next();

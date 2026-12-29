@@ -42,6 +42,7 @@ import {
   Calculator,
   Zap,
   BellRing,
+  ArrowUpDown,
 } from 'lucide-react';
 
 const resolveInventoryCategoryIcon = (typeObj) => {
@@ -69,7 +70,7 @@ export const getInventoryNavItems = ({ enabledTypes = [], items = [], hasProduct
     { id: 'SALES', label: 'Sales', icon: ArrowUpRight },
     { id: 'PURCHASES', label: 'Purchase', icon: ArrowDownLeft },
     { id: 'STOCK_AUDIT', label: 'Stock Audit', icon: QrCode },
-    { id: 'VAULT_TRANSFERS', label: 'Vault Transfers', icon: ArrowLeftRight },
+    { id: 'VAULT_TRANSFERS', label: 'Location Transfers', icon: ArrowLeftRight },
     { id: 'OLD_GOLD', label: 'Old Gold', icon: Coins },
     ...(hasToolsEnabled ? [{ id: 'TOOLS_REG', label: 'Tools Register', icon: Hammer }] : []),
     ...(hasProductionAccess
@@ -147,6 +148,7 @@ export const MODULE_NAV_CONFIG = {
     { id: 'permissions', label: 'Granular Permissions', icon: KeyRound },
     { id: 'masters', label: 'Masters Registry', icon: Database },
     { id: 'accounts', label: 'Account Master', icon: BookUser },
+    { id: 'data-migration', label: 'Data Import & Export', icon: ArrowUpDown },
     { id: 'modules', label: 'Module Visibility', icon: ShieldCheck },
   ],
   files: [

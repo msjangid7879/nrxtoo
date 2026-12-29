@@ -25,7 +25,7 @@ import {
   round2,
   round3,
 } from '../../utils/approvalMemoUtils.js';
-import { computeDesignPipelineStages, MAX_REFERENCE_IMAGES } from '../../utils/designPipeline.js';
+import { computeDesignPipelineStages, MAX_REFERENCE_IMAGES, normalizeShareVisibilityMode } from '../../utils/designPipeline.js';
 import { buildAccountingVouchers } from '../../utils/accountingCalculations.js';
 
 import {
@@ -227,15 +227,238 @@ export const syncOfflineSalesIntoClients = async (shopId) => {
 
 const fetchCustomerCart = async (customerId) => {
   const res = await query(
-    `SELECT c.id, c.item_id, c.quantity, c.selected_variant, c.updated_at,
-            i.name, i.sku, i.selling_price, i.image_url, i.category
+    `SELECT c.id, c.item_id, c.sku_bom_id, c.quantity, c.selected_variant, c.updated_at,
+            c.catalogue_id, c.source_catalogue_token, c.catalogue_title,
+            COALESCE(NULLIF(c.item_name, ''), i.name, b.item_name, b.sku, 'Catalogue Piece') AS name,
+            COALESCE(NULLIF(c.sku, ''), i.sku, b.sku, '') AS sku,
+            COALESCE(NULLIF(c.unit_price, 0), i.selling_price, b.selling_price, 0) AS selling_price,
+            COALESCE(NULLIF(c.image_url, ''), i.image_url, (b.images->>0), '') AS image_url,
+            COALESCE(i.category, b.category, 'Jewellery') AS category,
+            COALESCE(i.metal_type, b.metal, 'Gold') AS metal,
+            COALESCE(i.purity, b.fineness, '22K (916)') AS fineness,
+            COALESCE(i.gross_weight, b.gross_wt, 0) AS gross_wt,
+            COALESCE(i.net_weight, b.net_wt, 0) AS net_wt
      FROM storefront_customer_carts c
-     JOIN inventory_items i ON i.id = c.item_id
+     LEFT JOIN inventory_items i ON i.id = c.item_id
+     LEFT JOIN production_sku_boms b ON b.shop_id = c.shop_id
+       AND (b.id = c.sku_bom_id OR b.id = c.item_id OR (COALESCE(c.sku, '') <> '' AND UPPER(TRIM(b.sku)) = UPPER(TRIM(c.sku))))
      WHERE c.customer_id = $1
      ORDER BY c.updated_at DESC`,
     [customerId]
   );
   return res.rows || [];
+};
+
+const resolveCatalogueAttribution = async ({
+  dbQuery = query,
+  shopId,
+  catalogueId = null,
+  catalogueToken = '',
+}) => {
+  const cleanId = String(catalogueId || '').trim();
+  const cleanToken = String(catalogueToken || '').trim();
+  if (!shopId || (!cleanId && !cleanToken)) {
+    return { catalogue_id: null, source_catalogue_token: null, catalogue_title: null, visibility_mode: null };
+  }
+  await ensureDesignCatalogueTables();
+  const res = await dbQuery(
+    `SELECT id, token, title, COALESCE(visibility_mode, 'FULL') AS visibility_mode, is_active, expires_at
+     FROM design_catalogue_shares
+     WHERE shop_id = $1
+       AND (($2 <> '' AND id = $2) OR ($3 <> '' AND token = $3))
+     LIMIT 1`,
+    [shopId, cleanId, cleanToken]
+  );
+  if (res.rowCount === 0) {
+    return { catalogue_id: null, source_catalogue_token: null, catalogue_title: null, visibility_mode: null };
+  }
+  const r = res.rows[0];
+  return {
+    catalogue_id: r.id,
+    source_catalogue_token: r.token,
+    catalogue_title: r.title || 'Private Selection',
+    visibility_mode: normalizeShareVisibilityMode(r.visibility_mode),
+    is_active: r.is_active !== false,
+    expires_at: r.expires_at,
+  };
+};
+
+const resolveStorefrontItemCandidate = async ({
+  dbQuery = query,
+  shopId,
+  itemId = '',
+  skuBomId = '',
+  sku = '',
+}) => {
+  const cleanItemId = String(itemId || '').trim();
+  const cleanBomId = String(skuBomId || '').trim();
+  const cleanSku = String(sku || '').trim().toUpperCase();
+  if (!shopId || (!cleanItemId && !cleanBomId && !cleanSku)) return null;
+
+  const invRes = await dbQuery(
+    `SELECT id, sku, name, category, metal_type, purity, gross_weight, net_weight,
+            selling_price, image_url, images, sku_bom_id
+     FROM inventory_items
+     WHERE shop_id = $1
+       AND (($2 <> '' AND id = $2) OR ($3 <> '' AND UPPER(TRIM(sku)) = $3))
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [shopId, cleanItemId, cleanSku]
+  );
+  const inv = invRes.rows[0] || null;
+
+  const bomRes = await dbQuery(
+    `SELECT id, inventory_item_id, sku, item_name, category, metal, fineness,
+            gross_wt, net_wt, selling_price, images
+     FROM production_sku_boms
+     WHERE shop_id = $1
+       AND (($2 <> '' AND id = $2) OR ($3 <> '' AND id = $3) OR ($4 <> '' AND UPPER(TRIM(sku)) = $4))
+     ORDER BY updated_at DESC
+     LIMIT 1`,
+    [shopId, cleanBomId, inv?.sku_bom_id || cleanItemId, cleanSku || String(inv?.sku || '').toUpperCase()]
+  );
+  const bom = bomRes.rows[0] || null;
+
+  if (!inv && !bom) return null;
+
+  const canonicalItemId = inv?.id || bom?.inventory_item_id || bom?.id;
+  const resolvedSkuBomId = bom?.id || inv?.sku_bom_id || null;
+  const resolvedSku = inv?.sku || bom?.sku || cleanSku;
+  const resolvedName = inv?.name || bom?.item_name || resolvedSku || 'Jewellery Piece';
+  const resolvedImg = inv?.image_url || (Array.isArray(inv?.images) && inv.images[0]) || (Array.isArray(bom?.images) && bom.images[0]) || '';
+  const resolvedPrice = round2(Number(inv?.selling_price || 0) > 0 ? inv.selling_price : bom?.selling_price || 0);
+
+  return {
+    canonicalItemId,
+    skuBomId: resolvedSkuBomId,
+    sku: resolvedSku,
+    name: resolvedName,
+    image_url: resolvedImg,
+    selling_price: resolvedPrice,
+    category: inv?.category || bom?.category || 'Jewellery',
+    metal: inv?.metal_type || bom?.metal || 'Gold',
+    fineness: inv?.purity || bom?.fineness || '22K (916)',
+    gross_wt: round3(inv?.gross_weight || bom?.gross_wt || 0),
+    net_wt: round3(inv?.net_weight || bom?.net_wt || 0),
+  };
+};
+
+const extractAttributionFromItems = (items = [], fallbackMeta = {}) => {
+  const firstWithCat = (Array.isArray(items) ? items : []).find(
+    (x) => x && (x.catalogue_id || x.source_catalogue_token)
+  );
+  return {
+    catalogue_id: firstWithCat?.catalogue_id || fallbackMeta?.catalogue_id || null,
+    source_catalogue_token: firstWithCat?.source_catalogue_token || fallbackMeta?.source_catalogue_token || null,
+    catalogue_title: firstWithCat?.catalogue_title || fallbackMeta?.catalogue_title || null,
+  };
+};
+
+const syncStorefrontOrderToErpOrderAndFms = async ({
+  dbQuery = query,
+  shopId,
+  storefrontOrder,
+  items = [],
+  customer = {},
+  catalogueMeta = {},
+  actor = {},
+}) => {
+  if (!shopId || !storefrontOrder?.id) return null;
+  const { computeNextSequentialOrderNo } = await import('../orders/ordersController.js');
+
+  const existingRes = await dbQuery(
+    `SELECT id, order_no FROM production_orders WHERE shop_id = $1 AND source_storefront_order_id = $2 LIMIT 1`,
+    [shopId, storefrontOrder.id]
+  );
+  if (existingRes.rowCount > 0) {
+    return existingRes.rows[0];
+  }
+
+  const nextSeq = await computeNextSequentialOrderNo(shopId, dbQuery);
+  const erpOrderId = crypto.randomUUID();
+  const lines = Array.isArray(items) ? items : [];
+  const totalPcs = lines.reduce((s, l) => s + Math.max(1, Number(l.quantity || l.pcs || 1)), 0);
+  const totalGrossWt = round3(lines.reduce((s, l) => s + Number(l.gross_wt || l.gross_weight || 0) * Math.max(1, Number(l.quantity || 1)), 0));
+  const totalNetWt = round3(lines.reduce((s, l) => s + Number(l.net_wt || l.net_weight || 0) * Math.max(1, Number(l.quantity || 1)), 0));
+  const totalAmt = round2(storefrontOrder.total_amount || lines.reduce((s, l) => s + Number(l.selling_price || 0) * Math.max(1, Number(l.quantity || 1)), 0));
+
+  const catId = catalogueMeta?.catalogue_id || storefrontOrder.catalogue_id || null;
+  const catToken = catalogueMeta?.source_catalogue_token || storefrontOrder.source_catalogue_token || null;
+  const catTitle = catalogueMeta?.catalogue_title || storefrontOrder.catalogue_title || null;
+  const srcModule = catId || catToken ? 'catalogue' : 'storefront';
+
+  const insOrd = await dbQuery(
+    `INSERT INTO production_orders (
+       id, shop_id, order_no, order_seq, order_date, order_type,
+       client_id, client_code, client_name, location_vault, currency, exchange_rate,
+       price_type, ref_no, remarks, source_module,
+       catalogue_id, source_catalogue_token, catalogue_title, source_storefront_order_id,
+       status, total_pcs, total_gross_wt, total_net_wt, total_amount,
+       created_by_id, created_by_name
+     ) VALUES (
+       $1,$2,$3,$4,CURRENT_DATE,'Client Order',
+       $5,$6,$7,'MAIN_VAULT','INR',1.0000,
+       'Retail',$8,$9,$10,
+       $11,$12,$13,$14,
+       $15,$16,$17,$18,$19,
+       $20,$21
+     ) RETURNING *`,
+    [
+      erpOrderId,
+      shopId,
+      nextSeq.orderNo,
+      nextSeq.seq,
+      customer.id ? Number(customer.id) : null,
+      customer.client_code || (customer.id ? `CL-${1000 + Number(customer.id)}` : null),
+      customer.full_name || storefrontOrder.customer_name || 'Client',
+      `ORD-${storefrontOrder.id}`,
+      storefrontOrder.offer_note || (catTitle ? `Private Catalogue: ${catTitle}` : 'Online Storefront Order'),
+      srcModule,
+      catId,
+      catToken,
+      catTitle,
+      storefrontOrder.id,
+      String(storefrontOrder.status || 'CONFIRMED').toUpperCase(),
+      totalPcs || 1,
+      totalGrossWt,
+      totalNetWt,
+      totalAmt,
+      actor.id || (customer.id ? `client-${customer.id}` : 'storefront'),
+      actor.name || customer.full_name || storefrontOrder.customer_name || 'Client',
+    ]
+  );
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const it = lines[i];
+    const pcs = Math.max(1, Number(it.quantity || it.pcs || 1));
+    const unitAmt = round2(it.selling_price || 0);
+    await dbQuery(
+      `INSERT INTO production_order_items (
+         id, shop_id, order_id, line_no, sku, design_no, item_name, metal, fineness,
+         gross_wt, net_wt, pcs, assigned_pcs, net_amt, order_remarks, created_by_id, created_by_name
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14,$15,$16)`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        erpOrderId,
+        i + 1,
+        String(it.sku || it.item_id || `SKU-${i + 1}`).trim(),
+        String(it.design_no || ''),
+        String(it.name || it.item_name || 'Jewellery Piece'),
+        String(it.metal || 'Gold'),
+        String(it.fineness || '22K (916)'),
+        round3(it.gross_wt || it.gross_weight || 0),
+        round3(it.net_wt || it.net_weight || 0),
+        pcs,
+        round2(unitAmt * pcs),
+        catTitle ? `Catalogue: ${catTitle}` : `Storefront #ORD-${storefrontOrder.id}`,
+        actor.id || (customer.id ? `client-${customer.id}` : 'storefront'),
+        actor.name || customer.full_name || storefrontOrder.customer_name || 'Client',
+      ]
+    );
+  }
+
+  return insOrd.rows[0];
 };
 
 const extractCustomerFromAuth = (req) => {
@@ -417,7 +640,8 @@ export const getStorefrontCustomerMe = async (req, res) => {
 
     // 1. Custom Designs & Storefront Inquiries
     const inqRes = await query(
-      `SELECT id, subject, message, status, owner_reply, reference_image, item_id, created_at
+      `SELECT id, subject, message, status, owner_reply, reference_image, item_id, sku_bom_id, sku,
+              catalogue_id, source_catalogue_token, catalogue_title, created_at
        FROM storefront_inquiries
        WHERE shop_id = $1
          AND (
@@ -437,7 +661,8 @@ export const getStorefrontCustomerMe = async (req, res) => {
     // 2. Storefront Orders
     const onlineOrdersRes = await query(
       `SELECT id, items, total_amount, offer_note, status, payment_method, payment_status,
-              razorpay_payment_id, accounting_invoice_no, created_at
+              razorpay_payment_id, accounting_invoice_no,
+              catalogue_id, source_catalogue_token, catalogue_title, created_at
        FROM storefront_orders
        WHERE shop_id = $1 AND customer_id = $2
        ORDER BY created_at DESC`,
@@ -505,6 +730,9 @@ export const getStorefrontCustomerMe = async (req, res) => {
         payment_status: o.payment_status || 'PENDING',
         razorpay_payment_id: o.razorpay_payment_id || '',
         accounting_invoice_no: o.accounting_invoice_no || '',
+        catalogue_id: o.catalogue_id || null,
+        source_catalogue_token: o.source_catalogue_token || null,
+        catalogue_title: o.catalogue_title || null,
         offer_note: o.offer_note || '',
         created_at: o.created_at,
         items: Array.isArray(o.items) ? o.items : [],
@@ -649,18 +877,24 @@ export const getStorefrontCustomerMe = async (req, res) => {
       design_pipeline: drByInqId.get(String(inq.id)) || null,
     }));
 
-    // 7. Client-mapped Private Catalogues (non-expired, client-safe)
+    // 7. Client-mapped Private / Shared Catalogues (active, non-expired only; client-safe)
+    const shopInfoRes = await query(`SELECT slug, gstin FROM shops WHERE id = $1 LIMIT 1`, [customer.shop_id]);
+    const shopSlug = shopInfoRes.rows[0]?.slug || '';
+    const shopGstin = shopInfoRes.rows[0]?.gstin || '';
+
     const privCatRes = await query(
-      `SELECT id, token, title, COALESCE(visibility_mode, 'FULL') AS visibility_mode,
+      `SELECT id, token, title,
+              COALESCE(visibility_mode, 'FULL') AS visibility_mode,
+              COALESCE(visibility_scope, 'PRIVATE_CLIENT') AS visibility_scope,
               jsonb_array_length(COALESCE(sku_snapshot, '[]'::jsonb)) AS item_count,
               expires_at, created_at
        FROM design_catalogue_shares
        WHERE shop_id = $1
          AND is_active = TRUE
-         AND expires_at > NOW()
+         AND (expires_at IS NULL OR expires_at > NOW())
          AND (
-           client_id = $2
-           OR ($3 <> '' AND account_id = $3)
+           ($3 <> '' AND (client_account_id = $3 OR account_id = $3))
+           OR client_id = $2
            OR ($4 <> '' AND UPPER(COALESCE(client_code, '')) = $4)
          )
        ORDER BY created_at DESC`,
@@ -668,12 +902,10 @@ export const getStorefrontCustomerMe = async (req, res) => {
     );
     const privateCatalogues = (privCatRes.rows || []).map((c) => ({
       ...c,
-      public_path: `/catalogue/${c.token}`,
+      public_path: shopSlug ? `/shop/${shopSlug}/catalogue/${c.token}` : `/catalogue/${c.token}`,
     }));
 
     // 8. Read-only Client Account Statement / Credit & Due Summary
-    const shopInfoRes = await query(`SELECT gstin FROM shops WHERE id = $1 LIMIT 1`, [customer.shop_id]);
-    const shopGstin = shopInfoRes.rows[0]?.gstin || '';
     const partyKeys = [`CLIENT:client:${Number(customer.id)}`];
     if (accIdStr) partyKeys.push(`ACCOUNT:${accIdStr}`);
 
@@ -751,6 +983,7 @@ export const getStorefrontCustomerMe = async (req, res) => {
       design_requests: designRequests,
       exclusive_designs: exclusiveDesigns,
       private_catalogues: privateCatalogues,
+      shared_catalogues: privateCatalogues,
       approvals,
       account_statement: accountStatement,
     });
@@ -768,22 +1001,115 @@ export const syncStorefrontCustomerCart = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Unauthorized' });
     }
 
+    if (req.params?.slug) {
+      const slugShop = await resolveShopBySlug(req.params.slug);
+      if (!slugShop || slugShop.id !== decoded.shopId) {
+        return res.status(401).json({ success: false, message: 'Unauthorized storefront context' });
+      }
+    }
+
     const items = Array.isArray(req.body?.items) ? req.body.items : [];
-    await query(`DELETE FROM storefront_customer_carts WHERE customer_id = $1`, [decoded.customerId]);
+    const syncMode = String(req.body?.mode || 'replace').toLowerCase();
+    const topCatalogueMeta = await resolveCatalogueAttribution({
+      shopId: decoded.shopId,
+      catalogueId: req.body?.catalogue_id,
+      catalogueToken: req.body?.source_catalogue_token || req.body?.catalogue_token,
+    });
+
+    if (syncMode !== 'merge') {
+      await query(`DELETE FROM storefront_customer_carts WHERE customer_id = $1`, [decoded.customerId]);
+    }
 
     for (const entry of items) {
-      const itemId = String(entry.item_id || '').trim();
+      const itemMeta = await resolveStorefrontItemCandidate({
+        shopId: decoded.shopId,
+        itemId: entry.item_id,
+        skuBomId: entry.sku_bom_id || entry.bom_id,
+        sku: entry.sku,
+      });
+      if (!itemMeta) continue;
+
       const qty = Math.max(1, Number(entry.quantity || 1));
       const variant = String(entry.selected_variant || '').trim();
-      if (!itemId) continue;
+      const entryCatMeta =
+        entry.catalogue_id || entry.source_catalogue_token || entry.catalogue_token
+          ? await resolveCatalogueAttribution({
+              shopId: decoded.shopId,
+              catalogueId: entry.catalogue_id,
+              catalogueToken: entry.source_catalogue_token || entry.catalogue_token,
+            })
+          : topCatalogueMeta;
 
-      await query(
-        `INSERT INTO storefront_customer_carts (shop_id, customer_id, item_id, quantity, selected_variant, updated_at)
-         VALUES ($1, $2, $3, $4, $5, NOW())
-         ON CONFLICT (customer_id, item_id, selected_variant)
-         DO UPDATE SET quantity = EXCLUDED.quantity, updated_at = NOW()`,
-        [decoded.shopId, decoded.customerId, itemId, qty, variant]
-      );
+      if (
+        entryCatMeta?.visibility_mode &&
+        (entryCatMeta.visibility_mode !== 'FULL' || Number(itemMeta.selling_price || 0) <= 0)
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: 'Pricing is hidden or unavailable for this catalogue piece. Please submit a Quote / Inquiry instead.',
+        });
+      }
+
+      if (syncMode === 'merge') {
+        await query(
+          `INSERT INTO storefront_customer_carts (
+             shop_id, customer_id, item_id, sku_bom_id, sku, item_name, image_url, unit_price,
+             catalogue_id, source_catalogue_token, catalogue_title, quantity, selected_variant, updated_at
+           )
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
+           ON CONFLICT (customer_id, item_id, selected_variant)
+           DO UPDATE SET quantity = storefront_customer_carts.quantity + EXCLUDED.quantity,
+                         catalogue_id = COALESCE(EXCLUDED.catalogue_id, storefront_customer_carts.catalogue_id),
+                         source_catalogue_token = COALESCE(EXCLUDED.source_catalogue_token, storefront_customer_carts.source_catalogue_token),
+                         catalogue_title = COALESCE(EXCLUDED.catalogue_title, storefront_customer_carts.catalogue_title),
+                         unit_price = CASE WHEN EXCLUDED.unit_price > 0 THEN EXCLUDED.unit_price ELSE storefront_customer_carts.unit_price END,
+                         updated_at = NOW()`,
+          [
+            decoded.shopId,
+            decoded.customerId,
+            itemMeta.canonicalItemId,
+            itemMeta.skuBomId,
+            itemMeta.sku,
+            itemMeta.name,
+            itemMeta.image_url,
+            itemMeta.selling_price,
+            entryCatMeta?.catalogue_id || null,
+            entryCatMeta?.source_catalogue_token || null,
+            entryCatMeta?.catalogue_title || null,
+            qty,
+            variant,
+          ]
+        );
+      } else {
+        await query(
+          `INSERT INTO storefront_customer_carts (
+             shop_id, customer_id, item_id, sku_bom_id, sku, item_name, image_url, unit_price,
+             catalogue_id, source_catalogue_token, catalogue_title, quantity, selected_variant, updated_at
+           )
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
+           ON CONFLICT (customer_id, item_id, selected_variant)
+           DO UPDATE SET quantity = EXCLUDED.quantity,
+                         catalogue_id = COALESCE(EXCLUDED.catalogue_id, storefront_customer_carts.catalogue_id),
+                         source_catalogue_token = COALESCE(EXCLUDED.source_catalogue_token, storefront_customer_carts.source_catalogue_token),
+                         catalogue_title = COALESCE(EXCLUDED.catalogue_title, storefront_customer_carts.catalogue_title),
+                         updated_at = NOW()`,
+          [
+            decoded.shopId,
+            decoded.customerId,
+            itemMeta.canonicalItemId,
+            itemMeta.skuBomId,
+            itemMeta.sku,
+            itemMeta.name,
+            itemMeta.image_url,
+            itemMeta.selling_price,
+            entryCatMeta?.catalogue_id || null,
+            entryCatMeta?.source_catalogue_token || null,
+            entryCatMeta?.catalogue_title || null,
+            qty,
+            variant,
+          ]
+        );
+      }
     }
 
     const cart = await fetchCustomerCart(decoded.customerId);
@@ -797,6 +1123,9 @@ export const syncStorefrontCustomerCart = async (req, res) => {
 export const checkoutStorefrontCustomerCart = async (req, res) => {
   try {
     await ensureStorefrontCustomerTables();
+    const { ensureExtendedOrderTables } = await import('../orders/ordersController.js');
+    await ensureExtendedOrderTables();
+
     const decoded = extractCustomerFromAuth(req);
     if (!decoded) {
       return res.status(401).json({ success: false, message: 'Unauthorized' });
@@ -808,7 +1137,7 @@ export const checkoutStorefrontCustomerCart = async (req, res) => {
     }
 
     const custRes = await query(
-      `SELECT id AS account_id, client_id AS id, shop_id, account_name AS full_name, mobile AS phone, offer_note
+      `SELECT id AS account_id, client_id AS id, shop_id, client_code, account_name AS full_name, mobile AS phone, offer_note
        FROM shop_accounts WHERE client_id = $1 AND shop_id = $2`,
       [decoded.customerId, decoded.shopId]
     );
@@ -816,38 +1145,148 @@ export const checkoutStorefrontCustomerCart = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Customer not found' });
     }
     const customer = custRes.rows[0];
-    const cartItems = await fetchCustomerCart(customer.id);
-    if (cartItems.length === 0) {
-      return res.status(400).json({ success: false, message: 'Your bag is empty.' });
+
+    const bodyCatMeta = await resolveCatalogueAttribution({
+      shopId: decoded.shopId,
+      catalogueId: req.body?.catalogue_id,
+      catalogueToken: req.body?.source_catalogue_token || req.body?.catalogue_token,
+    });
+
+    const directRaw = Array.isArray(req.body?.direct_items) ? req.body.direct_items : [];
+    const isDirectOrder = directRaw.length > 0;
+    let checkoutItems = [];
+
+    if (isDirectOrder) {
+      for (const entry of directRaw) {
+        const meta = await resolveStorefrontItemCandidate({
+          shopId: decoded.shopId,
+          itemId: entry.item_id,
+          skuBomId: entry.sku_bom_id || entry.bom_id,
+          sku: entry.sku,
+        });
+        if (!meta) continue;
+        if (
+          bodyCatMeta?.visibility_mode &&
+          (bodyCatMeta.visibility_mode !== 'FULL' || Number(meta.selling_price || 0) <= 0)
+        ) {
+          return res.status(403).json({
+            success: false,
+            message: 'Pricing is disabled for this catalogue piece. Please submit a Quote / Inquiry.',
+          });
+        }
+        checkoutItems.push({
+          item_id: meta.canonicalItemId,
+          sku_bom_id: meta.skuBomId,
+          sku: meta.sku,
+          name: meta.name,
+          category: meta.category,
+          metal: meta.metal,
+          fineness: meta.fineness,
+          gross_wt: meta.gross_wt,
+          net_wt: meta.net_wt,
+          quantity: Math.max(1, Number(entry.quantity || 1)),
+          selling_price: meta.selling_price,
+          image_url: meta.image_url,
+          selected_variant: String(entry.selected_variant || (bodyCatMeta.catalogue_title ? `Cat:${bodyCatMeta.catalogue_title}` : '')),
+          catalogue_id: bodyCatMeta.catalogue_id || null,
+          source_catalogue_token: bodyCatMeta.source_catalogue_token || null,
+          catalogue_title: bodyCatMeta.catalogue_title || null,
+        });
+      }
+      if (checkoutItems.length === 0) {
+        return res.status(400).json({ success: false, message: 'Selected design is unavailable for ordering.' });
+      }
+    } else {
+      checkoutItems = await fetchCustomerCart(customer.id);
+      if (checkoutItems.length === 0) {
+        return res.status(400).json({ success: false, message: 'Your bag is empty.' });
+      }
     }
 
-    const totalAmount = cartItems.reduce(
+    const attrMeta = extractAttributionFromItems(checkoutItems, bodyCatMeta);
+    const totalAmount = checkoutItems.reduce(
       (sum, item) => sum + Number(item.selling_price || 0) * Number(item.quantity || 1),
       0
     );
 
     const noteSuffix = req.body?.notes ? ` | Note: ${String(req.body.notes).trim()}` : '';
+    const catNotePrefix = attrMeta.catalogue_title && !String(noteSuffix).includes(attrMeta.catalogue_title)
+      ? `Catalogue: ${attrMeta.catalogue_title}`
+      : '';
+    const combinedOfferNote = [customer.offer_note || '', catNotePrefix, req.body?.notes ? `Note: ${String(req.body.notes).trim()}` : '']
+      .map((s) => String(s || '').trim())
+      .filter(Boolean)
+      .join(' | ');
+
+    const actorId = `client-${customer.id}`;
     const orderRes = await query(
-      `INSERT INTO storefront_orders (shop_id, customer_id, customer_name, customer_phone, items, total_amount, offer_note, status)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, 'PENDING_CONFIRMATION')
+      `INSERT INTO storefront_orders (
+         shop_id, customer_id, customer_name, customer_phone, items, total_amount, offer_note,
+         status, catalogue_id, source_catalogue_token, catalogue_title, created_by_id, created_by_name
+       )
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,'PENDING_CONFIRMATION',$8,$9,$10,$11,$12)
        RETURNING *`,
       [
         decoded.shopId,
         customer.id,
         customer.full_name,
         customer.phone || '',
-        JSON.stringify(cartItems),
+        JSON.stringify(checkoutItems),
         totalAmount,
-        `${customer.offer_note || ''}${noteSuffix}`.trim(),
+        combinedOfferNote,
+        attrMeta.catalogue_id,
+        attrMeta.source_catalogue_token,
+        attrMeta.catalogue_title,
+        actorId,
+        customer.full_name,
       ]
     );
+    const createdOrder = orderRes.rows[0];
 
-    await query(`DELETE FROM storefront_customer_carts WHERE customer_id = $1`, [customer.id]);
+    if (!isDirectOrder) {
+      await query(`DELETE FROM storefront_customer_carts WHERE customer_id = $1`, [customer.id]);
+    }
+
+    const erpOrder = await syncStorefrontOrderToErpOrderAndFms({
+      shopId: decoded.shopId,
+      storefrontOrder: createdOrder,
+      items: checkoutItems,
+      customer,
+      catalogueMeta: attrMeta,
+      actor: { id: actorId, name: customer.full_name },
+    }).catch((e) => {
+      console.warn('[syncStorefrontOrderToErpOrderAndFms Warning]:', e.message);
+      return null;
+    });
+
+    await emitFmsDomainEvent({
+      shopId: decoded.shopId,
+      eventKey: `sf-order-created-${createdOrder.id}`,
+      eventType: 'ORDER_CREATED',
+      payload: {
+        module_key: 'orders',
+        entity_type: 'ORDER',
+        entity_id: erpOrder?.id || `sf-${createdOrder.id}`,
+        entity_ref: erpOrder?.order_no ? `ORD-${erpOrder.order_no}` : `ORD-${createdOrder.id}`,
+        category: 'Client Order',
+        origin_type: attrMeta.catalogue_id ? 'CATALOGUE' : 'STOREFRONT',
+        value_amount: totalAmount,
+        catalogue_id: attrMeta.catalogue_id,
+        source_catalogue_token: attrMeta.source_catalogue_token,
+        title: `${attrMeta.catalogue_id ? 'Catalogue' : 'Storefront'} Order #ORD-${createdOrder.id}`,
+        summary: `${customer.client_code || customer.full_name} placed ${checkoutItems.length} item(s) worth ₹${Math.round(totalAmount).toLocaleString('en-IN')}${attrMeta.catalogue_title ? ` from "${attrMeta.catalogue_title}"` : ''}`,
+        deep_link: '/production?tab=orders',
+      },
+      actor: { userId: actorId, full_name: customer.full_name },
+    }).catch(() => {});
+
+    const updatedCart = isDirectOrder ? await fetchCustomerCart(customer.id) : [];
 
     res.status(201).json({
       success: true,
-      order: orderRes.rows[0],
-      cart: [],
+      order: createdOrder,
+      erp_order_no: erpOrder?.order_no || null,
+      cart: updatedCart,
     });
   } catch (err) {
     console.error('[checkoutStorefrontCustomerCart Error]:', err);
@@ -909,6 +1348,13 @@ export const createStorefrontRazorpayOrder = async (req, res) => {
       });
     }
 
+    const bodyCatMeta = await resolveCatalogueAttribution({
+      shopId: slugShop.id,
+      catalogueId: req.body?.catalogue_id,
+      catalogueToken: req.body?.source_catalogue_token || req.body?.catalogue_token,
+    });
+    const attrMeta = extractAttributionFromItems(cartItems, bodyCatMeta);
+
     const receipt = `str-${slugShop.id.slice(-8)}-${Date.now()}`.slice(0, 40);
     const rzpOrder = await createRazorpayOrderRemote({
       keyId: settingsRow.razorpay_key_id,
@@ -924,8 +1370,9 @@ export const createStorefrontRazorpayOrder = async (req, res) => {
 
     await query(
       `INSERT INTO storefront_payment_transactions (
-        id, shop_id, customer_id, razorpay_order_id, amount_inr, amount_paise, currency, items_json, notes, status
-      ) VALUES ($1,$2,$3,$4,$5,$6,'INR',$7::jsonb,$8,'CREATED')`,
+        id, shop_id, customer_id, razorpay_order_id, amount_inr, amount_paise, currency, items_json, notes,
+        catalogue_id, source_catalogue_token, catalogue_title, status
+      ) VALUES ($1,$2,$3,$4,$5,$6,'INR',$7::jsonb,$8,$9,$10,$11,'CREATED')`,
       [
         crypto.randomUUID(),
         slugShop.id,
@@ -935,6 +1382,9 @@ export const createStorefrontRazorpayOrder = async (req, res) => {
         amountPaise,
         JSON.stringify(cartItems),
         String(req.body?.notes || '').trim(),
+        attrMeta.catalogue_id,
+        attrMeta.source_catalogue_token,
+        attrMeta.catalogue_title,
       ]
     );
 
@@ -1021,7 +1471,7 @@ export const verifyStorefrontRazorpayPayment = async (req, res) => {
     }
 
     const custRes = await client.query(
-      `SELECT id AS account_id, client_id AS id, shop_id, account_name AS full_name, mobile AS phone, offer_note
+      `SELECT id AS account_id, client_id AS id, shop_id, client_code, account_name AS full_name, mobile AS phone, offer_note
        FROM shop_accounts WHERE client_id = $1 AND shop_id = $2`,
       [decoded.customerId, slugShop.id]
     );
@@ -1029,17 +1479,24 @@ export const verifyStorefrontRazorpayPayment = async (req, res) => {
     const itemsSnapshot = Array.isArray(txn.items_json) && txn.items_json.length > 0
       ? txn.items_json
       : await fetchCustomerCart(customer.id);
+    const attrMeta = extractAttributionFromItems(itemsSnapshot, {
+      catalogue_id: txn.catalogue_id || null,
+      source_catalogue_token: txn.source_catalogue_token || null,
+      catalogue_title: txn.catalogue_title || null,
+    });
 
-    const noteCombined = [customer.offer_note || '', txn.notes || notes || '']
+    const noteCombined = [customer.offer_note || '', attrMeta.catalogue_title ? `Catalogue: ${attrMeta.catalogue_title}` : '', txn.notes || notes || '']
       .map((s) => String(s).trim())
       .filter(Boolean)
       .join(' | ');
 
+    const actorId = `client-${customer.id}`;
     const orderRes = await client.query(
       `INSERT INTO storefront_orders (
         shop_id, customer_id, customer_name, customer_phone, items, total_amount,
-        offer_note, status, payment_method, payment_status, razorpay_order_id, razorpay_payment_id
-      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,'CONFIRMED','RAZORPAY','PAID',$8,$9)
+        offer_note, status, payment_method, payment_status, razorpay_order_id, razorpay_payment_id,
+        catalogue_id, source_catalogue_token, catalogue_title, created_by_id, created_by_name
+      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,'CONFIRMED','RAZORPAY','PAID',$8,$9,$10,$11,$12,$13,$14)
       RETURNING *`,
       [
         slugShop.id,
@@ -1051,6 +1508,11 @@ export const verifyStorefrontRazorpayPayment = async (req, res) => {
         noteCombined,
         razorpay_order_id,
         razorpay_payment_id,
+        attrMeta.catalogue_id,
+        attrMeta.source_catalogue_token,
+        attrMeta.catalogue_title,
+        actorId,
+        customer.full_name,
       ]
     );
     const order = orderRes.rows[0];
@@ -1078,6 +1540,38 @@ export const verifyStorefrontRazorpayPayment = async (req, res) => {
 
     const finalOrderRes = await client.query(`SELECT * FROM storefront_orders WHERE id = $1`, [order.id]);
     await client.query('COMMIT');
+
+    const { ensureExtendedOrderTables } = await import('../orders/ordersController.js');
+    await ensureExtendedOrderTables();
+    const erpOrd = await syncStorefrontOrderToErpOrderAndFms({
+      shopId: slugShop.id,
+      storefrontOrder: finalOrderRes.rows[0] || order,
+      items: itemsSnapshot,
+      customer,
+      catalogueMeta: attrMeta,
+      actor: { id: actorId, name: customer.full_name },
+    }).catch(() => null);
+
+    await emitFmsDomainEvent({
+      shopId: slugShop.id,
+      eventKey: `sf-rzp-order-${order.id}`,
+      eventType: 'ORDER_CREATED',
+      payload: {
+        module_key: 'orders',
+        entity_type: 'ORDER',
+        entity_id: erpOrd?.id || `sf-${order.id}`,
+        entity_ref: erpOrd?.order_no ? `ORD-${erpOrd.order_no}` : `ORD-${order.id}`,
+        category: 'Client Order',
+        origin_type: attrMeta.catalogue_id ? 'CATALOGUE' : 'STOREFRONT',
+        value_amount: Number(txn.amount_inr || 0),
+        catalogue_id: attrMeta.catalogue_id,
+        source_catalogue_token: attrMeta.source_catalogue_token,
+        title: `Paid ${attrMeta.catalogue_id ? 'Catalogue' : 'Storefront'} Order #ORD-${order.id}`,
+        summary: `${customer.client_code || customer.full_name} paid ₹${Math.round(Number(txn.amount_inr || 0)).toLocaleString('en-IN')}${attrMeta.catalogue_title ? ` from "${attrMeta.catalogue_title}"` : ''}`,
+        deep_link: '/production?tab=orders',
+      },
+      actor: { userId: actorId, full_name: customer.full_name },
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -1120,10 +1614,17 @@ export const getShopStorefrontCustomers = async (req, res) => {
     );
 
     const cartsRes = await query(
-      `SELECT c.customer_id, c.item_id, c.quantity, c.selected_variant, c.updated_at,
-              i.name, i.sku, i.selling_price, i.image_url, i.category
+      `SELECT c.customer_id, c.item_id, c.sku_bom_id, c.quantity, c.selected_variant, c.updated_at,
+              c.catalogue_id, c.source_catalogue_token, c.catalogue_title,
+              COALESCE(NULLIF(c.item_name, ''), i.name, b.item_name, b.sku, 'Item') AS name,
+              COALESCE(NULLIF(c.sku, ''), i.sku, b.sku, '') AS sku,
+              COALESCE(NULLIF(c.unit_price, 0), i.selling_price, b.selling_price, 0) AS selling_price,
+              COALESCE(NULLIF(c.image_url, ''), i.image_url, (b.images->>0), '') AS image_url,
+              COALESCE(i.category, b.category, 'Jewellery') AS category
        FROM storefront_customer_carts c
-       JOIN inventory_items i ON i.id = c.item_id
+       LEFT JOIN inventory_items i ON i.id = c.item_id
+       LEFT JOIN production_sku_boms b ON b.shop_id = c.shop_id
+         AND (b.id = c.sku_bom_id OR b.id = c.item_id OR (COALESCE(c.sku, '') <> '' AND UPPER(TRIM(b.sku)) = UPPER(TRIM(c.sku))))
        WHERE c.shop_id = $1
        ORDER BY c.updated_at DESC`,
       [shopId]
@@ -1486,7 +1987,7 @@ export const getClientPassport = async (req, res) => {
     const cleanPhone = normalizePhoneDigits(rawCust.mobile || '');
     const [onlineOrdRes, offlineSalesRes] = await Promise.all([
       query(
-        `SELECT id, items, total_amount, offer_note, status, created_at
+        `SELECT id, items, total_amount, offer_note, status, catalogue_id, source_catalogue_token, catalogue_title, created_at
          FROM storefront_orders
          WHERE shop_id = $1 AND customer_id = $2
          ORDER BY created_at DESC`,
@@ -1542,7 +2043,10 @@ export const getClientPassport = async (req, res) => {
         order_source: 'ONLINE',
         order_number: `ORD-${o.id}`,
         status: o.status || 'CONFIRMED',
-        payment_method: 'Storefront',
+        payment_method: o.catalogue_id || o.source_catalogue_token ? 'Catalogue' : 'Storefront',
+        catalogue_id: o.catalogue_id || null,
+        source_catalogue_token: o.source_catalogue_token || null,
+        catalogue_title: o.catalogue_title || null,
         offer_note: o.offer_note || '',
         created_at: o.created_at,
         items: Array.isArray(o.items) ? o.items : [],
@@ -1624,7 +2128,8 @@ export const getClientPassport = async (req, res) => {
 
     // 4. Custom Designs / Inquiries
     const inqRes = await query(
-      `SELECT id, customer_id, customer_name, email, phone, subject, message, status, owner_reply, reference_image, created_at
+      `SELECT id, customer_id, customer_name, email, phone, subject, message, status, owner_reply, reference_image,
+              sku, catalogue_id, source_catalogue_token, catalogue_title, created_at
        FROM storefront_inquiries
        WHERE shop_id = $1
          AND (
@@ -1695,10 +2200,12 @@ export const getClientPassport = async (req, res) => {
     }));
 
     const sharesRes = await query(
-      `SELECT id, token, title, filters_json, sku_snapshot, expires_at, is_active, view_count, created_at
-       FROM design_catalogue_shares
-       WHERE shop_id = $1
-       ORDER BY created_at DESC
+      `SELECT dcs.id, dcs.token, dcs.title, dcs.filters_json, dcs.sku_snapshot, dcs.expires_at, dcs.is_active, dcs.view_count, dcs.created_at,
+              (SELECT COUNT(*)::int FROM storefront_orders so WHERE so.shop_id = dcs.shop_id AND (so.catalogue_id = dcs.id OR so.source_catalogue_token = dcs.token)) AS conversion_order_count,
+              (SELECT COUNT(*)::int FROM storefront_inquiries si WHERE si.shop_id = dcs.shop_id AND (si.catalogue_id = dcs.id OR si.source_catalogue_token = dcs.token)) AS conversion_inquiry_count
+       FROM design_catalogue_shares dcs
+       WHERE dcs.shop_id = $1
+       ORDER BY dcs.created_at DESC
        LIMIT 50`,
       [shopId]
     );
@@ -1721,6 +2228,8 @@ export const getClientPassport = async (req, res) => {
         expires_at: sh.expires_at,
         is_expired: !sh.is_active || new Date(sh.expires_at).getTime() <= now,
         view_count: sh.view_count || 0,
+        conversion_order_count: Number(sh.conversion_order_count || 0),
+        conversion_inquiry_count: Number(sh.conversion_inquiry_count || 0),
         public_path: `/catalogue/${sh.token}`,
       }));
 
@@ -1825,39 +2334,111 @@ export const createPublicStorefrontInquiry = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Boutique storefront not found.' });
     }
 
-    const { customer_id = null, customer_name, email = '', phone, item_id = null, subject = '', message, reference_image = '' } = req.body || {};
-    if (!customer_name || !String(customer_name).trim()) {
+    const authCustomer = extractCustomerFromAuth(req);
+    let authedRow = null;
+    if (authCustomer && authCustomer.shopId === shop.id) {
+      const accRes = await query(
+        `SELECT client_id AS id, client_code, account_name AS full_name, email, mobile AS phone
+         FROM shop_accounts WHERE client_id = $1 AND shop_id = $2 LIMIT 1`,
+        [authCustomer.customerId, shop.id]
+      );
+      if (accRes.rowCount > 0) authedRow = accRes.rows[0];
+    }
+
+    const {
+      customer_id = null,
+      customer_name = '',
+      email = '',
+      phone = '',
+      item_id = null,
+      sku_bom_id = null,
+      sku = '',
+      catalogue_id = null,
+      source_catalogue_token = '',
+      catalogue_token = '',
+      subject = '',
+      message,
+      reference_image = '',
+    } = req.body || {};
+
+    const resolvedCustId = authedRow?.id || (customer_id ? Number(customer_id) : null);
+    const resolvedName = String(customer_name || authedRow?.full_name || '').trim();
+    const resolvedEmail = String(email || authedRow?.email || '').trim();
+    const resolvedPhone = String(phone || authedRow?.phone || (authedRow ? authedRow.client_code || 'Portal Client' : '')).trim();
+
+    if (!resolvedName) {
       return res.status(400).json({ success: false, message: 'Name is required.' });
     }
-    if (!phone || !String(phone).trim()) {
+    if (!resolvedPhone) {
       return res.status(400).json({ success: false, message: 'Phone / WhatsApp is required.' });
     }
     if (!message || !String(message).trim()) {
       return res.status(400).json({ success: false, message: 'Message is required.' });
     }
 
-    const inqActorId = customer_id ? `client-${Number(customer_id)}` : null;
-    const inqActorName = String(customer_name).trim();
+    const catAttr = await resolveCatalogueAttribution({
+      shopId: shop.id,
+      catalogueId: catalogue_id,
+      catalogueToken: source_catalogue_token || catalogue_token,
+    });
+    const itemMeta = await resolveStorefrontItemCandidate({
+      shopId: shop.id,
+      itemId: item_id,
+      skuBomId: sku_bom_id,
+      sku,
+    });
+
+    const inqActorId = resolvedCustId ? `client-${resolvedCustId}` : null;
     const insertRes = await query(
-      `INSERT INTO storefront_inquiries (shop_id, customer_id, customer_name, email, phone, item_id, subject, message, reference_image, created_by_id, created_by_name)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      `INSERT INTO storefront_inquiries (
+         shop_id, customer_id, customer_name, email, phone,
+         item_id, sku_bom_id, sku, catalogue_id, source_catalogue_token, catalogue_title,
+         subject, message, reference_image, created_by_id, created_by_name
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
        RETURNING *`,
       [
         shop.id,
-        customer_id ? Number(customer_id) : null,
-        String(customer_name).trim(),
-        String(email || '').trim(),
-        String(phone).trim(),
-        item_id ? String(item_id).trim() : null,
+        resolvedCustId,
+        resolvedName,
+        resolvedEmail,
+        resolvedPhone,
+        itemMeta?.canonicalItemId && !String(itemMeta.canonicalItemId).startsWith('__') ? itemMeta.canonicalItemId : (item_id ? String(item_id).trim() : null),
+        itemMeta?.skuBomId || (sku_bom_id ? String(sku_bom_id).trim() : null),
+        itemMeta?.sku || String(sku || '').trim() || null,
+        catAttr.catalogue_id,
+        catAttr.source_catalogue_token,
+        catAttr.catalogue_title,
         String(subject || '').trim(),
         String(message).trim(),
         String(reference_image || '').trim(),
         inqActorId,
-        inqActorName,
+        resolvedName,
       ]
     );
+    const createdInq = insertRes.rows[0];
 
-    res.status(201).json({ success: true, inquiry: insertRes.rows[0] });
+    await emitFmsDomainEvent({
+      shopId: shop.id,
+      eventKey: `sf-inq-${createdInq.id}`,
+      eventType: 'CATALOGUE_QUOTE_REQUESTED',
+      payload: {
+        module_key: 'clients',
+        entity_type: 'INQUIRY',
+        entity_id: String(createdInq.id),
+        entity_ref: `INQ-${createdInq.id}`,
+        category: itemMeta?.category || 'Jewellery',
+        origin_type: catAttr.catalogue_id ? 'CATALOGUE' : 'STOREFRONT',
+        catalogue_id: catAttr.catalogue_id,
+        source_catalogue_token: catAttr.source_catalogue_token,
+        title: `${catAttr.catalogue_id ? 'Catalogue' : 'Storefront'} Quote / Inquiry #INQ-${createdInq.id}`,
+        summary: `${authedRow?.client_code || resolvedName}: ${createdInq.subject || createdInq.message}`,
+        deep_link: '/clients?tab=messages',
+      },
+      actor: { userId: inqActorId || 'guest', full_name: resolvedName },
+    }).catch(() => {});
+
+    res.status(201).json({ success: true, inquiry: createdInq });
   } catch (err) {
     console.error('[createPublicStorefrontInquiry Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to submit inquiry', error: err.message });
@@ -1868,7 +2449,9 @@ export const getShopStorefrontInquiries = async (req, res) => {
   try {
     await ensureStorefrontCustomerTables();
     const resRows = await query(
-      `SELECT id, customer_id, customer_name, email, phone, item_id, subject, message, status, owner_reply, reference_image,
+      `SELECT id, customer_id, customer_name, email, phone, item_id, sku_bom_id, sku,
+              catalogue_id, source_catalogue_token, catalogue_title,
+              subject, message, status, owner_reply, reference_image,
               created_by_id, created_by_name, created_at, updated_by_id, updated_by_name, updated_at
        FROM storefront_inquiries
        WHERE shop_id = $1
@@ -1952,9 +2535,13 @@ export const createOrderFromCustomerCart = async (req, res) => {
     );
 
     const ordActor = getAuditActor(req);
+    const attrMeta = extractAttributionFromItems(cartItems);
     const orderRes = await query(
-      `INSERT INTO storefront_orders (shop_id, customer_id, customer_name, customer_phone, items, total_amount, offer_note, status, created_by_id, created_by_name)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, 'CONFIRMED', $8, $9)
+      `INSERT INTO storefront_orders (
+         shop_id, customer_id, customer_name, customer_phone, items, total_amount, offer_note,
+         status, catalogue_id, source_catalogue_token, catalogue_title, created_by_id, created_by_name
+       )
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, 'CONFIRMED', $8, $9, $10, $11, $12)
        RETURNING *`,
       [
         req.shopId,
@@ -1964,12 +2551,47 @@ export const createOrderFromCustomerCart = async (req, res) => {
         JSON.stringify(cartItems),
         totalAmount,
         customer.offer_note || '',
+        attrMeta.catalogue_id,
+        attrMeta.source_catalogue_token,
+        attrMeta.catalogue_title,
         ordActor.id,
         ordActor.name,
       ]
     );
 
     await query(`DELETE FROM storefront_customer_carts WHERE customer_id = $1`, [customer.id]);
+
+    const { ensureExtendedOrderTables } = await import('../orders/ordersController.js');
+    await ensureExtendedOrderTables();
+    const erpOrd = await syncStorefrontOrderToErpOrderAndFms({
+      shopId: req.shopId,
+      storefrontOrder: orderRes.rows[0],
+      items: cartItems,
+      customer,
+      catalogueMeta: attrMeta,
+      actor: ordActor,
+    }).catch(() => null);
+
+    await emitFmsDomainEvent({
+      shopId: req.shopId,
+      eventKey: `erp-cart-ord-${orderRes.rows[0].id}`,
+      eventType: 'ORDER_CREATED',
+      payload: {
+        module_key: 'orders',
+        entity_type: 'ORDER',
+        entity_id: erpOrd?.id || `sf-${orderRes.rows[0].id}`,
+        entity_ref: erpOrd?.order_no ? `ORD-${erpOrd.order_no}` : `ORD-${orderRes.rows[0].id}`,
+        category: 'Client Order',
+        origin_type: attrMeta.catalogue_id ? 'CATALOGUE' : 'STOREFRONT',
+        value_amount: totalAmount,
+        catalogue_id: attrMeta.catalogue_id,
+        source_catalogue_token: attrMeta.source_catalogue_token,
+        title: `Order #ORD-${orderRes.rows[0].id} Created from Bag`,
+        summary: `${customer.full_name}: ${cartItems.length} item(s)`,
+        deep_link: '/production?tab=orders',
+      },
+      actor: ordActor,
+    }).catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -2008,15 +2630,18 @@ export const getEcommerceDashboardOverview = async (req, res) => {
     );
 
     const cartRes = await query(
-      `SELECT COALESCE(SUM(COALESCE(i.selling_price, 0) * c.quantity), 0)::numeric AS active_cart_value
+      `SELECT COALESCE(SUM(COALESCE(NULLIF(c.unit_price, 0), i.selling_price, b.selling_price, 0) * c.quantity), 0)::numeric AS active_cart_value
        FROM storefront_customer_carts c
-       JOIN inventory_items i ON i.id = c.item_id
+       LEFT JOIN inventory_items i ON i.id = c.item_id
+       LEFT JOIN production_sku_boms b ON b.shop_id = c.shop_id
+         AND (b.id = c.sku_bom_id OR b.id = c.item_id OR (COALESCE(c.sku, '') <> '' AND UPPER(TRIM(b.sku)) = UPPER(TRIM(c.sku))))
        WHERE c.shop_id = $1`,
       [shopId]
     );
 
     const inqRes = await query(
-      `SELECT id, customer_name, phone, email, subject, message, status, reference_image, created_at
+      `SELECT id, customer_name, phone, email, subject, message, status, reference_image,
+              sku, catalogue_id, source_catalogue_token, catalogue_title, created_at
        FROM storefront_inquiries
        WHERE shop_id = $1
        ORDER BY created_at DESC
@@ -2025,7 +2650,8 @@ export const getEcommerceDashboardOverview = async (req, res) => {
     );
 
     const ordRes = await query(
-      `SELECT id, customer_name, customer_phone, total_amount, status, items, created_at
+      `SELECT id, customer_name, customer_phone, total_amount, status, items,
+              catalogue_id, source_catalogue_token, catalogue_title, created_at
        FROM storefront_orders
        WHERE shop_id = $1
        ORDER BY created_at DESC
@@ -2039,26 +2665,36 @@ export const getEcommerceDashboardOverview = async (req, res) => {
     const recent_requests = [
       ...orders.map((o) => ({
         uid: `ORD-${o.id}`,
-        type: 'Storefront Order',
+        type: o.catalogue_id || o.source_catalogue_token ? 'Catalogue Order' : 'Storefront Order',
         customer_name: o.customer_name || 'Customer',
         phone: o.customer_phone || '',
         summary: `${Array.isArray(o.items) ? o.items.length : 0} item(s)`,
         amount: Number(o.total_amount || 0),
         status: o.status || 'CONFIRMED',
         reference_image: '',
+        catalogue_id: o.catalogue_id || null,
+        source_catalogue_token: o.source_catalogue_token || null,
+        catalogue_title: o.catalogue_title || null,
         created_at: o.created_at,
       })),
       ...inquiries.map((inq) => {
         const isCustom = !inq.subject || inq.subject.toLowerCase().includes('custom design');
         return {
           uid: `INQ-${inq.id}`,
-          type: isCustom ? 'Custom Design Request' : 'Order Inquiry',
+          type: inq.catalogue_id || inq.source_catalogue_token
+            ? 'Catalogue Quote / Inquiry'
+            : isCustom
+            ? 'Custom Design Request'
+            : 'Order Inquiry',
           customer_name: inq.customer_name,
           phone: inq.phone || '',
           summary: inq.subject && !isCustom ? inq.subject : inq.message,
           amount: null,
           status: inq.status || 'NEW',
           reference_image: inq.reference_image || '',
+          catalogue_id: inq.catalogue_id || null,
+          source_catalogue_token: inq.source_catalogue_token || null,
+          catalogue_title: inq.catalogue_title || null,
           created_at: inq.created_at,
         };
       }),
