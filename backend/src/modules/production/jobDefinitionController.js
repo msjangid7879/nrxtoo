@@ -5,6 +5,8 @@ import { ensureCostingTables } from './costingController.js';
 import { ensureExtendedOrderTables } from '../orders/ordersController.js';
 import { ensureMastersTables, ensureShopMastersSeeded } from '../masters/mastersController.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
+import { ensureJobCardTemplateTables } from './jobCardTemplateController.js';
+import { MAX_JOB_CARD_TEMPLATES_PER_SHOP, normalizeJobCardLayout } from '../../utils/jobCardTemplateUtils.js';
 import { checkLocationScope, redactCostingAndValuation } from '../../config/modulePermissionsConfig.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
 import { deriveTargetReadyDate, formatDateIso, normalizeStageSchedule } from '../../utils/productionScheduleUtils.js';
@@ -155,6 +157,7 @@ const syncStagesTx = async ({
 export const getJobDefinitionBootstrap = async (req, res) => {
   try {
     await ensureJobDefinitionTables();
+    await ensureJobCardTemplateTables();
     const shopId = req.shopId;
     await ensureShopMastersSeeded(shopId);
     const canSeeNames = isClientPiiAuthorized(req.user);
@@ -173,6 +176,7 @@ export const getJobDefinitionBootstrap = async (req, res) => {
       invRes,
       costRes,
       vaultsRes,
+      templatesRes,
     ] = await Promise.all([
       computeNextVoucherSeqNo(shopId),
       computeNextJobSeqState(shopId),
@@ -234,6 +238,12 @@ export const getJobDefinitionBootstrap = async (req, res) => {
          ORDER BY sort_order ASC`,
         [shopId]
       ),
+      query(
+        `SELECT * FROM job_card_templates
+         WHERE shop_id = $1
+         ORDER BY is_default DESC, updated_at DESC, created_at ASC`,
+        [shopId]
+      ).catch(() => ({ rows: [] })),
     ]);
 
     const stagesByJob = new Map();
@@ -450,6 +460,12 @@ export const getJobDefinitionBootstrap = async (req, res) => {
       boms: (bomsRes.rows || []).map((b) => maskClientNameForRole(b, canSeeNames)),
       staff_list: usersRes.rows || [],
       locations: vaultsRes.rows || [],
+      job_card_template_limit: MAX_JOB_CARD_TEMPLATES_PER_SHOP,
+      job_card_templates: (templatesRes.rows || []).map((t) => ({
+        ...t,
+        is_default: Boolean(t.is_default),
+        layout_json: normalizeJobCardLayout(t.layout_json, t.page_size),
+      })),
     });
   } catch (err) {
     console.error('[getJobDefinitionBootstrap Error]:', err);

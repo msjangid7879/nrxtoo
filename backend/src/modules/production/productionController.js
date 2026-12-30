@@ -36,15 +36,34 @@ export const ensureProductionTables = async () => {
       shop_id VARCHAR(36) NOT NULL REFERENCES shops(id) ON DELETE CASCADE,
       code VARCHAR(20) NOT NULL,
       name VARCHAR(120) NOT NULL,
+      process_group VARCHAR(80) DEFAULT 'PRODUCTION',
       sequence_order INTEGER DEFAULT 1,
       allowed_loss_pct NUMERIC(5,2) DEFAULT 1.0,
+      dust_ratio NUMERIC(6,2) DEFAULT 0,
       requires_qc BOOLEAN DEFAULT FALSE,
       default_labour_rate NUMERIC(12,2) DEFAULT 0,
+      labour_per VARCHAR(30) DEFAULT 'PCS',
+      labour_exp_account VARCHAR(150) DEFAULT '',
+      effective_from DATE,
+      effective_to DATE,
+      metal_loss_rules JSONB DEFAULT '[]'::jsonb,
+      worker_rate_cards JSONB DEFAULT '[]'::jsonb,
+      checklist_items JSONB DEFAULT '[]'::jsonb,
       is_active BOOLEAN DEFAULT TRUE,
       created_at TIMESTAMP DEFAULT NOW(),
       UNIQUE(shop_id, code)
     )
   `);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS allowed_loss_pct NUMERIC(6,2) DEFAULT 1.0`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS process_group VARCHAR(80) DEFAULT 'PRODUCTION'`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS dust_ratio NUMERIC(6,2) DEFAULT 0`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS labour_per VARCHAR(30) DEFAULT 'PCS'`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS labour_exp_account VARCHAR(150) DEFAULT ''`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS effective_from DATE`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS effective_to DATE`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS metal_loss_rules JSONB DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS worker_rate_cards JSONB DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS checklist_items JSONB DEFAULT '[]'::jsonb`);
   await query(`
     CREATE TABLE IF NOT EXISTS production_sku_boms (
       id VARCHAR(36) PRIMARY KEY,
@@ -145,6 +164,7 @@ export const ensureProductionTables = async () => {
       qc_status VARCHAR(30) DEFAULT 'PENDING',
       job_id VARCHAR(36),
       job_no VARCHAR(40),
+      completed_at TIMESTAMP,
       created_at TIMESTAMP DEFAULT NOW()
     )
   `);
@@ -192,6 +212,7 @@ export const ensureProductionTables = async () => {
   `);
   await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS current_karigar VARCHAR(150)`);
   await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS stage_updated_at TIMESTAMP`);
+  await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS client_id INTEGER`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS client_code VARCHAR(40)`);
   await query(`ALTER TABLE production_jobs ADD COLUMN IF NOT EXISTS client_id INTEGER`);
@@ -328,7 +349,7 @@ const computeJobSequenceState = async (shopId, dbExec = query) => {
   };
 };
 
-const ensureShopDefaultProcesses = async (shopId) => {
+export const ensureShopDefaultProcesses = async (shopId) => {
   await ensureProductionTables();
   const existing = await query(`SELECT id FROM production_processes WHERE shop_id = $1 LIMIT 1`, [shopId]);
   if (existing.rowCount === 0) {
@@ -349,7 +370,7 @@ export const getProductionOverview = async (req, res) => {
     await ensureShopDefaultProcesses(req.shopId);
     const shopId = req.shopId;
 
-    const [procRes, bomRes, ordRes, ordItemsRes, jobsRes, jobStagesRes, wipRes, refRes, ordSeqInfo, invJewelRes, costRowsRes] = await Promise.all([
+    const [procRes, bomRes, ordRes, ordItemsRes, jobsRes, jobStagesRes, wipRes, refRes, ordSeqInfo, invJewelRes, costRowsRes, accountsRes, usersRes] = await Promise.all([
       query(`SELECT * FROM production_processes WHERE shop_id = $1 ORDER BY sequence_order ASC, code ASC`, [shopId]),
       query(`SELECT * FROM production_sku_boms WHERE shop_id = $1 ORDER BY updated_at DESC`, [shopId]),
       query(`SELECT * FROM production_orders WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
@@ -377,7 +398,70 @@ export const getProductionOverview = async (req, res) => {
          ORDER BY created_at DESC`,
         [shopId]
       ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT id, account_name, account_code, account_type, account_group
+         FROM shop_accounts
+         WHERE shop_id = $1 AND COALESCE(is_active, TRUE) = TRUE
+         ORDER BY account_name ASC`,
+        [shopId]
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT id, full_name, user_id, role
+         FROM users
+         WHERE shop_id = $1 AND is_active = TRUE
+         ORDER BY full_name ASC`,
+        [shopId]
+      ).catch(() => ({ rows: [] })),
     ]);
+
+    const workerMap = new Map();
+    const expenseAccounts = [];
+    for (const acc of accountsRes.rows || []) {
+      const aType = String(acc.account_type || '').toUpperCase();
+      const aGroup = String(acc.account_group || '').toUpperCase();
+      const key = String(acc.account_name || '').trim().toLowerCase();
+      if (aType.includes('EXPENSE') || aGroup.includes('EXPENSE') || aGroup.includes('FACTORY')) {
+        expenseAccounts.push({
+          id: acc.id,
+          name: acc.account_name,
+          code: acc.account_code || '',
+          account_group: acc.account_group || '',
+        });
+      }
+      if (
+        aType.includes('KARIGAR') ||
+        aType.includes('JOB') ||
+        aType.includes('VENDOR') ||
+        aType.includes('WORKER') ||
+        aType.includes('STAFF') ||
+        aType.includes('SUPPLIER') ||
+        aGroup.includes('KARIGAR') ||
+        aGroup.includes('JOB') ||
+        aGroup.includes('WORKER')
+      ) {
+        if (key && !workerMap.has(key)) {
+          workerMap.set(key, {
+            id: acc.id,
+            name: acc.account_name,
+            code: acc.account_code || '',
+            source: 'ACCOUNT_MASTER',
+            role: acc.account_type || 'KARIGAR',
+          });
+        }
+      }
+    }
+    for (const u of usersRes.rows || []) {
+      const key = String(u.full_name || '').trim().toLowerCase();
+      if (key && !workerMap.has(key)) {
+        workerMap.set(key, {
+          id: u.id,
+          name: u.full_name,
+          code: u.user_id || '',
+          source: 'STAFF',
+          role: u.role || 'STAFF',
+        });
+      }
+    }
 
     const seqState = await computeJobSequenceState(shopId);
     const canSeeNames = isClientPiiAuthorized(req.user);
@@ -484,6 +568,8 @@ export const getProductionOverview = async (req, res) => {
       success: true,
       can_view_names: canSeeNames,
       processes: procRes.rows || [],
+      workers: Array.from(workerMap.values()),
+      expense_accounts: expenseAccounts,
       boms: (bomRes.rows || []).map((b) => maskClientNameForRole(b, canSeeNames)),
       orders: (ordRes.rows || []).map((o) => maskClientNameForRole(o, canSeeNames)),
       order_items: (ordItemsRes.rows || []).map((oi) => maskClientNameForRole(oi, canSeeNames)),
@@ -509,26 +595,198 @@ export const upsertProcess = async (req, res) => {
     await ensureProductionTables();
     await ensureAuditColumnsForTables(['production_processes']);
     const actor = getAuditActor(req);
-    const { id, code, name, sequence_order = 1, allowed_loss_pct = 1.0, requires_qc = false, default_labour_rate = 0, is_active = true } = req.body || {};
+    const {
+      id,
+      code,
+      name,
+      process_group = 'PRODUCTION',
+      sequence_order = 1,
+      allowed_loss_pct = 1.0,
+      dust_ratio = 0,
+      requires_qc = false,
+      default_labour_rate = 0,
+      labour_per = 'PCS',
+      labour_exp_account = '',
+      effective_from = null,
+      effective_to = null,
+      metal_loss_rules = [],
+      worker_rate_cards = [],
+      checklist_items = [],
+      is_active = true,
+    } = req.body || {};
     if (!code || !name) {
       return res.status(400).json({ success: false, message: 'Process code and name are required.' });
     }
     const cleanCode = String(code).trim().toUpperCase();
     const rowId = id || crypto.randomUUID();
+    const cleanFrom = effective_from ? String(effective_from).slice(0, 10) : null;
+    const cleanTo = effective_to ? String(effective_to).slice(0, 10) : null;
+    const metalJson = JSON.stringify(Array.isArray(metal_loss_rules) ? metal_loss_rules : []);
+    const workerJson = JSON.stringify(Array.isArray(worker_rate_cards) ? worker_rate_cards : []);
+    const checklistJson = JSON.stringify(Array.isArray(checklist_items) ? checklist_items : []);
+
     const saved = await query(
-      `INSERT INTO production_processes (id, shop_id, code, name, sequence_order, allowed_loss_pct, requires_qc, default_labour_rate, is_active, created_by_id, created_by_name)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      `INSERT INTO production_processes (
+         id, shop_id, code, name, process_group, sequence_order, allowed_loss_pct, dust_ratio,
+         requires_qc, default_labour_rate, labour_per, labour_exp_account, effective_from, effective_to,
+         metal_loss_rules, worker_rate_cards, checklist_items, is_active, created_by_id, created_by_name
+       )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16::jsonb,$17::jsonb,$18,$19,$20)
        ON CONFLICT (shop_id, code)
-       DO UPDATE SET name = EXCLUDED.name, sequence_order = EXCLUDED.sequence_order, allowed_loss_pct = EXCLUDED.allowed_loss_pct,
-                     requires_qc = EXCLUDED.requires_qc, default_labour_rate = EXCLUDED.default_labour_rate, is_active = EXCLUDED.is_active,
-                     updated_by_id = EXCLUDED.created_by_id, updated_by_name = EXCLUDED.created_by_name, updated_at = NOW()
+       DO UPDATE SET
+         name = EXCLUDED.name,
+         process_group = EXCLUDED.process_group,
+         sequence_order = EXCLUDED.sequence_order,
+         allowed_loss_pct = EXCLUDED.allowed_loss_pct,
+         dust_ratio = EXCLUDED.dust_ratio,
+         requires_qc = EXCLUDED.requires_qc,
+         default_labour_rate = EXCLUDED.default_labour_rate,
+         labour_per = EXCLUDED.labour_per,
+         labour_exp_account = EXCLUDED.labour_exp_account,
+         effective_from = EXCLUDED.effective_from,
+         effective_to = EXCLUDED.effective_to,
+         metal_loss_rules = EXCLUDED.metal_loss_rules,
+         worker_rate_cards = EXCLUDED.worker_rate_cards,
+         checklist_items = EXCLUDED.checklist_items,
+         is_active = EXCLUDED.is_active,
+         updated_by_id = EXCLUDED.created_by_id,
+         updated_by_name = EXCLUDED.created_by_name,
+         updated_at = NOW()
        RETURNING *`,
-      [rowId, req.shopId, cleanCode, String(name).trim(), Number(sequence_order), Number(allowed_loss_pct), Boolean(requires_qc), Number(default_labour_rate), Boolean(is_active), actor.id, actor.name]
+      [
+        rowId,
+        req.shopId,
+        cleanCode,
+        String(name).trim(),
+        String(process_group || 'PRODUCTION').trim(),
+        Number(sequence_order || 1),
+        Number(allowed_loss_pct || 0),
+        Number(dust_ratio || 0),
+        Boolean(requires_qc),
+        Number(default_labour_rate || 0),
+        String(labour_per || 'PCS').trim().toUpperCase(),
+        String(labour_exp_account || '').trim(),
+        cleanFrom,
+        cleanTo,
+        metalJson,
+        workerJson,
+        checklistJson,
+        Boolean(is_active),
+        actor.id,
+        actor.name,
+      ]
     );
     res.json({ success: true, process: saved.rows[0] });
   } catch (err) {
     console.error('[upsertProcess Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to save process', error: err.message });
+  }
+};
+
+export const deleteProcess = async (req, res) => {
+  try {
+    await ensureProductionTables();
+    const { id } = req.params;
+    const shopId = req.shopId;
+    const existing = await query(
+      `SELECT id, code, name FROM production_processes WHERE id = $1 AND shop_id = $2`,
+      [id, shopId]
+    );
+    if (existing.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Process not found for this shop.' });
+    }
+    const code = existing.rows[0].code;
+    const stageRef = await query(
+      `SELECT COUNT(*)::int AS cnt FROM production_job_stages WHERE shop_id = $1 AND UPPER(process_code) = UPPER($2)`,
+      [shopId, code]
+    ).catch(() => ({ rows: [{ cnt: 0 }] }));
+    if (Number(stageRef.rows[0]?.cnt || 0) > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot delete ${code}: referenced by existing job cards. Mark Inactive instead.`,
+      });
+    }
+    await query(`DELETE FROM production_processes WHERE id = $1 AND shop_id = $2`, [id, shopId]);
+    res.json({ success: true, message: `Deleted process ${code}.` });
+  } catch (err) {
+    console.error('[deleteProcess Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to delete process.', error: err.message });
+  }
+};
+
+export const importProcesses = async (req, res) => {
+  const client = await getClient();
+  try {
+    await ensureProductionTables();
+    await ensureAuditColumnsForTables(['production_processes']);
+    const shopId = req.shopId;
+    const actor = getAuditActor(req);
+    const items = Array.isArray(req.body?.processes) ? req.body.processes : [];
+    if (items.length === 0) {
+      return res.status(400).json({ success: false, message: 'No process rows provided for import.' });
+    }
+
+    await client.query('BEGIN');
+    let importedCount = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const p = items[i];
+      const code = String(p?.code || '').trim().toUpperCase();
+      const name = String(p?.name || '').trim();
+      if (!code || !name) continue;
+
+      await client.query(
+        `INSERT INTO production_processes (
+           id, shop_id, code, name, process_group, sequence_order, allowed_loss_pct, dust_ratio,
+           requires_qc, default_labour_rate, labour_per, labour_exp_account,
+           metal_loss_rules, worker_rate_cards, checklist_items, is_active, created_by_id, created_by_name
+         )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::jsonb,$16,$17,$18)
+         ON CONFLICT (shop_id, code)
+         DO UPDATE SET
+           name = EXCLUDED.name,
+           process_group = EXCLUDED.process_group,
+           sequence_order = EXCLUDED.sequence_order,
+           allowed_loss_pct = EXCLUDED.allowed_loss_pct,
+           dust_ratio = EXCLUDED.dust_ratio,
+           requires_qc = EXCLUDED.requires_qc,
+           default_labour_rate = EXCLUDED.default_labour_rate,
+           labour_per = EXCLUDED.labour_per,
+           labour_exp_account = EXCLUDED.labour_exp_account,
+           is_active = EXCLUDED.is_active,
+           updated_by_id = EXCLUDED.created_by_id,
+           updated_by_name = EXCLUDED.created_by_name,
+           updated_at = NOW()`,
+        [
+          crypto.randomUUID(),
+          shopId,
+          code,
+          name,
+          String(p.process_group || 'PRODUCTION').trim(),
+          Number(p.sequence_order || i + 1),
+          Number(p.allowed_loss_pct || 0),
+          Number(p.dust_ratio || 0),
+          Boolean(p.requires_qc),
+          Number(p.default_labour_rate || 0),
+          String(p.labour_per || 'PCS').trim().toUpperCase(),
+          String(p.labour_exp_account || '').trim(),
+          JSON.stringify(Array.isArray(p.metal_loss_rules) ? p.metal_loss_rules : []),
+          JSON.stringify(Array.isArray(p.worker_rate_cards) ? p.worker_rate_cards : []),
+          JSON.stringify(Array.isArray(p.checklist_items) ? p.checklist_items : []),
+          p.is_active !== false,
+          actor.id,
+          actor.name,
+        ]
+      );
+      importedCount += 1;
+    }
+    await client.query('COMMIT');
+    res.json({ success: true, imported_count: importedCount, message: `Imported ${importedCount} process(es).` });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[importProcesses Error]:', err);
+    res.status(500).json({ success: false, message: 'Failed to import processes.', error: err.message });
+  } finally {
+    client.release();
   }
 };
 
@@ -1193,15 +1451,28 @@ export const getProductionRegister = async (req, res) => {
     await ensureProductionTables();
     const shopId = req.shopId;
 
-    const jobsRes = await query(
-      `SELECT * FROM production_jobs WHERE shop_id = $1 ORDER BY created_at DESC`,
-      [shopId]
-    );
-    const jobStagesRes = await query(
-      `SELECT job_id, stage_order, process_code, stage_due_date, p_date, process_remark, stage_status
-       FROM production_job_stages WHERE shop_id = $1 ORDER BY stage_order ASC`,
-      [shopId]
-    ).catch(() => ({ rows: [] }));
+    const [jobsRes, jobStagesRes, processesRes, bomsRes, ordersRes] = await Promise.all([
+      query(`SELECT * FROM production_jobs WHERE shop_id = $1 ORDER BY created_at DESC`, [shopId]),
+      query(
+        `SELECT job_id, stage_order, process_code, stage_due_date, p_date, process_remark, stage_status
+         FROM production_job_stages WHERE shop_id = $1 ORDER BY stage_order ASC`,
+        [shopId]
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT code, name, is_active FROM production_processes WHERE shop_id = $1 ORDER BY sequence_order ASC, code ASC`,
+        [shopId]
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT id, sku, item_name, metal, fineness, gross_wt, net_wt, fine_wt, wastage_pct, images
+         FROM production_sku_boms WHERE shop_id = $1`,
+        [shopId]
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT order_no, order_date, del_date FROM production_orders WHERE shop_id = $1`,
+        [shopId]
+      ).catch(() => ({ rows: [] })),
+    ]);
+
     const stagesByJob = new Map();
     for (const st of jobStagesRes.rows || []) {
       if (!stagesByJob.has(st.job_id)) stagesByJob.set(st.job_id, []);
@@ -1215,6 +1486,22 @@ export const getProductionRegister = async (req, res) => {
         stage_status: st.stage_status || 'PENDING',
       });
     }
+
+    const processMap = new Map();
+    for (const p of processesRes.rows || []) {
+      if (p.code) processMap.set(String(p.code).toUpperCase(), p);
+    }
+
+    const bomMap = new Map();
+    for (const b of bomsRes.rows || []) {
+      if (b.sku) bomMap.set(String(b.sku).trim().toLowerCase(), b);
+    }
+
+    const orderMap = new Map();
+    for (const o of ordersRes.rows || []) {
+      if (o.order_no) orderMap.set(String(o.order_no).trim().toUpperCase(), o);
+    }
+
     let vouchers = [];
     let materials = [];
     try {
@@ -1228,7 +1515,9 @@ export const getProductionRegister = async (req, res) => {
 
     const canSeeNames = isClientPiiAuthorized(req.user);
     const rows = [];
-    (jobsRes.rows || []).forEach((job) => {
+    (jobsRes.rows || [])
+      .filter((job) => checkLocationScope({ user: req.user, location: job.location_vault || 'MAIN_VAULT' }))
+      .forEach((job) => {
       const normSched = normalizeStageSchedule({
         process_sequence: job.process_sequence || [],
         process_due_dates: job.process_due_dates || {},
@@ -1248,27 +1537,62 @@ export const getProductionRegister = async (req, res) => {
           del_date: job.del_date,
         }) ||
         null;
+
+      const bomMeta = bomMap.get(String(job.sku || '').trim().toLowerCase()) || null;
+      const orderMeta = orderMap.get(String(job.order_no || '').trim().toUpperCase()) || null;
+      const skuImages = Array.isArray(bomMeta?.images) && bomMeta.images.length > 0
+        ? bomMeta.images
+        : job.snap_url
+        ? [job.snap_url]
+        : [];
+      const jobPcs = Math.max(1, Number(job.job_pcs || job.ord_pcs || 1));
+      const baseGrossWt = Number(job.gross_wt ?? (Number(bomMeta?.gross_wt || 0) * jobPcs));
+      const baseNetWt = Number(job.net_wt ?? (Number(bomMeta?.net_wt || 0) * jobPcs));
+      const upperJobStatus = String(job.status || 'IN_PROGRESS').toUpperCase();
+      const isHold = ['QC_HOLD', 'HOLD', 'ON_HOLD', 'PENDING_APPROVAL'].includes(upperJobStatus);
+
       const seq = normSched.processSequence;
       seq.forEach((procCode, idx) => {
-        const issV = vouchers.find((v) => v.flow_run_id === job.id && v.voucher_type === 'ISSUE' && v.stage_name === procCode);
-        const retV = vouchers.find((v) => v.flow_run_id === job.id && v.voucher_type === 'RETURN' && v.stage_name === procCode);
-        const issMats = materials.filter((m) => m.voucher_id === issV?.id);
-        const retMats = materials.filter((m) => m.voucher_id === retV?.id);
+        const procUpper = String(procCode || '').toUpperCase();
+        const procInfo = processMap.get(procUpper);
+        const issVs = vouchers.filter(
+          (v) => v.flow_run_id === job.id && v.voucher_type === 'ISSUE' && String(v.stage_name || '').toUpperCase() === procUpper
+        );
+        const retVs = vouchers.filter(
+          (v) => v.flow_run_id === job.id && v.voucher_type === 'RETURN' && String(v.stage_name || '').toUpperCase() === procUpper
+        );
+        const issV = issVs[0] || null;
+        const retV = retVs[0] || null;
+        const issVoucherIds = new Set(issVs.map((v) => v.id));
+        const retVoucherIds = new Set(retVs.map((v) => v.id));
+        const issMats = materials.filter((m) => issVoucherIds.has(m.voucher_id));
+        const retMats = materials.filter((m) => retVoucherIds.has(m.voucher_id));
 
         const issGross = issMats.reduce((s, m) => s + Number(m.gross_wt || 0), 0);
+        const issNet = issMats.reduce((s, m) => s + Number(m.net_wt || 0), 0);
+        const issPcs = issMats.reduce((s, m) => s + Number(m.pcs || 0), 0);
         const retGross = retMats.reduce((s, m) => s + Number(m.gross_wt || 0), 0);
+        const retNet = retMats.reduce((s, m) => s + Number(m.net_wt || 0), 0);
+        const retPcs = retMats.reduce((s, m) => s + Number(m.pcs || 0), 0);
         const scrap = retMats.reduce((s, m) => s + Number(m.scrap_wt || 0), 0);
         const dust = retMats.reduce((s, m) => s + Number(m.dust_wt || 0), 0);
         const lossWt = Math.max(0, issGross - (retGross + scrap + dust));
         const lossPct = issGross > 0 ? Number(((lossWt / issGross) * 100).toFixed(2)) : 0;
 
-        let stageStatus = 'PENDING';
-        if (job.status === 'COMPLETED' || idx < job.current_process_idx) stageStatus = 'COMPLETED';
-        else if (idx === job.current_process_idx) stageStatus = 'WIP';
-
         const stageMeta = normSched.stageSchedule[idx] || {};
+        const explicitStageStatus = String(stageMeta.stage_status || '').toUpperCase();
+        let stageStatus = 'PENDING';
+        if (job.status === 'COMPLETED' || idx < job.current_process_idx || explicitStageStatus === 'COMPLETED') {
+          stageStatus = 'COMPLETED';
+        } else if (idx === job.current_process_idx || explicitStageStatus === 'WIP') {
+          stageStatus = 'WIP';
+        }
+
         const stageDueIso = resolveStageDueDate(hydratedJob, procCode);
         const dueState = getStageDueStatus(stageDueIso, stageStatus === 'COMPLETED');
+        const derivedMetalWt = issNet > 0 ? issNet : issGross > 0 ? issGross : baseNetWt;
+        const issueVoucherLabel = issVs.length > 0 ? issVs.map((v) => v.voucher_no).filter(Boolean).join(', ') : '—';
+        const returnVoucherLabel = retVs.length > 0 ? retVs.map((v) => v.voucher_no).filter(Boolean).join(', ') : '—';
 
         rows.push(
           maskClientNameForRole(
@@ -1279,13 +1603,21 @@ export const getProductionRegister = async (req, res) => {
               repair_flag: Boolean(job.repair_flag || job.is_repair),
               repair_cycle: Number(job.repair_cycle || 0),
               order_no: job.order_no || '',
+              ord_date: formatDateIso(orderMeta?.order_date || job.ord_date) || null,
+              del_date: formatDateIso(job.del_date || orderMeta?.del_date) || null,
               client_code: job.client_code || null,
               client_name: job.client_name || 'Stock',
               sku: job.sku || '',
-              item_name: job.item_name || '',
-              metal: job.metal || '',
+              item_name: job.item_name || bomMeta?.item_name || '',
+              metal: job.metal || bomMeta?.metal || '',
+              fineness: job.fineness || bomMeta?.fineness || '',
               process_code: procCode,
+              process_name: procInfo?.name || procCode,
               stage_status: stageStatus,
+              job_status: upperJobStatus,
+              is_hold: isHold,
+              costing_status: String(job.costing_status || 'PENDING').toUpperCase(),
+              costing_voucher_id: job.costing_voucher_id || null,
               p_date: dueState.dueDate || null,
               stage_due_date: dueState.dueDate || null,
               target_ready_date: targetReadyDate,
@@ -1294,16 +1626,34 @@ export const getProductionRegister = async (req, res) => {
               is_due_today: Boolean(dueState.isDueToday),
               process_remark: stageMeta.process_remark || '',
               worker_name: retV?.worker_name || issV?.worker_name || '—',
-              issue_voucher: issV?.voucher_no || '—',
-              return_voucher: retV?.voucher_no || '—',
+              issue_voucher: issueVoucherLabel,
+              return_voucher: returnVoucherLabel,
+              iss_date: issV?.created_at || null,
+              ret_date: retV?.created_at || null,
+              job_pcs: jobPcs,
+              ord_pcs: Number(job.ord_pcs || jobPcs),
+              job_gross_wt: Number(baseGrossWt.toFixed(3)),
+              job_net_wt: Number(baseNetWt.toFixed(3)),
+              metal_wt: Number(derivedMetalWt.toFixed(3)),
+              iss_pcs: issPcs,
+              ret_pcs: retPcs,
               iss_gross_wt: Number(issGross.toFixed(3)),
+              iss_net_wt: Number(issNet.toFixed(3)),
               ret_gross_wt: Number(retGross.toFixed(3)),
+              ret_net_wt: Number(retNet.toFixed(3)),
               scrap_wt: Number(scrap.toFixed(3)),
               dust_wt: Number(dust.toFixed(3)),
               loss_wt: Number(lossWt.toFixed(3)),
               loss_pct: lossPct,
+              allow_loss_pct: Number(bomMeta?.wastage_pct || 0),
               qc_status: job.qc_status || 'PENDING',
+              sku_images: skuImages,
+              created_by_id: job.created_by_id || null,
+              created_by_name: job.created_by_name || null,
+              updated_by_id: job.updated_by_id || null,
+              updated_by_name: job.updated_by_name || null,
               created_at: job.created_at,
+              updated_at: job.updated_at || null,
             },
             canSeeNames
           )

@@ -10,6 +10,7 @@ import {
   Edit3,
   FileSpreadsheet,
   FolderOpen,
+  Grid,
   Image as ImageIcon,
   Layers,
   Lock,
@@ -36,7 +37,9 @@ import {
   getTodayLocalIso,
   normalizeStageSchedule,
 } from '../../utils/productionScheduleUtils.js';
-import { printDocument } from '../../utils/printDocument.js';
+import { printCustomJobCard, printDocument } from '../../utils/printDocument.js';
+import { JobCardFormatDesignerModal } from './JobCardFormatDesignerModal.jsx';
+import { MAX_JOB_CARD_TEMPLATES_PER_SHOP } from '../../utils/jobCardTemplateUtils.js';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
 import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
@@ -66,6 +69,7 @@ export const JobDefinitionPanel = ({
   canPrint = false,
   canCreateBom = false,
   refreshTrigger = 0,
+  focusJob = null,
   onOpenSkuBomModal,
   onJobChanged,
   onJumpToJob,
@@ -107,6 +111,14 @@ export const JobDefinitionPanel = ({
 
   const [snapRowIdx, setSnapRowIdx] = useState(null);
   const [addStageCode, setAddStageCode] = useState('');
+  const [formatDesignerOpen, setFormatDesignerOpen] = useState(false);
+  const [printPicker, setPrintPicker] = useState({
+    open: false,
+    variant: 'JOB_CARD',
+    jobs: [],
+    selectedTemplateId: '',
+    scope: 'SELECTED',
+  });
 
   const notify = (text, type = 'success') => {
     setFeedback({ text, type });
@@ -193,6 +205,37 @@ export const JobDefinitionPanel = ({
     }
   }, [refreshTrigger]);
 
+  useEffect(() => {
+    if (!focusJob || !bootstrap) return;
+    const targetJobNo = String(focusJob.job_no || '').trim();
+    const targetId = focusJob.id || focusJob.job_id || null;
+    const vouchersList = bootstrap.vouchers || [];
+    const matchedVoucher = vouchersList.find(
+      (v) =>
+        (focusJob.job_definition_voucher_id && v.id === focusJob.job_definition_voucher_id) ||
+        (Array.isArray(v.rows) &&
+          v.rows.some(
+            (r) =>
+              (targetId && (r.job_id === targetId || r.id === targetId)) ||
+              (targetJobNo && String(r.job_no || '').trim() === targetJobNo)
+          ))
+    );
+    if (matchedVoucher && typeof handleOpenVoucher === 'function') {
+      handleOpenVoucher(matchedVoucher);
+      setViewScope('VOUCHER');
+      const idx = (matchedVoucher.rows || []).findIndex(
+        (r) =>
+          (targetId && (r.job_id === targetId || r.id === targetId)) ||
+          (targetJobNo && String(r.job_no || '').trim() === targetJobNo)
+      );
+      if (idx >= 0) setSelectedRowIdx(idx);
+    } else {
+      setViewScope('ALL_JOBS');
+      if (focusJob.sku) setSkuSearch(focusJob.sku);
+      if (focusJob.order_no) setOrderSearch(focusJob.order_no);
+    }
+  }, [focusJob, bootstrap]);
+
   const processes = bootstrap?.processes || [];
   const allShopJobs = bootstrap?.jobs || [];
   const pendingOrderItems = bootstrap?.pending_order_items || [];
@@ -200,6 +243,33 @@ export const JobDefinitionPanel = ({
   const savedVouchers = bootstrap?.vouchers || [];
   const staffList = bootstrap?.staff_list || [];
   const jobSeq = bootstrap?.job_sequence || { job_number_start: 1, last_job_number: 0, next_job_number: 1 };
+  const jobCardTemplates = bootstrap?.job_card_templates || [];
+  const templateLimit = Number(bootstrap?.job_card_template_limit || MAX_JOB_CARD_TEMPLATES_PER_SHOP);
+  const defaultJobCardTemplate = useMemo(
+    () => jobCardTemplates.find((t) => t.is_default) || jobCardTemplates[0] || null,
+    [jobCardTemplates]
+  );
+
+  const refreshJobCardTemplates = async () => {
+    try {
+      const res = await apiRequest('/production/job-card-templates');
+      if (res?.success) {
+        setBootstrap((prev) =>
+          prev
+            ? {
+                ...prev,
+                job_card_templates: res.templates || [],
+                job_card_template_limit: res.limit || MAX_JOB_CARD_TEMPLATES_PER_SHOP,
+              }
+            : prev
+        );
+        return res.templates || [];
+      }
+    } catch {
+      // ignore transient refresh failure
+    }
+    return jobCardTemplates;
+  };
 
   const defaultProcSequence = useMemo(() => {
     const active = processes.filter((p) => p.is_active !== false).map((p) => p.code);
@@ -752,9 +822,56 @@ export const JobDefinitionPanel = ({
   };
 
   // Print & Export helpers
-  const runJobPrint = (docVariant = 'JOB_CARD') => {
+  const openPrintPickerForJobs = (targetJobs = null, variant = 'JOB_CARD') => {
     if (!canPrint) return;
-    const rows = visibleRows.length > 0 ? visibleRows : filteredAllJobs;
+    const fallbackRows = viewScope === 'ALL_JOBS' ? filteredAllJobs : visibleRows;
+    const candidateList = Array.isArray(targetJobs) && targetJobs.length > 0 ? targetJobs : fallbackRows;
+    if (candidateList.length === 0) {
+      notify('No job lines to print.', 'error');
+      return;
+    }
+    const defaultId = defaultJobCardTemplate?.id || 'BUILTIN';
+    setPrintPicker({
+      open: true,
+      variant,
+      jobs: candidateList,
+      selectedTemplateId: defaultId,
+      scope: candidateList.length === 1 ? 'ALL' : selectedRow ? 'SELECTED' : 'ALL',
+    });
+  };
+
+  const executeSelectedPrint = () => {
+    const pickedId = printPicker.selectedTemplateId;
+    const targetJobs =
+      printPicker.scope === 'SELECTED' && selectedRow && printPicker.jobs.length > 1
+        ? [selectedRow]
+        : printPicker.jobs;
+
+    if (pickedId && pickedId !== 'BUILTIN') {
+      const tpl = jobCardTemplates.find((t) => t.id === pickedId) || defaultJobCardTemplate;
+      if (tpl) {
+        printCustomJobCard({
+          template: tpl,
+          jobs: targetJobs,
+          shop: activeShop || {},
+          canRevealClientNames: canRevealNames,
+        });
+        setPrintPicker((p) => ({ ...p, open: false }));
+        return;
+      }
+    }
+
+    setPrintPicker((p) => ({ ...p, open: false }));
+    runJobPrint(printPicker.variant || 'JOB_CARD', targetJobs);
+  };
+
+  const runJobPrint = (docVariant = 'JOB_CARD', overrideRows = null) => {
+    if (!canPrint) return;
+    const rows = Array.isArray(overrideRows) && overrideRows.length > 0
+      ? overrideRows
+      : visibleRows.length > 0
+      ? visibleRows
+      : filteredAllJobs;
     if (rows.length === 0) {
       notify('No job lines to print.', 'error');
       return;
@@ -1064,6 +1181,26 @@ export const JobDefinitionPanel = ({
                 placeholder="SKU#..."
                 className="px-2.5 py-1.5 rounded-lg border border-neutral-200 text-xs w-32"
               />
+              {(canCreate || canUpdate || canPrint) && (
+                <button
+                  type="button"
+                  onClick={() => setFormatDesignerOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-medium cursor-pointer"
+                >
+                  <Grid className="w-3.5 h-3.5" />
+                  <span>Job Card Formats ({jobCardTemplates.length}/{templateLimit})</span>
+                </button>
+              )}
+              {canPrint && (
+                <button
+                  type="button"
+                  onClick={() => openPrintPickerForJobs(filteredAllJobs, 'JOB_CARD')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 font-medium cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-amber-800" />
+                  <span>Print</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={exportCsv}
@@ -1155,6 +1292,16 @@ export const JobDefinitionPanel = ({
                       <td className="py-2.5 px-3">{j.status}</td>
                       <td className="py-2.5 px-3"><AuditBadge variant="table" record={j} /></td>
                       <td className="py-2.5 px-3 text-right space-x-1">
+                        {canPrint && (
+                          <button
+                            type="button"
+                            onClick={() => openPrintPickerForJobs([j], 'JOB_CARD')}
+                            className="px-2 py-1 rounded border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-[10px] font-medium cursor-pointer"
+                            title="Print Job Card"
+                          >
+                            Print
+                          </button>
+                        )}
                         {j.voucher_id && (
                           <button
                             type="button"
@@ -1294,6 +1441,16 @@ export const JobDefinitionPanel = ({
                           <span>Job Tray</span>
                         </button>
                       </>
+                    )}
+                    {(canCreate || canUpdate || canPrint) && (
+                      <button
+                        type="button"
+                        onClick={() => setFormatDesignerOpen(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-medium cursor-pointer"
+                      >
+                        <Grid className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Job Card Formats ({jobCardTemplates.length}/{templateLimit})</span>
+                      </button>
                     )}
                   </div>
 
@@ -1970,11 +2127,16 @@ export const JobDefinitionPanel = ({
                     { key: 'TAG_RFID', label: 'Tag RFID', icon: Tag },
                   ].map((btn) => {
                     const Icon = btn.icon;
+                    const useFormatPicker = btn.key === 'JOB_CARD' || btn.key === 'PRINT';
                     return (
                       <button
                         key={btn.key}
                         type="button"
-                        onClick={() => runJobPrint(btn.key)}
+                        onClick={() =>
+                          useFormatPicker
+                            ? openPrintPickerForJobs(visibleRows, btn.key)
+                            : runJobPrint(btn.key)
+                        }
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-800 text-[11px] font-medium cursor-pointer"
                       >
                         <Icon className="w-3 h-3 text-amber-800" />
@@ -2252,6 +2414,170 @@ export const JobDefinitionPanel = ({
           }
           setSnapRowIdx(null);
         }}
+      />
+
+      {/* MODAL 4: Print Job Card Format Picker */}
+      {printPicker.open && (
+        <div className="fixed inset-0 z-50 bg-neutral-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white border border-neutral-200 rounded-2xl shadow-xl w-full max-w-md overflow-hidden text-xs">
+            <div className="px-5 py-3.5 border-b border-neutral-200 bg-neutral-50 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-900">Print Job Card</h3>
+                <p className="text-[11px] text-neutral-500">
+                  Choose a saved shop Job Card format or the built-in standard sheet.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintPicker((p) => ({ ...p, open: false }))}
+                className="p-1 text-neutral-400 hover:text-neutral-900 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-[11px] font-semibold text-neutral-700 mb-1.5">
+                  Select Format ({jobCardTemplates.length}/{templateLimit} saved)
+                </label>
+                <div className="space-y-1.5">
+                  {jobCardTemplates.map((tpl) => {
+                    const checked = printPicker.selectedTemplateId === tpl.id;
+                    return (
+                      <label
+                        key={tpl.id}
+                        className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer ${
+                          checked ? 'bg-amber-50 border-amber-400' : 'bg-white border-neutral-200 hover:bg-neutral-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="radio"
+                            name="jc-print-format"
+                            checked={checked}
+                            onChange={() => setPrintPicker((p) => ({ ...p, selectedTemplateId: tpl.id }))}
+                            className="accent-amber-700"
+                          />
+                          <div>
+                            <div className="font-semibold text-neutral-900">{tpl.name}</div>
+                            <div className="text-[10px] font-mono text-neutral-500">
+                              {tpl.page_size} • {tpl.orientation}
+                            </div>
+                          </div>
+                        </div>
+                        {tpl.is_default && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-700 text-white text-[9px] font-bold">
+                            DEFAULT
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                  <label
+                    className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer ${
+                      printPicker.selectedTemplateId === 'BUILTIN'
+                        ? 'bg-amber-50 border-amber-400'
+                        : 'bg-white border-neutral-200 hover:bg-neutral-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="jc-print-format"
+                        checked={printPicker.selectedTemplateId === 'BUILTIN'}
+                        onChange={() => setPrintPicker((p) => ({ ...p, selectedTemplateId: 'BUILTIN' }))}
+                        className="accent-amber-700"
+                      />
+                      <div>
+                        <div className="font-semibold text-neutral-900">Built-in Standard Job Card</div>
+                        <div className="text-[10px] font-mono text-neutral-500">A4 • Tabular Summary</div>
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {printPicker.jobs.length > 1 && selectedRow && viewScope === 'VOUCHER' && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-neutral-700 mb-1">Jobs to Print</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPrintPicker((p) => ({ ...p, scope: 'SELECTED' }))}
+                      className={`px-3 py-2 rounded-xl border text-left cursor-pointer ${
+                        printPicker.scope === 'SELECTED'
+                          ? 'bg-amber-50 border-amber-400 text-amber-900 font-semibold'
+                          : 'bg-white border-neutral-200 text-neutral-700'
+                      }`}
+                    >
+                      Selected Job (#{formatJobNo(selectedRow.job_no)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintPicker((p) => ({ ...p, scope: 'ALL' }))}
+                      className={`px-3 py-2 rounded-xl border text-left cursor-pointer ${
+                        printPicker.scope === 'ALL'
+                          ? 'bg-amber-50 border-amber-400 text-amber-900 font-semibold'
+                          : 'bg-white border-neutral-200 text-neutral-700'
+                      }`}
+                    >
+                      All Visible ({printPicker.jobs.length} jobs)
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-neutral-200 bg-neutral-50 flex items-center justify-between gap-2">
+              {(canCreate || canUpdate) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintPicker((p) => ({ ...p, open: false }));
+                    setFormatDesignerOpen(true);
+                  }}
+                  className="text-[11px] font-semibold text-amber-800 hover:underline cursor-pointer"
+                >
+                  Manage Formats ({jobCardTemplates.length}/{templateLimit})
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPrintPicker((p) => ({ ...p, open: false }))}
+                  className="px-3.5 py-1.5 rounded-xl border border-neutral-200 bg-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={executeSelectedPrint}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Now</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5: Job Card Format Manager & Excel-Style Visual Designer */}
+      <JobCardFormatDesignerModal
+        isOpen={formatDesignerOpen}
+        onClose={() => setFormatDesignerOpen(false)}
+        templates={jobCardTemplates}
+        limit={templateLimit}
+        activeShop={activeShop}
+        previewJob={selectedRow || allShopJobs[0] || null}
+        canRevealNames={canRevealNames}
+        canCreate={canCreate}
+        canUpdate={canUpdate}
+        canDelete={canDelete}
+        canPrint={canPrint}
+        onTemplatesChanged={refreshJobCardTemplates}
       />
     </div>
   );

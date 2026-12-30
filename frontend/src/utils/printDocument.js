@@ -1,4 +1,5 @@
 import { resolveImageUrl } from './imageUrl.js';
+import { buildJobCardPrintDocumentHtml } from './jobCardTemplateUtils.js';
 
 const escapeHtml = (val) =>
   String(val ?? '')
@@ -1284,5 +1285,45 @@ export const printPurchaseTags = ({
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
     setTimeout(() => document.body.removeChild(iframe), 1000);
+  }, 250);
+};
+
+export const printCustomJobCard = ({
+  template,
+  jobs = [],
+  shop = {},
+  canRevealClientNames = false,
+}) => {
+  if (!template) return;
+  const html = buildJobCardPrintDocumentHtml({
+    template,
+    jobs,
+    shop,
+    canRevealClientNames,
+  });
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow?.document;
+  if (!doc) return;
+  doc.open();
+  doc.write(html);
+  doc.close();
+
+  setTimeout(() => {
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+    setTimeout(() => {
+      if (document.body.contains(iframe)) {
+        document.body.removeChild(iframe);
+      }
+    }, 1000);
   }, 250);
 };

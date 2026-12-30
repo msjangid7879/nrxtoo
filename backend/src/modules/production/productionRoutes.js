@@ -11,6 +11,8 @@ import { query } from '../../database/db.js';
 import {
   getProductionOverview,
   upsertProcess,
+  deleteProcess,
+  importProcesses,
   upsertSkuBom,
   createProductionOrder,
   createProductionJob,
@@ -33,7 +35,19 @@ import {
   getJobDefinitionBootstrap,
   saveJobDefinitionVoucher,
 } from './jobDefinitionController.js';
+import {
+  createJobCardTemplate,
+  deleteJobCardTemplate,
+  listJobCardTemplates,
+  setDefaultJobCardTemplate,
+  updateJobCardTemplate,
+} from './jobCardTemplateController.js';
 import { getProductionDashboardAnalytics } from './pmsDashboardController.js';
+import {
+  deleteStageVoucher,
+  getStageVoucherBootstrap,
+  saveStageVoucher,
+} from './stageVoucherController.js';
 
 const router = Router();
 
@@ -82,6 +96,21 @@ router.post(
   ]),
   upsertProcess
 );
+router.put(
+  '/processes/:id',
+  requireTabPermission('production', 'processes', 'update'),
+  upsertProcess
+);
+router.delete(
+  '/processes/:id',
+  requireTabPermission('production', 'processes', 'delete'),
+  deleteProcess
+);
+router.post(
+  '/processes/import',
+  requireTabPermission('production', 'processes', 'create'),
+  importProcesses
+);
 router.post(
   '/boms',
   requireAnyTabPermission([
@@ -118,11 +147,24 @@ router.post(
   advanceProductionJob
 );
 router.post('/jobs/:id/wip-route', requireTabPermission('production', 'floor', 'update'), routeProductionJobWip);
+router.get('/stage-vouchers/bootstrap', requireTabPermission('production', 'floor', 'read'), getStageVoucherBootstrap);
+router.post('/stage-vouchers', requireTabPermission('production', 'floor', 'create'), saveStageVoucher);
+router.put('/stage-vouchers/:id', requireTabPermission('production', 'floor', 'update'), saveStageVoucher);
+router.delete('/stage-vouchers/:id', requireTabPermission('production', 'floor', 'delete'), deleteStageVoucher);
+router.get('/vouchers/bootstrap', requireTabPermission('production', 'floor', 'read'), getStageVoucherBootstrap);
+router.post('/vouchers', requireTabPermission('production', 'floor', 'create'), saveStageVoucher);
+router.put('/vouchers/:id', requireTabPermission('production', 'floor', 'update'), saveStageVoucher);
+router.delete('/vouchers/:id', requireTabPermission('production', 'floor', 'delete'), deleteStageVoucher);
 router.put('/job-sequence', requireTabPermission('production', 'jobs', 'update'), updateJobNumberSequence);
 router.get('/job-definition/bootstrap', requireTabPermission('production', 'jobs', 'read'), getJobDefinitionBootstrap);
 router.post('/job-definition/vouchers', requireTabPermission('production', 'jobs', 'create'), saveJobDefinitionVoucher);
 router.put('/job-definition/vouchers/:id', requireTabPermission('production', 'jobs', 'update'), saveJobDefinitionVoucher);
 router.delete('/job-definition/vouchers/:id', requireTabPermission('production', 'jobs', 'delete'), deleteJobDefinitionVoucher);
+router.get('/job-card-templates', requireTabPermission('production', 'jobs', 'read'), listJobCardTemplates);
+router.post('/job-card-templates', requireTabPermission('production', 'jobs', 'create'), createJobCardTemplate);
+router.put('/job-card-templates/:id', requireTabPermission('production', 'jobs', 'update'), updateJobCardTemplate);
+router.post('/job-card-templates/:id/default', requireTabPermission('production', 'jobs', 'update'), setDefaultJobCardTemplate);
+router.delete('/job-card-templates/:id', requireTabPermission('production', 'jobs', 'delete'), deleteJobCardTemplate);
 router.post('/loss-refinery', requireTabPermission('production', 'floor', 'create'), recordLossOrRefineryRecovery);
 router.get('/register', requireTabPermission('production', 'registers', 'read'), getProductionRegister);
 

@@ -605,7 +605,7 @@ export const MODULE_PERMISSIONS_REGISTRY = [
     label: 'Production',
     tabs: [
       { key: 'dashboard', label: 'Dashboard' },
-      { key: 'floor', label: 'Floor Execution' },
+      { key: 'floor', label: 'Jewellery Production' },
       { key: 'job_status', label: 'Job Status' },
       { key: 'costing', label: 'Costing' },
       { key: 'registers', label: 'Registers' },
@@ -1492,7 +1492,7 @@ export const USER_MASTER_MODULE_TREE = [
     label: 'Production',
     moduleKey: 'production',
     tabs: [
-      { moduleKey: 'production', tabKey: 'floor', label: 'Floor Execution' },
+      { moduleKey: 'production', tabKey: 'floor', label: 'Jewellery Production' },
       { moduleKey: 'production', tabKey: 'job_status', label: 'Job Status Matrix' },
       { moduleKey: 'production', tabKey: 'registers', label: 'Production Registers' },
       { moduleKey: 'production', tabKey: 'jobs', label: 'Job Definition' },
@@ -2088,13 +2088,30 @@ export const checkDepartmentPermission = ({ user, deptKey, action = 'read' }) =>
   return Boolean(dMap[deptKey]?.[action]);
 };
 
-export const checkLocationScope = ({ user, location }) => {
+export const normalizeLocationToken = (val) =>
+  String(val || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_')
+    .replace(/[^A-Z0-9_*]/g, '');
+
+export const checkLocationScope = ({ user, location, locationAliases = [] } = {}) => {
   if (!user) return false;
-  if (user.role === 'ADMIN' || user.role === 'PLATFORM_SUPER_ADMIN') return true;
+  const roleUpper = String(user.role || '').trim().toUpperCase();
+  if (['ADMIN', 'SHOP_ADMIN', 'OWNER', 'PLATFORM_SUPER_ADMIN', 'SUPER_ADMIN'].includes(roleUpper)) {
+    return true;
+  }
   const controls = getEffectiveSecurityControls(user);
-  if (!controls.assigned_locations || controls.assigned_locations.length === 0) return true;
-  if (!location) return true;
-  return controls.assigned_locations.includes(String(location).toUpperCase().trim());
+  const rawAllowed = Array.isArray(controls.assigned_locations) ? controls.assigned_locations : [];
+  const allowed = rawAllowed.map(normalizeLocationToken).filter(Boolean);
+  if (allowed.length === 0 || allowed.includes('*') || allowed.includes('ALL') || allowed.includes('ALL_LOCATIONS')) {
+    return true;
+  }
+  const candidates = [location, ...(Array.isArray(locationAliases) ? locationAliases : [])]
+    .map(normalizeLocationToken)
+    .filter(Boolean);
+  if (candidates.length === 0) return true;
+  return candidates.some((c) => allowed.includes(c));
 };
 
 export const checkBackdateEditWindow = ({ user, recordDate, referenceNow = null }) => {

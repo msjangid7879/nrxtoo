@@ -59,7 +59,7 @@ export const STATIC_DASHBOARD_SHORTCUTS = [
   { id: 'inventory:METAL_REG', moduleKey: 'inventory', moduleLabel: 'Shop & Inventory', tabKey: 'METAL_REG', label: 'Metal & Comp Register', description: 'Job card metal issue & return ledger', path: '/inventory?tab=METAL_REG', icon: FileSpreadsheet, requiresProduction: true },
 
   // Production
-  { id: 'production:floor', moduleKey: 'production', moduleLabel: 'Production', tabKey: 'floor', label: 'Floor Execution', description: 'Active WIP stages, karigar routing & refinery', path: '/production?tab=floor', icon: Play, requiresProduction: true },
+  { id: 'production:floor', moduleKey: 'production', moduleLabel: 'Production', tabKey: 'floor', label: 'Jewellery Production', description: 'Multi-job stage issue & return vouchers across processes', path: '/production?tab=floor', icon: Play, requiresProduction: true },
   { id: 'production:job_status', moduleKey: 'production', moduleLabel: 'Production', tabKey: 'job_status', label: 'Job Status', description: 'Process issue/receipt matrix & stone balances', path: '/production?tab=job_status', icon: Activity, requiresProduction: true },
   { id: 'production:costing', moduleKey: 'production', moduleLabel: 'Production', tabKey: 'costing', label: 'Ready Jewellery Costing', description: 'Costing vouchers, job valuation & automatic Inventory IN', path: '/production?tab=costing', icon: Calculator, requiresProduction: true },
   { id: 'production:registers', moduleKey: 'production', moduleLabel: 'Production', tabKey: 'registers', label: 'Production Registers', description: 'Excel-style movement & loss history register', path: '/production?tab=registers', icon: FileSpreadsheet, requiresProduction: true },

@@ -422,7 +422,7 @@ export const ProductionDashboardPanel = ({
               onClick={() => onNavigateTab?.('floor')}
               className="px-3 py-1.5 bg-white border border-neutral-200 hover:bg-neutral-50 rounded-xl font-medium cursor-pointer"
             >
-              Floor Execution
+              Jewellery Production
             </button>
             {canCostingRead && (
               <button
@@ -1274,7 +1274,7 @@ export const ProductionDashboardPanel = ({
                         type="button"
                         onClick={() => onJumpToJob?.(j, 'floor')}
                         className="font-mono font-semibold text-amber-800 hover:underline cursor-pointer"
-                        title="Open in Floor Execution"
+                        title="Open in Jewellery Production"
                       >
                         {formatJobNo(j.job_no)}
                       </button>
@@ -1478,7 +1478,7 @@ export const ProductionDashboardPanel = ({
                     }}
                     className="flex-1 py-2 nrx-btn-primary rounded-xl font-medium cursor-pointer"
                   >
-                    Open Floor Execution
+                    Open Jewellery Production
                   </button>
                   <button
                     type="button"

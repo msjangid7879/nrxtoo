@@ -85,7 +85,7 @@ export const getInventoryNavItems = ({ enabledTypes = [], items = [], hasProduct
 export const MODULE_NAV_CONFIG = {
   production: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'floor', label: 'Floor Execution', icon: Play },
+    { id: 'floor', label: 'Jewellery Production', icon: Play },
     { id: 'job_status', label: 'Job Status', icon: Activity },
     { id: 'costing', label: 'Costing', icon: Calculator },
     { id: 'registers', label: 'Registers', icon: FileSpreadsheet },

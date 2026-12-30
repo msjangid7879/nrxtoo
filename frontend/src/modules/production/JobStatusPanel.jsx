@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  ArrowLeft,
   RefreshCw,
   Settings,
   Printer,
@@ -9,15 +10,21 @@ import {
   Gem,
   AlertTriangle,
   Search,
+  ZoomIn,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useRevealClientNames } from '../../hooks/usePermission.js';
+import { resolveMediaUrl } from '../../utils/imageUrl.js';
 import { printDocument } from '../../utils/printDocument.js';
 import { formatJobNo } from '../../utils/jobNumber.js';
-import { deriveTargetReadyDate, getStageDueStatus, resolveStageDueDate } from '../../utils/productionScheduleUtils.js';
+import { deriveTargetReadyDate, formatDateIso, getStageDueStatus, resolveStageDueDate } from '../../utils/productionScheduleUtils.js';
 import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
+import {
+  buildStoneComponentBreakdown,
+  extractSkuImageList,
+} from '../../utils/productionJobStatusUtils.js';
 
 export const JobStatusPanel = ({
   jobs = [],
@@ -25,8 +32,15 @@ export const JobStatusPanel = ({
   onSelectJob,
   boms = [],
   processes = [],
+  repairableStockItems = [],
+  canOpenJobDef = false,
+  canRepair = false,
+  refreshTrigger = 0,
   onRefresh,
   onJumpToProcessDef,
+  onBackToRegisters,
+  onOpenInJobDef,
+  onTriggerRepair,
   showClientNames = false,
 }) => {
   const { activeShop } = useAuth();
@@ -43,11 +57,18 @@ export const JobStatusPanel = ({
   const [vouchers, setVouchers] = useState([]);
   const [materials, setMaterials] = useState([]);
   const [jobCard, setJobCard] = useState(null);
-  const [ledgerTab, setLedgerTab] = useState('COMPONENT'); // 'COMPONENT' | 'METAL'
+  const [ledgerTab, setLedgerTab] = useState('ALL'); // 'ALL' | 'COMPONENT' | 'METAL'
   const [searchQuery, setSearchQuery] = useState('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isNotFoundQuery, setIsNotFoundQuery] = useState(false);
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  const [zoomImage, setZoomImage] = useState(null);
   const comboRef = useRef(null);
+
+  useEffect(() => {
+    setActivePhotoIdx(0);
+    setZoomImage(null);
+  }, [selectedJob?.id]);
 
   useEffect(() => {
     const handleOutside = (e) => {
@@ -80,7 +101,8 @@ export const JobStatusPanel = ({
       (j.job_no || '').toLowerCase().includes(q) ||
       (j.sku || '').toLowerCase().includes(q) ||
       (j.order_no || '').toLowerCase().includes(q) ||
-      (j.client_name || '').toLowerCase().includes(q) ||
+      (j.client_code || '').toLowerCase().includes(q) ||
+      (canRevealNames && showClientNames && (j.client_name || '').toLowerCase().includes(q)) ||
       (j.item_name || '').toLowerCase().includes(q)
     );
   }, [jobs, searchQuery, selectedJob]);
@@ -111,14 +133,18 @@ export const JobStatusPanel = ({
 
   useEffect(() => {
     loadJobDetails();
-  }, [activeJob?.id]);
+  }, [activeJob?.id, refreshTrigger]);
 
   const matchedBom = useMemo(
-    () => boms.find((b) => b.sku === activeJob?.sku),
+    () => boms.find((b) => String(b.sku || '').trim().toLowerCase() === String(activeJob?.sku || '').trim().toLowerCase()),
     [boms, activeJob?.sku]
   );
 
-  const skuThumb = Array.isArray(matchedBom?.images) && matchedBom.images.length > 0 ? matchedBom.images[0] : null;
+  const skuImages = useMemo(
+    () => (activeJob ? extractSkuImageList(activeJob, boms) : []),
+    [activeJob, boms]
+  );
+  const activeSkuPhoto = skuImages[activePhotoIdx] || skuImages[0] || null;
 
   // Build side-by-side process matrix rows strictly from defined processes
   const matrixRows = useMemo(() => {
@@ -130,14 +156,19 @@ export const JobStatusPanel = ({
       processes.length > 0 ? activeDefinedSet.has(String(code)) : Boolean(code)
     );
     return seq.map((code, idx) => {
-      const procDef = processes.find((p) => p.code === code) || {};
+      const codeUpper = String(code || '').toUpperCase();
+      const procDef = processes.find((p) => String(p.code || '').toUpperCase() === codeUpper) || {};
       const allowLossPct = Number(procDef.allowed_loss_pct ?? 2.5);
 
-      const issV = vouchers.find((v) => v.voucher_type === 'ISSUE' && v.stage_name === code);
-      const retV = vouchers.find((v) => v.voucher_type === 'RETURN' && v.stage_name === code);
+      const issVs = vouchers.filter((v) => v.voucher_type === 'ISSUE' && String(v.stage_name || '').toUpperCase() === codeUpper);
+      const retVs = vouchers.filter((v) => v.voucher_type === 'RETURN' && String(v.stage_name || '').toUpperCase() === codeUpper);
+      const issV = issVs[0] || null;
+      const retV = retVs[0] || null;
+      const issVoucherIds = new Set(issVs.map((v) => v.id));
+      const retVoucherIds = new Set(retVs.map((v) => v.id));
 
-      const issMats = materials.filter((m) => m.action === 'ISSUE' && m.voucher_id === issV?.id);
-      const retMats = materials.filter((m) => m.action === 'RETURN' && m.voucher_id === retV?.id);
+      const issMats = materials.filter((m) => m.action === 'ISSUE' && issVoucherIds.has(m.voucher_id));
+      const retMats = materials.filter((m) => m.action === 'RETURN' && retVoucherIds.has(m.voucher_id));
 
       const issPcs = issMats.reduce((s, m) => s + Number(m.pcs || 0), 0);
       const issGross = issMats.reduce((s, m) => s + Number(m.gross_wt || 0), 0);
@@ -155,10 +186,7 @@ export const JobStatusPanel = ({
       const lossWt = Math.max(0, issGross - (retGross + scrap + dust));
       const lossPct = issGross > 0 ? Number(((lossWt / issGross) * 100).toFixed(2)) : 0;
       const labourRate = Number(retV?.labour_rate || procDef.default_labour_rate || 0);
-      const labourAmt = Number(retV?.labour_amt || 0);
-      const isStageCompleted =
-        String(activeJob.status || '').toUpperCase() === 'COMPLETED' ||
-        idx < Number(activeJob.current_process_idx || 0);
+      const labourAmt = retVs.reduce((s, v) => s + Number(v.labour_amt || 0), 0);
       const stageList =
         Array.isArray(activeJob.stage_schedule) && activeJob.stage_schedule.length > 0
           ? activeJob.stage_schedule
@@ -166,8 +194,12 @@ export const JobStatusPanel = ({
           ? activeJob.stages
           : [];
       const stageObj = stageList.find(
-        (s) => String(s.process_code) === String(code)
+        (s) => String(s.process_code || '').toUpperCase() === codeUpper
       );
+      const isStageCompleted =
+        String(activeJob.status || '').toUpperCase() === 'COMPLETED' ||
+        idx < Number(activeJob.current_process_idx || 0) ||
+        String(stageObj?.stage_status || '').toUpperCase() === 'COMPLETED';
       const stageRemark = stageObj?.process_remark || '';
       const stageDueIso = resolveStageDueDate(activeJob, code);
       const dueState = getStageDueStatus(stageDueIso, isStageCompleted);
@@ -223,41 +255,52 @@ export const JobStatusPanel = ({
     );
   }, [matrixRows]);
 
-  const stoneLedger = useMemo(() => {
-    const map = {};
-    materials
-      .filter((m) => m.material_type === 'STONE')
-      .forEach((m) => {
-        const key = m.item_name || 'Stone';
-        if (!map[key]) map[key] = { name: key, issPcs: 0, issCt: 0, retPcs: 0, retCt: 0 };
-        if (m.action === 'ISSUE') {
-          map[key].issPcs += Number(m.pcs || 0);
-          map[key].issCt += Number(m.stone_wt_ct || 0);
-        } else if (m.action === 'RETURN') {
-          map[key].retPcs += Number(m.pcs || 0);
-          map[key].retCt += Number(m.stone_wt_ct || 0);
-        }
-      });
-    return Object.values(map);
-  }, [materials]);
+  const matchedBomForActive = useMemo(() => {
+    const skuKey = String(activeJob?.sku || selectedJob?.sku || '').trim().toLowerCase();
+    if (!skuKey || !Array.isArray(boms)) return null;
+    return boms.find((b) => String(b?.sku || '').trim().toLowerCase() === skuKey) || null;
+  }, [activeJob?.sku, selectedJob?.sku, boms]);
 
-  const compMetalLedger = useMemo(() => {
-    const map = {};
-    materials
-      .filter((m) => m.material_type === ledgerTab)
-      .forEach((m) => {
-        const key = m.item_name || ledgerTab;
-        if (!map[key]) map[key] = { name: key, issPcs: 0, issWt: 0, retPcs: 0, retWt: 0 };
-        if (m.action === 'ISSUE') {
-          map[key].issPcs += Number(m.pcs || 0);
-          map[key].issWt += Number(m.gross_wt || 0);
-        } else if (m.action === 'RETURN') {
-          map[key].retPcs += Number(m.pcs || 0);
-          map[key].retWt += Number(m.gross_wt || 0);
-        }
-      });
-    return Object.values(map);
-  }, [materials, ledgerTab]);
+  const materialBreakdown = useMemo(
+    () =>
+      buildStoneComponentBreakdown({
+        job: activeJob || selectedJob || {},
+        matchedBom: matchedBomForActive,
+        materials,
+      }),
+    [activeJob, selectedJob, matchedBomForActive, materials]
+  );
+
+  const eligibleRepairItem = useMemo(() => {
+    const j = activeJob || selectedJob;
+    if (!j || !Array.isArray(repairableStockItems) || repairableStockItems.length === 0) return null;
+    const isEligible =
+      String(j.costing_status || '').toUpperCase() === 'POSTED' ||
+      String(j.status || '').toUpperCase() === 'COMPLETED';
+    if (!isEligible) return null;
+    return (
+      repairableStockItems.find(
+        (it) =>
+          (j.job_no && String(it.original_job_no) === String(j.job_no)) ||
+          (j.sku && String(it.sku || '').toLowerCase() === String(j.sku || '').toLowerCase())
+      ) || null
+    );
+  }, [activeJob, selectedJob, repairableStockItems]);
+
+  const filteredComponents = useMemo(() => {
+    const rows = materialBreakdown.components.rows || [];
+    if (ledgerTab === 'COMPONENT') {
+      return rows.filter((c) => !String(c.code || '').toUpperCase().startsWith('MTL'));
+    }
+    if (ledgerTab === 'METAL') {
+      return rows.filter(
+        (c) =>
+          String(c.code || '').toUpperCase().startsWith('MTL') ||
+          String(c.source || '').toUpperCase() === 'FLOOR_ADHOC'
+      );
+    }
+    return rows;
+  }, [materialBreakdown.components.rows, ledgerTab]);
 
   const exportMatrixCsv = () => {
     const headers = ['P.SNo', 'JobNo', 'Process', 'Due Date', 'Worker', 'Iss Pcs', 'Iss Gross', 'Ret Pcs', 'Ret Gross', 'Scrap', 'Dust', 'Loss Wt', 'Loss %', 'Allow %', 'Labour Amt', ...AUDIT_CSV_HEADERS];
@@ -337,10 +380,20 @@ export const JobStatusPanel = ({
       <div className="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 flex-1 min-w-[260px]">
-            {skuThumb ? (
-              <img src={skuThumb} alt={activeJob?.sku || ''} className="w-11 h-11 rounded-xl object-contain border border-neutral-200 bg-neutral-50 p-0.5" />
+            {activeSkuPhoto ? (
+              <button
+                type="button"
+                onClick={() => setZoomImage(resolveMediaUrl(activeSkuPhoto.rawUrl))}
+                className="relative w-12 h-12 rounded-xl overflow-hidden border border-neutral-200 bg-neutral-50 shrink-0 group cursor-pointer"
+                title="Click to inspect SKU image"
+              >
+                <img src={resolveMediaUrl(activeSkuPhoto.rawUrl)} alt={activeSkuPhoto.label} className="w-full h-full object-contain p-0.5" />
+                <span className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white">
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </span>
+              </button>
             ) : (
-              <div className="w-11 h-11 rounded-xl bg-neutral-100 border border-neutral-200 flex items-center justify-center text-neutral-400">
+              <div className="w-12 h-12 rounded-xl bg-neutral-100 border border-neutral-200 flex items-center justify-center text-neutral-400 shrink-0">
                 <Gem className="w-5 h-5" />
               </div>
             )}
@@ -368,7 +421,8 @@ export const JobStatusPanel = ({
                         (j.job_no || '').toLowerCase().includes(q) ||
                         (j.sku || '').toLowerCase().includes(q) ||
                         (j.order_no || '').toLowerCase().includes(q) ||
-                        (j.client_name || '').toLowerCase().includes(q) ||
+                        (j.client_code || '').toLowerCase().includes(q) ||
+                        (canRevealNames && showClientNames && (j.client_name || '').toLowerCase().includes(q)) ||
                         (j.item_name || '').toLowerCase().includes(q)
                     );
                     if (matches.length === 0) {
@@ -432,6 +486,15 @@ export const JobStatusPanel = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            {onBackToRegisters && (
+              <button
+                type="button"
+                onClick={onBackToRegisters}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-neutral-100 text-neutral-800 border border-neutral-200 rounded-lg hover:bg-neutral-200 font-medium cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" /> Back to Registers
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -451,6 +514,24 @@ export const JobStatusPanel = ({
             </button>
             {activeJob && (
               <>
+                {canOpenJobDef && onOpenInJobDef && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInJobDef(activeJob)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white text-neutral-800 border border-neutral-200 rounded-lg hover:bg-neutral-50 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Job Def
+                  </button>
+                )}
+                {canRepair && eligibleRepairItem && onTriggerRepair && (
+                  <button
+                    type="button"
+                    onClick={() => onTriggerRepair(activeJob, eligibleRepairItem)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 text-rose-800 border border-rose-200 rounded-lg hover:bg-rose-100 cursor-pointer"
+                  >
+                    Repair from Stock
+                  </button>
+                )}
                 <Link
                   to={`/inventory?jobCard=${encodeURIComponent(jobCard?.job_card_no || activeJob.job_no)}`}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-lg hover:bg-amber-100"
@@ -477,38 +558,72 @@ export const JobStatusPanel = ({
         </div>
 
         {activeJob && (
-          <div className="flex flex-wrap gap-2 text-[11px] pt-2 border-t border-neutral-100">
-            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Order: <strong>{activeJob.order_no || '—'}</strong></span>
-            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Client: <strong>{getClientDisplay(activeJob)}</strong></span>
-            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Metal: <strong>{activeJob.metal || '—'}</strong></span>
-            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Color: <strong>{activeJob.color || '—'}</strong></span>
-            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Size: <strong>{activeJob.size || '—'}</strong></span>
-            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Ord Pcs: <strong>{activeJob.ord_pcs}</strong></span>
-            <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Job Pcs: <strong>{activeJob.job_pcs}</strong></span>
-            {(() => {
-              const targetIso = deriveTargetReadyDate(activeJob);
-              const tState = getStageDueStatus(targetIso, String(activeJob.status || '').toUpperCase() === 'COMPLETED');
-              if (!tState.dueDate) return null;
-              return (
-                <span
-                  className={`px-2 py-0.5 rounded-md font-mono border ${
-                    tState.isOverdue
-                      ? 'bg-rose-50 text-rose-800 border-rose-300 font-semibold'
-                      : tState.isDueToday
-                        ? 'bg-amber-50 text-amber-900 border-amber-300 font-semibold'
-                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  }`}
-                >
-                  Target Ready: <strong>{tState.dueDate}</strong>{tState.isOverdue ? ' (OVERDUE)' : ''}
+          <div className="space-y-2 pt-2 border-t border-neutral-100">
+            <div className="flex flex-wrap gap-2 text-[11px]">
+              <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Order: <strong>{activeJob.order_no || '—'}</strong></span>
+              <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Ord Date: <strong className="font-mono">{formatDateIso(activeJob.ord_date) || '—'}</strong></span>
+              <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Due Date: <strong className="font-mono">{formatDateIso(activeJob.del_date) || '—'}</strong></span>
+              <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Client: <strong>{getClientDisplay(activeJob)}</strong></span>
+              <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Metal: <strong>{activeJob.metal || '—'}</strong></span>
+              <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Color: <strong>{activeJob.color || '—'}</strong></span>
+              <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Size: <strong>{activeJob.size || '—'}</strong></span>
+              <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Ord Pcs: <strong>{activeJob.ord_pcs}</strong></span>
+              <span className="px-2 py-0.5 bg-neutral-100 rounded-md">Job Pcs: <strong>{activeJob.job_pcs}</strong></span>
+              {Boolean(activeJob.repair_flag || activeJob.is_repair) && (
+                <span className="px-2 py-0.5 rounded-md bg-violet-100 text-violet-900 border border-violet-200 font-semibold">
+                  REPAIR #{Math.max(1, Number(activeJob.repair_cycle || 1))}
                 </span>
-              );
-            })()}
-            {activeJob.remarks && (
-              <span className="px-2 py-0.5 bg-amber-50 text-amber-800 rounded-md">Note: {activeJob.remarks}</span>
-            )}
-            <div className="w-full mt-1">
-              <AuditBadge variant="inline" record={activeJob} />
+              )}
+              {(() => {
+                const targetIso = deriveTargetReadyDate(activeJob);
+                const tState = getStageDueStatus(targetIso, String(activeJob.status || '').toUpperCase() === 'COMPLETED');
+                if (!tState.dueDate) return null;
+                return (
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-mono border ${
+                      tState.isOverdue
+                        ? 'bg-rose-50 text-rose-800 border-rose-300 font-semibold'
+                        : tState.isDueToday
+                          ? 'bg-amber-50 text-amber-900 border-amber-300 font-semibold'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    }`}
+                  >
+                    Target Ready: <strong>{tState.dueDate}</strong>{tState.isOverdue ? ' (OVERDUE)' : ''}
+                  </span>
+                );
+              })()}
+              {activeJob.remarks && (
+                <span className="px-2 py-0.5 bg-amber-50 text-amber-800 rounded-md">Note: {activeJob.remarks}</span>
+              )}
             </div>
+
+            {skuImages.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+                  SKU Images ({skuImages.length}):
+                </span>
+                {skuImages.map((img, i) => (
+                  <button
+                    key={img.rawUrl}
+                    type="button"
+                    onClick={() => {
+                      setActivePhotoIdx(i);
+                      setZoomImage(resolveMediaUrl(img.rawUrl));
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-mono cursor-pointer ${
+                      i === activePhotoIdx
+                        ? 'border-amber-600 bg-amber-50 text-amber-900 font-semibold'
+                        : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
+                    }`}
+                  >
+                    <img src={resolveMediaUrl(img.rawUrl)} alt={img.label} className="w-5 h-5 rounded object-cover" />
+                    <span>{img.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <AuditBadge variant="inline" record={activeJob} />
           </div>
         )}
       </div>
@@ -643,42 +758,70 @@ export const JobStatusPanel = ({
         </div>
       </div>
 
-      {/* 3. Bottom Split Ledger */}
+      {/* 3. Bottom Split Ledger (Required BOM vs Issued vs Returned vs Balance) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
-          <div className="px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 text-xs font-semibold text-neutral-800">
-            Stone Details (Read-Only Reconciled)
+          <div className="px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 text-xs font-semibold text-neutral-800 flex items-center justify-between">
+            <span>Stone Details (Required vs Issued vs Balance)</span>
+            <span className="font-mono text-[11px] text-neutral-500">
+              {materialBreakdown.stones.rows.length} lots
+            </span>
           </div>
-          {stoneLedger.length === 0 ? (
+          {materialBreakdown.stones.rows.length === 0 ? (
             <div className="p-6 text-center text-xs text-neutral-400">No record</div>
           ) : (
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-neutral-200 text-[10px] font-semibold text-neutral-500 uppercase">
-                  <th className="py-2 px-3">Stone</th>
-                  <th className="py-2 px-3 text-right">Iss Pcs / Ct</th>
-                  <th className="py-2 px-3 text-right">Rtn Pcs / Ct</th>
-                  <th className="py-2 px-3 text-right">Bal Ct</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-100">
-                {stoneLedger.map((s) => (
-                  <tr key={s.name}>
-                    <td className="py-2 px-3 font-medium">{s.name}</td>
-                    <td className="py-2 px-3 text-right font-mono">{s.issPcs} / {s.issCt.toFixed(3)}</td>
-                    <td className="py-2 px-3 text-right font-mono">{s.retPcs} / {s.retCt.toFixed(3)}</td>
-                    <td className="py-2 px-3 text-right font-mono font-semibold">{(s.issCt - s.retCt).toFixed(3)}</td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-neutral-200 text-[10px] font-semibold text-neutral-500 uppercase">
+                    <th className="py-2 px-3">Stone</th>
+                    <th className="py-2 px-3 text-right">Req Pcs / Ct</th>
+                    <th className="py-2 px-3 text-right">Iss Pcs / Ct</th>
+                    <th className="py-2 px-3 text-right">Rtn Pcs / Ct</th>
+                    <th className="py-2 px-3 text-right">Bal Ct</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-neutral-100">
+                  {materialBreakdown.stones.rows.map((s) => (
+                    <tr key={s.key}>
+                      <td className="py-2 px-3">
+                        <div className="font-medium text-neutral-900">{s.name}</div>
+                        <div className="font-mono text-[10px] text-neutral-400">{s.code} {s.size !== '—' ? `• ${s.size}` : ''}</div>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono">{s.req_pcs} / {s.req_cts.toFixed(3)}</td>
+                      <td className="py-2 px-3 text-right font-mono text-sky-800">{s.iss_pcs} / {s.iss_cts.toFixed(3)}</td>
+                      <td className="py-2 px-3 text-right font-mono">{s.ret_pcs} / {s.ret_cts.toFixed(3)}</td>
+                      <td className={`py-2 px-3 text-right font-mono font-semibold ${s.bal_cts > 0 ? 'text-rose-700' : s.bal_cts < 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                        {s.bal_cts.toFixed(3)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-neutral-100 border-t border-neutral-200 font-mono text-xs font-semibold text-neutral-900">
+                    <td className="py-2 px-3 font-sans">Totals</td>
+                    <td className="py-2 px-3 text-right">{materialBreakdown.stones.totals.req_pcs} / {materialBreakdown.stones.totals.req_cts.toFixed(3)}</td>
+                    <td className="py-2 px-3 text-right">{materialBreakdown.stones.totals.iss_pcs} / {materialBreakdown.stones.totals.iss_cts.toFixed(3)}</td>
+                    <td className="py-2 px-3 text-right">{materialBreakdown.stones.totals.ret_pcs} / {materialBreakdown.stones.totals.ret_cts.toFixed(3)}</td>
+                    <td className="py-2 px-3 text-right">{materialBreakdown.stones.totals.bal_cts.toFixed(3)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
           )}
         </div>
 
         <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
           <div className="px-4 py-2 bg-neutral-50 border-b border-neutral-200 flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-800">Components / Ext. Metal</span>
+            <span className="text-xs font-semibold text-neutral-800">Components &amp; Metal (Required vs Issued vs Balance)</span>
             <div className="inline-flex bg-white border border-neutral-200 rounded-lg p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setLedgerTab('ALL')}
+                className={`px-2 py-0.5 rounded cursor-pointer ${ledgerTab === 'ALL' ? 'bg-amber-700 text-white' : 'text-neutral-600'}`}
+              >
+                All
+              </button>
               <button
                 type="button"
                 onClick={() => setLedgerTab('COMPONENT')}
@@ -695,33 +838,71 @@ export const JobStatusPanel = ({
               </button>
             </div>
           </div>
-          {compMetalLedger.length === 0 ? (
+          {filteredComponents.length === 0 ? (
             <div className="p-6 text-center text-xs text-neutral-400">No record</div>
           ) : (
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-neutral-200 text-[10px] font-semibold text-neutral-500 uppercase">
-                  <th className="py-2 px-3">Item</th>
-                  <th className="py-2 px-3 text-right">Iss Wt</th>
-                  <th className="py-2 px-3 text-right">Rtn Wt</th>
-                  <th className="py-2 px-3 text-right">Bal Wt</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-100">
-                {compMetalLedger.map((c) => (
-                  <tr key={c.name}>
-                    <td className="py-2 px-3 font-medium">{c.name}</td>
-                    <td className="py-2 px-3 text-right font-mono">{c.issWt.toFixed(3)}g</td>
-                    <td className="py-2 px-3 text-right font-mono">{c.retWt.toFixed(3)}g</td>
-                    <td className="py-2 px-3 text-right font-mono font-semibold">{(c.issWt - c.retWt).toFixed(3)}g</td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-neutral-200 text-[10px] font-semibold text-neutral-500 uppercase">
+                    <th className="py-2 px-3">Item</th>
+                    <th className="py-2 px-3 text-right">Req Pcs / g</th>
+                    <th className="py-2 px-3 text-right">Iss Wt</th>
+                    <th className="py-2 px-3 text-right">Rtn Wt</th>
+                    <th className="py-2 px-3 text-right">Bal Wt</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-neutral-100">
+                  {filteredComponents.map((c) => (
+                    <tr key={c.key}>
+                      <td className="py-2 px-3">
+                        <div className="font-medium text-neutral-900">{c.name}</div>
+                        <div className="font-mono text-[10px] text-neutral-400">{c.code}</div>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono">{c.req_pcs} / {c.req_wt.toFixed(3)}g</td>
+                      <td className="py-2 px-3 text-right font-mono text-sky-800">{c.iss_wt.toFixed(3)}g</td>
+                      <td className="py-2 px-3 text-right font-mono">{c.ret_wt.toFixed(3)}g</td>
+                      <td className={`py-2 px-3 text-right font-mono font-semibold ${c.bal_wt > 0 ? 'text-rose-700' : c.bal_wt < 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                        {c.bal_wt.toFixed(3)}g
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-neutral-100 border-t border-neutral-200 font-mono text-xs font-semibold text-neutral-900">
+                    <td className="py-2 px-3 font-sans">Totals</td>
+                    <td className="py-2 px-3 text-right">{materialBreakdown.components.totals.req_pcs} / {materialBreakdown.components.totals.req_wt.toFixed(3)}g</td>
+                    <td className="py-2 px-3 text-right">{materialBreakdown.components.totals.iss_wt.toFixed(3)}g</td>
+                    <td className="py-2 px-3 text-right">{materialBreakdown.components.totals.ret_wt.toFixed(3)}g</td>
+                    <td className="py-2 px-3 text-right">{materialBreakdown.components.totals.bal_wt.toFixed(3)}g</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
           )}
         </div>
       </div>
         </>
+      )}
+      {zoomImage && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setZoomImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setZoomImage(null)}
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/90 text-neutral-900 hover:bg-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={zoomImage}
+            alt="SKU Zoom Preview"
+            className="max-w-full max-h-[85vh] rounded-xl shadow-2xl object-contain bg-white"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
     </div>
   );

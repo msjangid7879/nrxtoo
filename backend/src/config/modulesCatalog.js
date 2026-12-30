@@ -67,7 +67,7 @@ export const DEFAULT_SHOP_MODULES = [
   {
     key: 'production',
     name: 'Production',
-    description: 'Manufacturing orders, job cards, BOM & floor execution',
+    description: 'Manufacturing orders, job cards, BOM & jewellery production',
     icon: 'Factory',
     defaultEnabled: true,
   },

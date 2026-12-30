@@ -365,7 +365,7 @@ export const DEFAULT_MODULE_PRICING = [
   { module_key: 'fms', module_name: 'Flow Chart Management (FMS)', monthly_price: 699, yearly_price: 6990, is_included_default: true, description: 'QC workflows & branching runs' },
   { module_key: 'family', module_name: 'Family', monthly_price: 299, yearly_price: 2990, is_included_default: true, description: 'Employee mobile login for attendance & leaves' },
   { module_key: 'chats', module_name: 'Chats', monthly_price: 299, yearly_price: 2990, is_included_default: true, description: 'Role-based team messaging & escalations' },
-  { module_key: 'production', module_name: 'Production', monthly_price: 999, yearly_price: 9990, is_included_default: true, description: 'Job cards, SKU BOM, QC & floor execution' },
+  { module_key: 'production', module_name: 'Production', monthly_price: 999, yearly_price: 9990, is_included_default: true, description: 'Job cards, SKU BOM, QC & jewellery production' },
   { module_key: 'files', module_name: 'Files & Media', monthly_price: 199, yearly_price: 1990, is_included_default: true, description: 'Persistent media vault for logos, SKUs & QC assets' },
 ];
 

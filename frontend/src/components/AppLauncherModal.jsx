@@ -81,7 +81,7 @@ export const ALL_MODULE_DEFS = [
   {
     key: 'production',
     title: 'Production',
-    description: 'Manufacturing orders, job cards & floor execution',
+    description: 'Manufacturing orders, job cards & jewellery production',
     path: '/production',
   },
   {
