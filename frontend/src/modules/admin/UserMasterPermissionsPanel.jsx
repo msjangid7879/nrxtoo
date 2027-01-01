@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Check,
   Edit3,
@@ -6,6 +7,7 @@ import {
   EyeOff,
   FileSpreadsheet,
   FolderTree,
+  GitBranch,
   History,
   KeyRound,
   Lock,
@@ -133,6 +135,7 @@ export const UserMasterPermissionsPanel = ({
 }) => {
   const { user, refreshUserProfile } = useAuth();
   const { canTab } = useModulePermissions('admin');
+  const navigate = useNavigate();
 
   const canReadUsers = canTab('users', 'read') || canTab('permissions', 'read');
   const canCreateUser = canTab('users', 'create');
@@ -715,6 +718,15 @@ export const UserMasterPermissionsPanel = ({
               <span>Permission Matrix</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => navigate('/admin?tab=npd_approval_matrix')}
+            className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            <span>NPD Approval Matrix</span>
+          </button>
 
           {canCreateUser && (
             <button

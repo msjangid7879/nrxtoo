@@ -688,8 +688,18 @@ export const MODULE_PERMISSIONS_REGISTRY = [
   {
     key: 'production',
     label: 'Production',
+    specialFlags: [
+      {
+        key: 'npd_view_raw_costing',
+        label: 'Can View & Edit NPD Raw Costing / Margin Controls',
+        description:
+          'When OFF (default), raw costing and margin controls inside /manufacturing/npd are hidden across UI and APIs unless explicitly enabled for this account.',
+        defaultValue: false,
+      },
+    ],
     tabs: [
       { key: 'dashboard', label: 'Dashboard' },
+      { key: 'npd', label: 'Manufacturing & NPD' },
       { key: 'floor', label: 'Jewellery Production' },
       { key: 'job_status', label: 'Job Status' },
       { key: 'costing', label: 'Costing' },
@@ -760,6 +770,7 @@ export const MODULE_PERMISSIONS_REGISTRY = [
     tabs: [
       { key: 'dashboard', label: 'Dashboard' },
       { key: 'attendance', label: 'Attendance' },
+      { key: 'biometric', label: 'Biometric' },
       { key: 'leave', label: 'Leave Requests' },
       { key: 'gatepass', label: 'Gate Passes' },
       { key: 'salary', label: 'Payroll Summary' },
@@ -816,6 +827,7 @@ export const MODULE_PERMISSIONS_REGISTRY = [
       { key: 'masters', label: 'Masters Registry' },
       { key: 'accounts', label: 'Account Master' },
       { key: 'data-migration', label: 'Data Import & Export' },
+      { key: 'npd_approval_matrix', label: 'NPD Approval Matrix' },
       { key: 'modules', label: 'Module Visibility' },
     ],
   },
@@ -1155,6 +1167,7 @@ export const buildRolePresetMatrix = (role = 'STAFF', legacyPermissions = []) =>
   const hrSalary = isSeniorHr || hasExplicit('hr:salary');
   matrix.hr.tabs.dashboard = { read: hrView, create: false, update: false, delete: false };
   matrix.hr.tabs.attendance = { read: hrView, create: hrManage, update: hrManage, delete: false };
+  matrix.hr.tabs.biometric = { read: hrView, create: hrManage, update: hrManage, delete: hrManage };
   matrix.hr.tabs.leave = { read: hrView, create: hrManage, update: hrManage, delete: false };
   matrix.hr.tabs.gatepass = { read: hrView, create: hrManage, update: hrManage, delete: false };
   matrix.hr.tabs.salary = { read: hrSalary, create: hrSalary, update: hrSalary, delete: false };
@@ -1241,7 +1254,25 @@ export const normalizeMatrixWithRegistry = (rawMatrix, fallbackRole = 'STAFF', f
     });
     for (const t of mod.tabs) {
       const srcTab = srcMod.tabs?.[t.key];
-      if (!srcTab) continue;
+      if (!srcTab) {
+        if (
+          mod.key === 'production' &&
+          t.key === 'npd' &&
+          srcMod.tabs &&
+          Object.values(srcMod.tabs).some((entry) => entry && entry.read)
+        ) {
+          base[mod.key].tabs[t.key] = { read: true, create: false, update: false, delete: false };
+        }
+        if (mod.key === 'hr' && t.key === 'biometric' && srcMod.tabs?.attendance?.read) {
+          base[mod.key].tabs[t.key] = {
+            read: Boolean(srcMod.tabs.attendance.read),
+            create: Boolean(srcMod.tabs.attendance.update),
+            update: Boolean(srcMod.tabs.attendance.update),
+            delete: Boolean(srcMod.tabs.attendance.update),
+          };
+        }
+        continue;
+      }
       const read = Boolean(srcTab.read || srcTab.create || srcTab.update || srcTab.delete);
       base[mod.key].tabs[t.key] = {
         read,
@@ -1518,8 +1549,10 @@ export const VOUCHER_PERMISSIONS_REGISTRY = [
 
 export const DEPARTMENT_PERMISSIONS_REGISTRY = [
   { key: 'Designing', label: 'Designing / Sketching' },
+  { key: 'Merchandising', label: 'Merchandising' },
   { key: 'Stone Dept', label: 'Stone Sorting & Issue' },
   { key: 'CAD Dept', label: 'CAD / 3D Modelling' },
+  { key: 'Production Manager', label: 'Production Manager' },
   { key: 'CAM / Wax', label: 'CAM / Wax Printing' },
   { key: 'Casting', label: 'Gold / Platinum Casting' },
   { key: 'Filing & Ghat', label: 'Filing & Assembly (Ghat)' },
@@ -1577,6 +1610,7 @@ export const USER_MASTER_MODULE_TREE = [
     label: 'Production',
     moduleKey: 'production',
     tabs: [
+      { moduleKey: 'production', tabKey: 'npd', label: 'Manufacturing & NPD' },
       { moduleKey: 'production', tabKey: 'floor', label: 'Jewellery Production' },
       { moduleKey: 'production', tabKey: 'job_status', label: 'Job Status Matrix' },
       { moduleKey: 'production', tabKey: 'registers', label: 'Production Registers' },
@@ -1636,6 +1670,7 @@ export const USER_MASTER_MODULE_TREE = [
     moduleKey: 'hr',
     tabs: [
       { moduleKey: 'hr', tabKey: 'attendance', label: 'Daily Attendance & Muster' },
+      { moduleKey: 'hr', tabKey: 'biometric', label: 'Biometric Devices & Sync' },
       { moduleKey: 'hr', tabKey: 'leave', label: 'Leave Requests' },
       { moduleKey: 'hr', tabKey: 'gatepass', label: 'Gate Passes' },
       { moduleKey: 'hr', tabKey: 'salary', label: 'Salary & Statutory Payroll' },
@@ -1696,6 +1731,7 @@ export const USER_MASTER_MODULE_TREE = [
       { moduleKey: 'admin', tabKey: 'masters', label: 'Masters Registry' },
       { moduleKey: 'admin', tabKey: 'accounts', label: 'Account Master' },
       { moduleKey: 'admin', tabKey: 'data-migration', label: 'Data Import & Export' },
+      { moduleKey: 'admin', tabKey: 'npd_approval_matrix', label: 'NPD Approval Matrix' },
       { moduleKey: 'admin', tabKey: 'modules', label: 'Module Visibility & Billing' },
     ],
   },
@@ -1710,6 +1746,9 @@ export const USER_MASTER_MODULE_TREE = [
 export const USER_GROUP_PRESETS = [
   { key: 'ADMIN', label: 'Admin', baseRole: 'ADMIN', badgeCls: 'bg-neutral-900 text-white' },
   { key: 'MANAGER', label: 'Manager', baseRole: 'SENIOR_HR', badgeCls: 'bg-amber-100 text-amber-900' },
+  { key: 'DESIGNER', label: 'Designer', baseRole: 'STAFF', badgeCls: 'bg-pink-100 text-pink-900' },
+  { key: 'MERCHANDISING', label: 'Merchandising', baseRole: 'STAFF', badgeCls: 'bg-violet-100 text-violet-900' },
+  { key: 'PROD_MANAGER', label: 'Production Manager', baseRole: 'SENIOR_HR', badgeCls: 'bg-teal-100 text-teal-900' },
   { key: 'ACCOUNTANT', label: 'Accountant', baseRole: 'STAFF', badgeCls: 'bg-emerald-100 text-emerald-900' },
   { key: 'CAD_QC', label: 'CAD/QC', baseRole: 'STAFF', badgeCls: 'bg-sky-100 text-sky-900' },
   { key: 'STORE_STAFF', label: 'Store Staff', baseRole: 'STAFF', badgeCls: 'bg-purple-100 text-purple-900' },
@@ -1923,12 +1962,61 @@ export const buildNamedPresetMatrix = (presetKey = 'STORE_STAFF') => {
     return m;
   }
 
+  if (key === 'DESIGNER' || key === 'MERCHANDISING') {
+    const isDesigner = key === 'DESIGNER';
+    grantTab('production', 'dashboard', { read: true });
+    grantTab('production', 'npd', { read: true, create: true, update: true, delete: false, print: true });
+    grantTab('inventory', 'DESIGN_MASTER', { read: true, create: isDesigner, update: isDesigner, print: true });
+    grantTab('inventory', 'Jewellery', { read: true });
+    grantTab('files', 'all', { read: true, create: true });
+    grantTab('files', 'skus_inventory', { read: true, create: true, update: true });
+    grantTab('chats', 'threads', { read: true, create: true, update: true });
+    m._departments[isDesigner ? 'Designing' : 'Merchandising'] = {
+      read: true,
+      create: true,
+      update: true,
+      approve: false,
+    };
+    m._security = {
+      user_group: isDesigner ? 'Designer' : 'Merchandising',
+      department: isDesigner ? 'Designing' : 'Merchandising',
+      assigned_locations: [],
+      allow_edit_days: 7,
+      allow_data_export: false,
+      allow_data_import: false,
+      hide_costing: true,
+      hide_valuation: true,
+    };
+    return m;
+  }
+
+  if (key === 'PROD_MANAGER') {
+    ['dashboard', 'npd', 'floor', 'job_status', 'registers', 'jobs', 'orders', 'bom', 'processes'].forEach((tk) => {
+      grantTab('production', tk, { read: true, create: tk !== 'npd', update: true, print: true });
+    });
+    grantTab('fms', 'approvals', { read: true, update: true });
+    grantTab('files', 'production', { read: true });
+    grantTab('chats', 'threads', { read: true, create: true, update: true });
+    m._departments['Production Manager'] = { read: true, create: true, update: true, approve: true };
+    m._security = {
+      user_group: 'Production Manager',
+      department: 'Production Manager',
+      assigned_locations: [],
+      allow_edit_days: 7,
+      allow_data_export: false,
+      allow_data_import: false,
+      hide_costing: true,
+      hide_valuation: true,
+    };
+    return m;
+  }
+
   if (key === 'CAD_QC') {
     ['DASHBOARD', 'Stones', 'Metals & Components', 'DESIGN_MASTER', 'STONE_REG', 'METAL_REG'].forEach((tk) => {
       grantTab('inventory', tk, { read: true, create: tk === 'DESIGN_MASTER', update: tk === 'DESIGN_MASTER', print: true });
     });
-    ['dashboard', 'floor', 'job_status', 'registers', 'jobs', 'bom', 'processes'].forEach((tk) => {
-      grantTab('production', tk, { read: true, create: ['floor', 'bom'].includes(tk), update: ['floor', 'job_status', 'bom'].includes(tk), print: true });
+    ['dashboard', 'npd', 'floor', 'job_status', 'registers', 'jobs', 'bom', 'processes'].forEach((tk) => {
+      grantTab('production', tk, { read: true, create: ['floor', 'bom'].includes(tk), update: ['npd', 'floor', 'job_status', 'bom'].includes(tk), print: true });
     });
     ['dashboard', 'runs', 'approvals'].forEach((tk) => {
       grantTab('fms', tk, { read: true, create: tk === 'runs', update: true });

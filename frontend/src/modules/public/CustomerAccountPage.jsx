@@ -520,9 +520,11 @@ export const CustomerAccountPage = () => {
     if (!String(payload.message || '').trim()) return;
     setSubmittingCustom(true);
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch(`${API_BASE}/public/shop/${encodeURIComponent(slug)}/inquiries`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           customer_id: customer.id,
           customer_name: customer.full_name,
@@ -531,6 +533,7 @@ export const CustomerAccountPage = () => {
           subject: payload.subject || 'Custom Design Request',
           message: payload.message,
           reference_image: payload.reference_image || '',
+          is_custom_design: true,
         }),
       });
       const data = await res.json();

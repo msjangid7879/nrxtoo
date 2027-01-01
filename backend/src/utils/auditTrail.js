@@ -49,6 +49,11 @@ export const ALL_AUDIT_DOMAIN_TABLES = [
   'job_card_materials',
   'ready_jewellery_costings',
   'ready_jewellery_costing_vouchers',
+  // Manufacturing & NPD
+  'npd_requests',
+  'npd_request_media',
+  'npd_approval_matrix_rules',
+  'npd_approval_actions',
   // HR, Attendance & Payroll
   'family_employees',
   'family_attendance',
@@ -59,6 +64,9 @@ export const ALL_AUDIT_DOMAIN_TABLES = [
   'hr_payroll_settings',
   'hr_staff_salary_structures',
   'hr_payroll',
+  'biometric_devices',
+  'hr_biometric_settings',
+  'biometric_punch_logs',
   // Accounting & Vouchers
   'accounting_expenses',
   'accounting_voucher_payments',

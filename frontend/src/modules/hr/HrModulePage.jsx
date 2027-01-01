@@ -11,6 +11,7 @@ import { MODULE_NAV_CONFIG } from '../../config/moduleNavConfig.js';
 import { apiRequest } from '../../services/api.js';
 import { HrDashboard, HrErrorBoundary } from './HrDashboard.jsx';
 import { HrAttendanceSection } from './HrAttendanceSection.jsx';
+import { HrBiometricSection } from './HrBiometricSection.jsx';
 import { HrPayrollSection } from './HrPayrollSection.jsx';
 import { StaffSalaryModal } from './StaffSalaryModal.jsx';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
@@ -24,7 +25,7 @@ export const HrModulePage = () => {
   const [activeTab, setActiveTab] = useState(() => {
     const t = searchParams.get('tab');
     if (t === 'payroll') return 'salary';
-    if (t && ['dashboard', 'attendance', 'leave', 'gatepass', 'salary', 'directory'].includes(t)) return t;
+    if (t && ['dashboard', 'attendance', 'biometric', 'leave', 'gatepass', 'salary', 'directory'].includes(t)) return t;
     return 'dashboard';
   });
 
@@ -61,6 +62,8 @@ export const HrModulePage = () => {
   const canViewSalary =
     isPermAdmin || role === 'ADMIN' || role === 'SENIOR_HR' || hasPermission('hr:salary') || canTab('salary', 'read');
   const canUpdateAttendance = canTab('attendance', 'update');
+  const canManageBiometric =
+    isPermAdmin || isSeniorOrAdmin || canTab('biometric', 'create') || canTab('biometric', 'update');
   const canUpdateSalary = canTab('salary', 'update');
   const canApproveLeave = canTab('leave', 'update');
   const canApproveGatepass = canTab('gatepass', 'update');
@@ -205,6 +208,14 @@ export const HrModulePage = () => {
               setPayrollInitialPeriod(monthStr);
               setActiveTab('salary');
             }}
+          />
+        )}
+
+        {/* TAB 1B: BIOMETRIC DEVICES & SYNC HUB */}
+        {activeTab === 'biometric' && (
+          <HrBiometricSection
+            canManage={canManageBiometric}
+            onOpenDirectory={() => setActiveTab('directory')}
           />
         )}
 

@@ -270,10 +270,23 @@ export const getShopDriverConfig = async (shopId) => {
     getPlatformDriverConfig(),
   ]);
   const row = shopRes.rows[0] || {};
+  const resolvedGcsBucket = row.gcs_bucket || platformCfg.gcs_bucket || process.env.GCS_BUCKET || '';
+  const hasExplicitGcs = Boolean(
+    row.driver_mode === 'GCS' ||
+      platformCfg.driver_mode === 'GCS' ||
+      resolvedGcsBucket ||
+      row.gcs_credentials_encrypted ||
+      platformCfg.encryptedPlatformCredentials ||
+      process.env.GCS_SERVICE_ACCOUNT_JSON ||
+      process.env.GCS_CLIENT_EMAIL ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS
+  );
+  const rawMode = row.driver_mode || (platformCfg.has_platform_override ? platformCfg.driver_mode : '') || detectDefaultDriverMode();
   return {
-    driver_mode: row.driver_mode || platformCfg.driver_mode || detectDefaultDriverMode(),
+    driver_mode: rawMode || 'LOCAL_DEV',
+    has_explicit_gcs_config: hasExplicitGcs,
     public_base_url: row.public_base_url || platformCfg.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '',
-    gcs_bucket: row.gcs_bucket || platformCfg.gcs_bucket || process.env.GCS_BUCKET || '',
+    gcs_bucket: resolvedGcsBucket,
     gcs_project_id: row.gcs_project_id || platformCfg.gcs_project_id || process.env.GCS_PROJECT_ID || '',
     gcs_credentials_encrypted: row.gcs_credentials_encrypted || '',
     platform_gcs_credentials_encrypted: platformCfg.encryptedPlatformCredentials || '',
@@ -438,13 +451,16 @@ export const uploadShopFiles = async (req, res, next) => {
     }
 
     const savedRecords = [];
+    fs.mkdirSync(getMediaRootDir(), { recursive: true });
     for (const item of incoming) {
+      const origName = String(item.originalname || 'upload.bin').trim() || 'upload.bin';
+      const mime = String(item.mimetype || 'application/octet-stream').trim();
       const stored = await saveFileToStorage({
         shopId,
         module: moduleName,
         entityRef,
-        originalName: item.originalname,
-        mimeType: item.mimetype,
+        originalName: origName,
+        mimeType: mime,
         buffer: item.buffer,
         driverConfig,
         isPlatformInternal,
@@ -466,11 +482,11 @@ export const uploadShopFiles = async (req, res, next) => {
           shopId,
           moduleName,
           entityRef,
-          item.originalname,
+          origName,
           stored.storedName,
           stored.relativePath,
           stored.publicUrl,
-          item.mimetype,
+          mime,
           stored.fileExt,
           stored.sizeBytes,
           stored.storageDriver,
@@ -492,10 +508,19 @@ export const uploadShopFiles = async (req, res, next) => {
       files: savedRecords,
     });
   } catch (err) {
-    if (err.message && (err.message.includes('Invalid') || err.message.includes('Unsupported'))) {
-      return res.status(400).json({ success: false, message: err.message });
-    }
-    next(err);
+    console.error('[uploadShopFiles Error]:', err);
+    const status =
+      Number(err?.statusCode) ||
+      (err?.message && (err.message.includes('Invalid') || err.message.includes('Unsupported')) ? 400 : 500);
+    const errMsg = err?.message || 'File upload failed';
+    const details = err?.details || err?.code || null;
+    return res.status(status).json({
+      success: false,
+      error: errMsg,
+      details,
+      code: err?.code || 'FILE_UPLOAD_FAILED',
+      message: details && details !== errMsg ? `${errMsg} (${details})` : errMsg,
+    });
   }
 };
 

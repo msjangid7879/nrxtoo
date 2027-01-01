@@ -26,7 +26,12 @@ export async function uploadShopFiles({ files, module = 'general', entityRef = '
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data?.message || `Upload failed (${response.status})`);
+    const baseMsg = data?.error || data?.message || `Upload failed (${response.status})`;
+    const details = data?.details && data.details !== baseMsg ? ` — ${data.details}` : '';
+    const err = new Error(`${baseMsg}${details}`);
+    err.status = response.status;
+    err.details = data?.details || null;
+    throw err;
   }
   return data;
 }

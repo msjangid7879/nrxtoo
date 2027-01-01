@@ -106,6 +106,10 @@ export const ProductionModulePage = () => {
 
   useEffect(() => {
     const raw = searchParams.get('tab');
+    if (raw === 'npd') {
+      navigate('/manufacturing/npd', { replace: true });
+      return;
+    }
     const t = raw === 'status' ? 'job_status' : raw === 'jewellery_production' ? 'floor' : raw;
     if (t && ['dashboard', 'floor', 'job_status', 'costing', 'registers', 'jobs', 'orders', 'bom', 'processes'].includes(t)) {
       setActiveTab(t);
@@ -114,7 +118,7 @@ export const ProductionModulePage = () => {
     if (skuQ) {
       setSearch(skuQ);
     }
-  }, [searchParams]);
+  }, [searchParams, navigate]);
   const [processes, setProcesses] = useState([]);
   const [workers, setWorkers] = useState([]);
   const [expenseAccounts, setExpenseAccounts] = useState([]);
@@ -587,6 +591,10 @@ export const ProductionModulePage = () => {
   };
 
   const handleProductionTabChange = (nextTab) => {
+    if (nextTab === 'npd') {
+      navigate('/manufacturing/npd');
+      return;
+    }
     setActiveTab(nextTab);
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);

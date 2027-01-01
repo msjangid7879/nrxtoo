@@ -994,8 +994,21 @@ export const DesignPipelinePanel = ({
                   return (
                     <tr key={r.id} className="hover:bg-neutral-50/70">
                       <td className="py-3 px-4 align-top">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono font-semibold text-amber-800">{r.request_no}</span>
+                          {r.npd_request_code && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/manufacturing/npd/${r.npd_request_id}`);
+                              }}
+                              title="Open in Manufacturing & NPD Workspace"
+                              className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[10px] hover:bg-amber-100 cursor-pointer"
+                            >
+                              {r.npd_request_code}
+                            </button>
+                          )}
                           {r.resulting_sku && (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono text-[10px]">
                               {r.resulting_sku}
@@ -1011,6 +1024,11 @@ export const DesignPipelinePanel = ({
                       </td>
                       <td className="py-3 px-4 align-top">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {(r.source_channel === 'CLIENT_PORTAL' || r.npd_source_type === 'CLIENT' || Boolean(r.source_inquiry_id)) && (
+                            <span className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-semibold">
+                              Client Portal
+                            </span>
+                          )}
                           <span className="px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700 text-[10px] font-medium">
                             {getReqTypeLabel(r.request_type)}
                           </span>
@@ -1559,7 +1577,28 @@ export const DesignPipelinePanel = ({
                   )}
 
                   {/* Stage Progress Bar (Compact) */}
-                  <div className="p-2.5 rounded-xl bg-neutral-50 border border-neutral-200">
+                  <div className="p-2.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(detailReq.source_channel === 'CLIENT_PORTAL' || detailReq.npd_source_type === 'CLIENT' || Boolean(detailReq.source_inquiry_id)) && (
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-semibold">
+                            Client Portal
+                          </span>
+                        )}
+                        <span className="text-[11px] font-mono text-neutral-700">
+                          Client: <strong>{formatClientLabel(detailReq)}</strong>
+                        </span>
+                      </div>
+                      {detailReq.npd_request_code && detailReq.npd_request_id && (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/manufacturing/npd/${detailReq.npd_request_id}`)}
+                          className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 font-mono text-[11px] font-semibold cursor-pointer"
+                        >
+                          Open NPD {detailReq.npd_request_code}
+                        </button>
+                      )}
+                    </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {[...(detailReq.workflow_stages || []), 'APPROVED'].map((st, idx, arr) => {
                         const isCur = detailReq.current_stage === st;

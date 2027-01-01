@@ -64,6 +64,23 @@ async function runInit() {
       console.error('[Init DB] schema.sql not found at:', schemaPath);
     }
 
+    // 1b. Run SQL Migrations
+    const migrationsDir = path.join(__dirname, 'migrations');
+    if (fs.existsSync(migrationsDir)) {
+      const migrationFiles = fs
+        .readdirSync(migrationsDir)
+        .filter((f) => f.endsWith('.sql'))
+        .sort();
+      for (const file of migrationFiles) {
+        console.log(`[Init DB] Applying migration ${file}...`);
+        const migSql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
+        await client.query(migSql);
+      }
+      if (migrationFiles.length > 0) {
+        console.log(`[Init DB] ✓ Applied ${migrationFiles.length} SQL migration(s).`);
+      }
+    }
+
     // 2. Hash passwords & seed data
     console.log('[Init DB] Generating secure password hashes and seeding data...');
 

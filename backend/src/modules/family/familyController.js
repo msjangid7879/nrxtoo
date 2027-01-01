@@ -102,7 +102,7 @@ export const ensureFamilyTables = async () => {
   familyTablesEnsured = true;
 };
 
-const ensureHrExtendedTables = async () => {
+export const ensureHrExtendedTables = async () => {
   await ensureFamilyTables();
   if (hrExtendedTablesEnsured) return;
 
@@ -288,7 +288,7 @@ const signFamilyToken = (emp) =>
     { expiresIn: '30d' }
   );
 
-const loadShopRoster = async (shopId) => {
+export const loadShopRoster = async (shopId) => {
   await ensureHrExtendedTables();
   const [famRes, usersRes, structRes, shiftRes] = await Promise.all([
     query(
@@ -337,7 +337,7 @@ const loadShopRoster = async (shopId) => {
   return { roster, workforceMix, allFam, allUsers, structByKey, shiftByKey, shopShift };
 };
 
-const getEffectiveShiftForStaff = (shopShift, shiftByKey, staffKey) => {
+export const getEffectiveShiftForStaff = (shopShift, shiftByKey, staffKey) => {
   const override = shiftByKey?.[staffKey];
   if (!override) return shopShift;
   return {

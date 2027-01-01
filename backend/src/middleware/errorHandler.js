@@ -1,7 +1,8 @@
 export const errorHandler = (err, _req, res, _next) => {
   console.error('[Unhandled Error]:', err);
 
-  const statusCode = err?.statusCode || 500;
+  const isMulter = err?.name === 'MulterError';
+  const statusCode = isMulter ? 400 : err?.statusCode || 500;
   const isPgError = Boolean(
     err &&
       typeof err === 'object' &&
@@ -18,6 +19,8 @@ export const errorHandler = (err, _req, res, _next) => {
 
   res.status(statusCode).json({
     success: false,
+    error: err?.message || message,
+    details: err?.details || err?.code || null,
     message,
   });
 };

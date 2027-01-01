@@ -21,9 +21,31 @@ const router = express.Router();
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 15 * 1024 * 1024, // 15MB
+    fileSize: 25 * 1024 * 1024, // 25MB
   },
 });
+
+const handleMultipartUpload = (req, res, next) => {
+  const middleware = upload.fields([
+    { name: 'file', maxCount: 1 },
+    { name: 'files', maxCount: 10 },
+  ]);
+  middleware(req, res, (err) => {
+    if (!err) return next();
+    const isMulter = err?.name === 'MulterError';
+    const status = isMulter ? 400 : Number(err?.statusCode || 400);
+    const msg = err?.message || 'Multipart upload parsing failed.';
+    const details = err?.code || err?.field || 'MULTIPART_PARSE_ERROR';
+    console.error('[Multipart Upload Parse Error]:', err);
+    return res.status(status).json({
+      success: false,
+      error: msg,
+      details,
+      code: details,
+      message: msg,
+    });
+  });
+};
 
 // Public/token-validated raw media streaming (supports <img> tags & direct links)
 router.get('/raw', serveRawFile);
@@ -54,10 +76,7 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'update' },
     { moduleKey: 'production', tabKey: 'bom', action: 'create' },
   ]),
-  upload.fields([
-    { name: 'file', maxCount: 1 },
-    { name: 'files', maxCount: 10 },
-  ]),
+  handleMultipartUpload,
   uploadShopFiles
 );
 router.get('/config', requireTabPermission('files', '__ANY_READ__', 'read'), getFilesConfig);

@@ -20,6 +20,7 @@ import { MastersManagerPanel } from '../../components/MastersManagerPanel.jsx';
 import { AccountMasterPanel } from './AccountMasterPanel.jsx';
 import { DataMigrationCenter } from './DataMigrationCenter.jsx';
 import { UserMasterPermissionsPanel } from './UserMasterPermissionsPanel.jsx';
+import { NpdApprovalMatrixPanel } from './NpdApprovalMatrixPanel.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
 import {
   ALL_BUNDLE_DISCOUNT_PCT,
@@ -41,7 +42,10 @@ export const AdminPanelPage = () => {
 
   useEffect(() => {
     const urlTab = searchParams.get('tab');
-    if (urlTab && ['users', 'permissions', 'masters', 'accounts', 'data-migration', 'modules'].includes(urlTab)) {
+    if (
+      urlTab &&
+      ['users', 'permissions', 'masters', 'accounts', 'data-migration', 'npd_approval_matrix', 'modules'].includes(urlTab)
+    ) {
       setActiveTab(urlTab);
     }
   }, [searchParams]);
@@ -303,6 +307,9 @@ export const AdminPanelPage = () => {
 
         {/* Tab 2.7: Data Import & Export Center (admin?tab=data-migration) */}
         {activeTab === 'data-migration' && <DataMigrationCenter onFeedback={showFeedback} />}
+
+        {/* Tab 2.8: NPD Approval Matrix RBAC Settings (admin?tab=npd_approval_matrix) */}
+        {activeTab === 'npd_approval_matrix' && <NpdApprovalMatrixPanel onFeedback={showFeedback} />}
 
         {/* Tab 3: Module Visibility & Settings */}
         {activeTab === 'modules' && (

@@ -26,6 +26,10 @@ import {
   round3,
 } from '../../utils/approvalMemoUtils.js';
 import { computeDesignPipelineStages, MAX_REFERENCE_IMAGES, normalizeShareVisibilityMode } from '../../utils/designPipeline.js';
+import {
+  isCustomDesignInquiryPayload,
+  routeClientPortalDesignToNpdAndPipeline,
+} from '../manufacturing/npdClientIntake.js';
 import { buildAccountingVouchers } from '../../utils/accountingCalculations.js';
 
 import {
@@ -2416,7 +2420,73 @@ export const createPublicStorefrontInquiry = async (req, res) => {
         resolvedName,
       ]
     );
-    const createdInq = insertRes.rows[0];
+    let createdInq = insertRes.rows[0];
+    let routedNpd = null;
+    let routedDesign = null;
+
+    if (isCustomDesignInquiryPayload(req.body)) {
+      const rawRefs = [
+        ...(Array.isArray(req.body?.reference_images) ? req.body.reference_images : []),
+        ...(reference_image ? [reference_image] : []),
+      ].filter(Boolean);
+
+      try {
+        const routed = await routeClientPortalDesignToNpdAndPipeline({
+          shopId: shop.id,
+          customer: authedRow || (resolvedCustId ? { id: resolvedCustId, full_name: resolvedName } : null),
+          clientName: resolvedName,
+          clientCode: authedRow?.client_code || (resolvedCustId ? `CL-${1000 + Number(resolvedCustId)}` : ''),
+          title: String(subject || '').trim() || `Client Custom Design (${resolvedName})`,
+          brief: String(message).trim(),
+          referenceImages: rawRefs,
+          baseBom: itemMeta?.skuBomId
+            ? { id: itemMeta.skuBomId, sku: itemMeta.sku, category: itemMeta.category }
+            : null,
+          inquiryId: String(createdInq.id),
+          category: itemMeta?.category || req.body?.category || 'Jewellery',
+          metal: req.body?.metal || 'Gold',
+          fineness: req.body?.fineness || '22K (916)',
+          color: req.body?.color || 'Yellow',
+          size: req.body?.size || '',
+          isStoneBased: Boolean(req.body?.is_stone_based),
+          sourceChannel: 'CLIENT_PORTAL',
+          actor: { id: inqActorId || 'client-portal', name: resolvedName },
+        });
+        routedNpd = routed.npd_request;
+        routedDesign = routed.design_request;
+
+        const firstPersistedUrl = routed.persisted_media?.[0]?.file_url || '';
+        if (firstPersistedUrl && firstPersistedUrl !== createdInq.reference_image) {
+          const updInq = await query(
+            `UPDATE storefront_inquiries SET reference_image = $1 WHERE id = $2 RETURNING *`,
+            [firstPersistedUrl, createdInq.id]
+          );
+          if (updInq.rowCount > 0) createdInq = updInq.rows[0];
+        }
+
+        if (routedDesign?.id) {
+          await emitFmsDomainEvent({
+            shopId: shop.id,
+            eventKey: `client-portal-design-${routedDesign.id}`,
+            eventType: 'DESIGN_PIPELINE_CREATED',
+            payload: {
+              module_key: 'inventory',
+              entity_type: 'DESIGN_REQUEST',
+              entity_id: routedDesign.id,
+              entity_ref: routedNpd?.request_code || routedDesign.request_no,
+              category: 'NEW_CLIENT',
+              origin_type: 'CLIENT_PORTAL',
+              title: `Client Portal Custom Design ${routedNpd?.request_code || routedDesign.request_no}`,
+              summary: `${authedRow?.client_code || resolvedName}: ${routedDesign.title}`,
+              deep_link: `/inventory?tab=DESIGN_MASTER&subtab=PIPELINE&req=${encodeURIComponent(routedDesign.id)}`,
+            },
+            actor: { userId: inqActorId || 'client-portal', full_name: resolvedName },
+          }).catch(() => {});
+        }
+      } catch (routeErr) {
+        console.warn('[createPublicStorefrontInquiry NPD Auto-Route Warning]:', routeErr.message);
+      }
+    }
 
     await emitFmsDomainEvent({
       shopId: shop.id,
@@ -2433,12 +2503,19 @@ export const createPublicStorefrontInquiry = async (req, res) => {
         source_catalogue_token: catAttr.source_catalogue_token,
         title: `${catAttr.catalogue_id ? 'Catalogue' : 'Storefront'} Quote / Inquiry #INQ-${createdInq.id}`,
         summary: `${authedRow?.client_code || resolvedName}: ${createdInq.subject || createdInq.message}`,
-        deep_link: '/clients?tab=messages',
+        deep_link: routedDesign?.id
+          ? `/inventory?tab=DESIGN_MASTER&subtab=PIPELINE&req=${encodeURIComponent(routedDesign.id)}`
+          : '/clients?tab=messages',
       },
       actor: { userId: inqActorId || 'guest', full_name: resolvedName },
     }).catch(() => {});
 
-    res.status(201).json({ success: true, inquiry: createdInq });
+    res.status(201).json({
+      success: true,
+      inquiry: createdInq,
+      ...(routedNpd ? { npd_request: routedNpd } : {}),
+      ...(routedDesign ? { design_request: sanitizeDesignRequestForClient(routedDesign) } : {}),
+    });
   } catch (err) {
     console.error('[createPublicStorefrontInquiry Error]:', err);
     res.status(500).json({ success: false, message: 'Failed to submit inquiry', error: err.message });
@@ -3240,19 +3317,7 @@ export const requestClientDesignVariation = async (req, res) => {
       if (bomRes.rowCount > 0) baseBom = bomRes.rows[0];
     }
 
-    const requestType = baseBom ? 'VARIATION' : 'NEW_CLIENT';
     const stoneBased = Boolean(is_stone_based || (Array.isArray(baseBom?.stone_bom) && baseBom.stone_bom.length > 0));
-    const stages = computeDesignPipelineStages({ request_type: requestType, is_stone_based: stoneBased });
-    const initialStage = stages[0];
-
-    const cntRes = await query(
-      `SELECT request_no FROM design_requests WHERE shop_id = $1`,
-      [customer.shop_id]
-    );
-    let seq = 1001;
-    const used = new Set((cntRes.rows || []).map((r) => String(r.request_no || '').toUpperCase()));
-    while (used.has(`DR-${seq}`)) seq += 1;
-    const requestNo = `DR-${seq}`;
 
     const refList = (
       Array.isArray(reference_images) && reference_images.length > 0
@@ -3290,74 +3355,52 @@ export const requestClientDesignVariation = async (req, res) => {
     );
     const inquiryId = inqInsert.rows[0]?.id ? String(inqInsert.rows[0].id) : null;
 
-    const drId = crypto.randomUUID();
-    const drInsert = await query(
-      `INSERT INTO design_requests (
-         id, shop_id, request_no, title, request_type, base_sku_id, base_sku,
-         client_id, client_code, client_name, source_inquiry_id,
-         is_stone_based, workflow_stages, current_stage, status,
-         category, metal, fineness, color, size, target_gross_wt, target_net_wt,
-         design_brief, reference_images, stone_specs,
-         created_by_id, created_by_name, updated_by_id, updated_by_name
-       ) VALUES (
-         $1,$2,$3,$4,$5,$6,$7,
-         $8,$9,$10,$11,
-         $12,$13::jsonb,$14,'IN_PROGRESS',
-         $15,$16,$17,$18,$19,$20,$21,
-         $22,$23::jsonb,$24::jsonb,
-         $25,$26,$25,$26
-       ) RETURNING *`,
-      [
-        drId,
-        customer.shop_id,
-        requestNo,
-        finalTitle,
-        requestType,
-        baseBom?.id || null,
-        baseBom?.sku || cleanSku || null,
-        customer.id,
-        customer.client_code || `CL-${1000 + Number(customer.id)}`,
-        customer.full_name,
-        inquiryId,
-        stoneBased,
-        JSON.stringify(stages),
-        initialStage,
-        baseBom?.category || 'Jewellery',
-        String(metal || baseBom?.metal || 'Gold').trim(),
-        String(fineness || baseBom?.fineness || '22K (916)').trim(),
-        String(color || baseBom?.color || 'Yellow').trim(),
-        String(size || baseBom?.size || '').trim(),
-        Number(baseBom?.gross_wt || 0),
-        Number(baseBom?.net_wt || 0),
-        finalBrief,
-        JSON.stringify(refList),
-        JSON.stringify(Array.isArray(baseBom?.stone_bom) ? baseBom.stone_bom : []),
-        actorId,
-        customer.full_name,
-      ]
-    );
+    const routed = await routeClientPortalDesignToNpdAndPipeline({
+      shopId: customer.shop_id,
+      customer,
+      clientName: customer.full_name,
+      clientCode: customer.client_code || `CL-${1000 + Number(customer.id)}`,
+      title: finalTitle,
+      brief: finalBrief,
+      referenceImages: refList,
+      baseBom,
+      inquiryId,
+      category: baseBom?.category || 'Jewellery',
+      metal: String(metal || baseBom?.metal || 'Gold').trim(),
+      fineness: String(fineness || baseBom?.fineness || '22K (916)').trim(),
+      color: String(color || baseBom?.color || 'Yellow').trim(),
+      size: String(size || baseBom?.size || '').trim(),
+      isStoneBased: stoneBased,
+      sourceChannel: 'CLIENT_PORTAL',
+      actor: { id: actorId, name: customer.full_name },
+    });
+
+    const createdDesign = routed.design_request;
+    const createdNpd = routed.npd_request;
 
     await emitFmsDomainEvent({
       shopId: customer.shop_id,
-      eventKey: `client-design-var-${drId}`,
+      eventKey: `client-design-var-${createdDesign?.id || createdNpd?.id}`,
       eventType: 'DESIGN_PIPELINE_CREATED',
       payload: {
         module_key: 'inventory',
         entity_type: 'DESIGN_REQUEST',
-        entity_id: drId,
-        entity_ref: requestNo,
-        category: requestType,
-        title: `Client Design Variation ${requestNo}`,
+        entity_id: createdDesign?.id || createdNpd?.id,
+        entity_ref: createdNpd?.request_code || createdDesign?.request_no,
+        category: createdDesign?.request_type || 'NEW_CLIENT',
+        origin_type: 'CLIENT_PORTAL',
+        title: `Client Portal Design ${createdNpd?.request_code || createdDesign?.request_no}`,
         summary: `${customer.client_code || customer.full_name}: ${finalTitle}`,
-        deep_link: `/inventory?tab=DESIGN_MASTER&subtab=PIPELINE&req=${encodeURIComponent(drId)}`,
+        deep_link: `/inventory?tab=DESIGN_MASTER&subtab=PIPELINE&req=${encodeURIComponent(createdDesign?.id || createdNpd?.id)}`,
       },
       actor: { userId: actorId, full_name: customer.full_name },
     }).catch(() => {});
 
     res.status(201).json({
       success: true,
-      message: `Variation request ${requestNo} sent directly to the Design Master pipeline.`,
-      design_request: sanitizeDesignRequestForClient(drInsert.rows[0]),
+      message: `Design request ${createdNpd?.request_code || createdDesign?.request_no} sent directly to the Design Master pipeline.`,
+      npd_request: createdNpd,
+      design_request: sanitizeDesignRequestForClient(createdDesign),
     });
   } catch (err) {
     console.error('[requestClientDesignVariation Error]:', err);

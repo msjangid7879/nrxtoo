@@ -16,6 +16,8 @@ import { FamilyPortalPage } from './modules/family/FamilyPortalPage.jsx';
 import { SuperAdminPage } from './modules/superAdmin/SuperAdminPage.jsx';
 import { ChatsModulePage } from './modules/chats/ChatsModulePage.jsx';
 import { ProductionModulePage } from './modules/production/ProductionModulePage.jsx';
+import { NpdListPage } from './modules/manufacturing/NpdListPage.jsx';
+import { NpdWorkspacePage } from './modules/manufacturing/NpdWorkspacePage.jsx';
 import { FilesModulePage } from './modules/files/FilesModulePage.jsx';
 
 // Auth Pages
@@ -194,6 +196,24 @@ export const App = () => {
             element={
               <ProtectedRoute requiredModule="files">
                 <FilesModulePage />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Module 9: Manufacturing & NPD */}
+          <Route
+            path="/manufacturing/npd"
+            element={
+              <ProtectedRoute requiredModule="production">
+                <NpdListPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/manufacturing/npd/:id"
+            element={
+              <ProtectedRoute requiredModule="production">
+                <NpdWorkspacePage />
               </ProtectedRoute>
             }
           />

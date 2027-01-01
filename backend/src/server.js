@@ -38,6 +38,8 @@ import superAdminRoutes from './modules/superAdmin/superAdminRoutes.js';
 import helpTicketsRoutes from './modules/helpTickets/helpTicketsRoutes.js';
 import chatsRoutes from './modules/chats/chatsRoutes.js';
 import productionRoutes from './modules/production/productionRoutes.js';
+import npdRoutes from './modules/manufacturing/npdRoutes.js';
+import { ensureNpdSchema } from './modules/manufacturing/npdSchema.js';
 import ordersRoutes from './modules/orders/ordersRoutes.js';
 import filesRoutes from './modules/files/filesRoutes.js';
 import accountingRoutes from './modules/accounting/accountingRoutes.js';
@@ -46,6 +48,7 @@ import accountsRoutes from './modules/accounts/accountsRoutes.js';
 import dataMigrationRoutes from './modules/dataMigration/dataMigrationRoutes.js';
 import clientsRoutes from './modules/clients/clientsRoutes.js';
 import dashboardRoutes from './modules/dashboard/dashboardRoutes.js';
+import hrBiometricRoutes from './modules/hr/hrBiometricRoutes.js';
 import { ensureCanonicalAccountsSchema } from './modules/accounts/accountsSchema.js';
 import { getPublicSharedCatalogue } from './modules/inventory/designCatalogueController.js';
 import { backfillAllShopsJewellerySkus } from './modules/inventory/skuBomController.js';
@@ -125,6 +128,7 @@ app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/help-tickets', helpTicketsRoutes);
 app.use('/api/chats', chatsRoutes);
 app.use('/api/production', productionRoutes);
+app.use('/api/manufacturing/npd', npdRoutes);
 app.use('/api/orders', ordersRoutes);
 app.use('/api/files', filesRoutes);
 app.use('/api/accounting', accountingRoutes);
@@ -133,6 +137,7 @@ app.use('/api/accounts', accountsRoutes);
 app.use('/api/clients', clientsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/data-migration', dataMigrationRoutes);
+app.use('/api/hr', hrBiometricRoutes);
 app.get('/api/module-pricing', getModulePricing);
 app.get('/api/public/platform-legal', (_req, res) => {
   res.json({
@@ -156,6 +161,7 @@ app.listen(PORT, async () => {
   await testConnection();
   ensureCanonicalAccountsSchema()
     .then(() => ensureAllDomainAuditColumns())
+    .then(() => ensureNpdSchema())
     .catch((err) => console.warn('[Canonical Schema Init Warning]:', err.message));
   backfillAllShopsJewellerySkus().catch((err) =>
     console.warn('[SKU Backfill Warning]:', err.message)

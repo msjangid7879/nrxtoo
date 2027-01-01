@@ -34,7 +34,30 @@ export const ALLOWED_MODULES = [
   'general',
   'platform',
 ];
-export const ALLOWED_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'pdf', '3dm', 'stl', 'obj']);
+export const ALLOWED_EXTENSIONS = new Set([
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+  'gif',
+  'svg',
+  'pdf',
+  'cdr',
+  'ai',
+  'eps',
+  'dxf',
+  'dwg',
+  '3dm',
+  'stl',
+  'obj',
+  'step',
+  'stp',
+  'igs',
+  'iges',
+  'glb',
+  'gltf',
+  'fbx',
+]);
 
 export const getMediaRootDir = () => {
   return path.resolve(process.env.MEDIA_ROOT_DIR || config.uploadDir);
@@ -198,7 +221,22 @@ export const detectDefaultDriverMode = () => {
   ) {
     return 'OBJECT_STORAGE';
   }
-  return 'GCS';
+  if (
+    process.env.GCS_BUCKET ||
+    process.env.GCS_SERVICE_ACCOUNT_JSON ||
+    (process.env.GCS_CLIENT_EMAIL && process.env.GCS_PRIVATE_KEY)
+  ) {
+    return 'GCS';
+  }
+  return 'LOCAL_DEV';
+};
+
+const createStorageError = (message, { statusCode = 400, code = 'STORAGE_ERROR', details = null } = {}) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  err.details = details || message;
+  return err;
 };
 
 export const sanitizeSegment = (value, fallback = 'misc') => {
@@ -232,11 +270,29 @@ export const getMimeTypeFromExt = (extOrPath = '') => {
       return 'image/svg+xml';
     case 'pdf':
       return 'application/pdf';
+    case 'cdr':
+      return 'application/x-cdr';
+    case 'ai':
+    case 'eps':
+      return 'application/postscript';
+    case 'dxf':
+      return 'application/dxf';
+    case 'dwg':
+      return 'application/acad';
     case 'stl':
       return 'model/stl';
     case 'obj':
       return 'model/obj';
+    case 'glb':
+      return 'model/gltf-binary';
+    case 'gltf':
+      return 'model/gltf+json';
     case '3dm':
+    case 'step':
+    case 'stp':
+    case 'igs':
+    case 'iges':
+    case 'fbx':
       return 'application/octet-stream';
     default:
       return 'application/octet-stream';
@@ -965,13 +1021,31 @@ export const saveFileToStorage = async ({
   isPlatformInternal = false,
 }) => {
   if (!shopId && !isPlatformInternal) {
-    throw new Error('shopId is required for multi-tenant file storage.');
+    throw createStorageError('shopId is required for multi-tenant file storage.', {
+      statusCode: 400,
+      code: 'STORAGE_TENANT_REQUIRED',
+    });
   }
-  if (String(originalName).includes('..') || String(entityRef).includes('..')) {
-    throw new Error('Invalid path characters detected.');
+  if (!buffer || !Buffer.isBuffer(buffer)) {
+    throw createStorageError('Uploaded file buffer is empty or invalid.', {
+      statusCode: 400,
+      code: 'STORAGE_EMPTY_BUFFER',
+    });
+  }
+  const safeOriginalName = String(originalName || 'upload.bin');
+  const safeEntityRef = String(entityRef || 'misc');
+  if (safeOriginalName.includes('..') || safeEntityRef.includes('..')) {
+    throw createStorageError('Invalid path characters detected.', {
+      statusCode: 400,
+      code: 'STORAGE_INVALID_PATH',
+    });
   }
 
-  const parsed = path.parse(path.basename(originalName));
+  // Always auto-create local/staging upload directory cleanly
+  const stagingRootDir = getMediaRootDir();
+  fs.mkdirSync(stagingRootDir, { recursive: true });
+
+  const parsed = path.parse(path.basename(safeOriginalName));
   const rawExt = (parsed.ext || '').replace('.', '').toLowerCase();
   const extFromMime = mimeType === 'application/pdf'
     ? 'pdf'
@@ -987,7 +1061,10 @@ export const saveFileToStorage = async ({
   const fileExt = rawExt || extFromMime || 'bin';
 
   if (!ALLOWED_EXTENSIONS.has(fileExt)) {
-    throw new Error(`Unsupported file type ".${fileExt}". Allowed: jpg, jpeg, png, webp, gif, svg, pdf, 3dm, stl, obj.`);
+    throw createStorageError(
+      `Unsupported file type ".${fileExt}". Allowed: ${Array.from(ALLOWED_EXTENSIONS).join(', ')}.`,
+      { statusCode: 400, code: 'STORAGE_UNSUPPORTED_FILE_TYPE' }
+    );
   }
 
   const baseName = sanitizeSegment(parsed.name, 'asset').slice(0, 60);
@@ -997,100 +1074,167 @@ export const saveFileToStorage = async ({
   const relativePath = buildTenantObjectKey({
     shopId,
     module,
-    entityRef,
+    entityRef: safeEntityRef,
     storedName,
     isPlatformInternal,
   });
-  const driverMode = driverConfig.driver_mode || detectDefaultDriverMode();
+  let driverMode = driverConfig.driver_mode || detectDefaultDriverMode();
 
   if (driverMode === 'GOOGLE_DRIVE') {
     const rootFolderId = extractGoogleDriveFolderId(
       driverConfig.gdrive_folder_id || process.env.GOOGLE_DRIVE_FOLDER_ID || ''
     );
-    const creds = resolveGoogleDriveCredentials({
-      credentialsJson: driverConfig.gdrive_credentials_json || '',
-      encryptedShopCredentials: driverConfig.gdrive_credentials_encrypted || '',
-      encryptedPlatformCredentials: driverConfig.platform_gdrive_credentials_encrypted || '',
-    });
+    let creds = null;
+    try {
+      creds = resolveGoogleDriveCredentials({
+        credentialsJson: driverConfig.gdrive_credentials_json || '',
+        encryptedShopCredentials: driverConfig.gdrive_credentials_encrypted || '',
+        encryptedPlatformCredentials: driverConfig.platform_gdrive_credentials_encrypted || '',
+      });
+    } catch (credErr) {
+      throw createStorageError('Google Drive credentials are invalid or corrupted.', {
+        statusCode: 400,
+        code: 'STORAGE_GDRIVE_INVALID_CREDENTIALS',
+        details: credErr.message,
+      });
+    }
     if (!rootFolderId || !creds) {
-      throw new Error('GOOGLE_DRIVE selected, but folder ID or credentials are missing.');
+      throw createStorageError(
+        'Google Drive is selected, but the target Folder ID or OAuth/Service Account credentials are missing.',
+        {
+          statusCode: 400,
+          code: 'STORAGE_GDRIVE_NOT_CONFIGURED',
+          details: !rootFolderId ? 'Missing gdrive_folder_id' : 'Missing Google Drive credentials',
+        }
+      );
     }
-    const fetchImpl = driverConfig.fetchImpl || fetch;
-    const accessToken = await exchangeGoogleDriveAccessToken(creds, fetchImpl);
-    const shopFolderName = formatShopFolder(shopId);
-    const stdSubfolder = mapModuleEntityToStandardSubfolder({ module, entityRef });
-    let targetFolderId = driverConfig.gdrive_folder_map?.[stdSubfolder] || '';
-    if (!targetFolderId) {
-      const shopRoot = await ensureDriveSubfolder({
-        parentId: rootFolderId,
-        folderName: shopFolderName,
+    try {
+      const fetchImpl = driverConfig.fetchImpl || fetch;
+      const accessToken = await exchangeGoogleDriveAccessToken(creds, fetchImpl);
+      const shopFolderName = formatShopFolder(shopId);
+      const stdSubfolder = mapModuleEntityToStandardSubfolder({ module, entityRef: safeEntityRef });
+      let targetFolderId = driverConfig.gdrive_folder_map?.[stdSubfolder] || '';
+      if (!targetFolderId) {
+        const shopRoot = await ensureDriveSubfolder({
+          parentId: rootFolderId,
+          folderName: shopFolderName,
+          accessToken,
+          fetchImpl,
+        });
+        const ensured = await ensureDrivePathChain({
+          rootFolderId: shopRoot.id,
+          pathSegments: stdSubfolder.split('/').filter(Boolean),
+          accessToken,
+          fetchImpl,
+        });
+        targetFolderId = ensured.id;
+      }
+      const uploaded = await uploadBufferToGoogleDrive({
+        folderId: targetFolderId,
+        fileName: storedName,
+        mimeType,
+        buffer,
+        creds,
         accessToken,
         fetchImpl,
       });
-      const ensured = await ensureDrivePathChain({
-        rootFolderId: shopRoot.id,
-        pathSegments: stdSubfolder.split('/').filter(Boolean),
-        accessToken,
-        fetchImpl,
-      });
-      targetFolderId = ensured.id;
+      const publicBase = (driverConfig.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '').replace(/\/+$/, '');
+      const rawRoute = `/api/files/raw?path=${encodeURIComponent(relativePath)}`;
+      return {
+        relativePath,
+        objectKey: uploaded.id,
+        bucketName: targetFolderId,
+        publicUrl: publicBase ? `${publicBase}${rawRoute}` : rawRoute,
+        storedName,
+        fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
+        sizeBytes: buffer.length,
+        storageDriver: 'GOOGLE_DRIVE',
+      };
+    } catch (driveErr) {
+      const msg = String(driveErr?.message || 'Google Drive upload failed');
+      const isAuthErr = /invalid_grant|unauthorized|token|oauth|401|403|permission|credentials/i.test(msg);
+      throw createStorageError(
+        isAuthErr
+          ? `Google Drive authentication failed or token expired: ${msg}`
+          : `Google Drive upload failed: ${msg}`,
+        {
+          statusCode: isAuthErr ? 401 : 502,
+          code: isAuthErr ? 'STORAGE_GDRIVE_AUTH_FAILED' : 'STORAGE_GDRIVE_UPLOAD_FAILED',
+          details: msg,
+        }
+      );
     }
-    const uploaded = await uploadBufferToGoogleDrive({
-      folderId: targetFolderId,
-      fileName: storedName,
-      mimeType,
-      buffer,
-      creds,
-      accessToken,
-      fetchImpl,
-    });
-    const publicBase = (driverConfig.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '').replace(/\/+$/, '');
-    const rawRoute = `/api/files/raw?path=${encodeURIComponent(relativePath)}`;
-    return {
-      relativePath,
-      objectKey: uploaded.id,
-      bucketName: targetFolderId,
-      publicUrl: publicBase ? `${publicBase}${rawRoute}` : rawRoute,
-      storedName,
-      fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
-      sizeBytes: buffer.length,
-      storageDriver: 'GOOGLE_DRIVE',
-    };
   }
 
   if (driverMode === 'GCS') {
     const bucket = driverConfig.gcs_bucket || process.env.GCS_BUCKET;
-    if (!bucket) {
-      throw new Error('GCS selected, but GCS bucket name is missing.');
+    let gcsCreds = null;
+    try {
+      gcsCreds = resolveGcsCredentials({
+        credentialsJson: driverConfig.gcs_credentials_json || '',
+        encryptedShopCredentials:
+          driverConfig.gcs_credentials_encrypted || driverConfig.encryptedShopCredentials || '',
+        encryptedPlatformCredentials:
+          driverConfig.platform_gcs_credentials_encrypted || driverConfig.encryptedPlatformCredentials || '',
+        projectIdOverride: driverConfig.gcs_project_id || '',
+      });
+    } catch (gcsCredErr) {
+      throw createStorageError('GCS service account credentials are invalid.', {
+        statusCode: 400,
+        code: 'STORAGE_GCS_INVALID_CREDENTIALS',
+        details: gcsCredErr.message,
+      });
     }
-    const gcsCreds = resolveGcsCredentials({
-      credentialsJson: driverConfig.gcs_credentials_json || '',
-      encryptedShopCredentials:
-        driverConfig.gcs_credentials_encrypted || driverConfig.encryptedShopCredentials || '',
-      encryptedPlatformCredentials:
-        driverConfig.platform_gcs_credentials_encrypted || driverConfig.encryptedPlatformCredentials || '',
-      projectIdOverride: driverConfig.gcs_project_id || '',
-    });
-    await putObjectGcs({
-      bucket,
-      objectKey: relativePath,
-      buffer,
-      mimeType,
-      gcsCreds,
-      storageClient: driverConfig.storageClient || null,
-    });
-    const publicBase = (driverConfig.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '').replace(/\/+$/, '');
-    const rawRoute = `/api/files/raw?path=${encodeURIComponent(relativePath)}`;
-    return {
-      relativePath,
-      objectKey: relativePath,
-      bucketName: bucket,
-      publicUrl: publicBase ? `${publicBase}${rawRoute}` : rawRoute,
-      storedName,
-      fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
-      sizeBytes: buffer.length,
-      storageDriver: 'GCS',
-    };
+
+    if (!bucket || (!gcsCreds && !driverConfig.storageClient)) {
+      if (!driverConfig.has_explicit_gcs_config) {
+        // Fallback cleanly to local disk staging volume when GCS is unconfigured in dev/default
+        driverMode = 'LOCAL_DEV';
+      } else {
+        throw createStorageError(
+          !bucket
+            ? 'GCS storage is active, but the GCS bucket name is missing.'
+            : 'GCS storage is active, but service account credentials are missing.',
+          {
+            statusCode: 400,
+            code: 'STORAGE_GCS_NOT_CONFIGURED',
+            details: !bucket ? 'Missing gcs_bucket' : 'Missing GCS service account credentials',
+          }
+        );
+      }
+    }
+
+    if (driverMode === 'GCS') {
+      try {
+        await putObjectGcs({
+          bucket,
+          objectKey: relativePath,
+          buffer,
+          mimeType,
+          gcsCreds,
+          storageClient: driverConfig.storageClient || null,
+        });
+        const publicBase = (driverConfig.public_base_url || process.env.PUBLIC_MEDIA_BASE_URL || '').replace(/\/+$/, '');
+        const rawRoute = `/api/files/raw?path=${encodeURIComponent(relativePath)}`;
+        return {
+          relativePath,
+          objectKey: relativePath,
+          bucketName: bucket,
+          publicUrl: publicBase ? `${publicBase}${rawRoute}` : rawRoute,
+          storedName,
+          fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
+          sizeBytes: buffer.length,
+          storageDriver: 'GCS',
+        };
+      } catch (gcsErr) {
+        const msg = String(gcsErr?.message || 'GCS upload failed');
+        throw createStorageError(`GCS upload failed: ${msg}`, {
+          statusCode: 502,
+          code: 'STORAGE_GCS_UPLOAD_FAILED',
+          details: msg,
+        });
+      }
+    }
   }
 
   if (driverMode === 'OBJECT_STORAGE') {
@@ -1101,35 +1245,45 @@ export const saveFileToStorage = async ({
     const secretKey = process.env.S3_SECRET_ACCESS_KEY;
 
     if (!endpoint || !bucket || !accessKey || !secretKey) {
-      throw new Error('OBJECT_STORAGE selected, but S3/R2 environment credentials are missing.');
+      throw createStorageError('OBJECT_STORAGE selected, but S3/R2 endpoint or credentials are incomplete.', {
+        statusCode: 400,
+        code: 'STORAGE_S3_NOT_CONFIGURED',
+      });
     }
 
-    await putObjectS3Compat({
-      endpoint,
-      bucket,
-      region,
-      accessKey,
-      secretKey,
-      objectKey: relativePath,
-      buffer,
-      mimeType,
-    });
+    try {
+      await putObjectS3Compat({
+        endpoint,
+        bucket,
+        region,
+        accessKey,
+        secretKey,
+        objectKey: relativePath,
+        buffer,
+        mimeType,
+      });
 
-    const publicBase = (driverConfig.s3_public_base_url || process.env.S3_PUBLIC_BASE_URL || `${endpoint.replace(/\/+$/, '')}/${bucket}`).replace(/\/+$/, '');
-    return {
-      relativePath,
-      objectKey: relativePath,
-      bucketName: bucket,
-      publicUrl: `${publicBase}/${relativePath}`,
-      storedName,
-      fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
-      sizeBytes: buffer.length,
-      storageDriver: 'OBJECT_STORAGE',
-    };
+      const publicBase = (driverConfig.s3_public_base_url || process.env.S3_PUBLIC_BASE_URL || `${endpoint.replace(/\/+$/, '')}/${bucket}`).replace(/\/+$/, '');
+      return {
+        relativePath,
+        objectKey: relativePath,
+        bucketName: bucket,
+        publicUrl: `${publicBase}/${relativePath}`,
+        storedName,
+        fileExt: fileExt === 'jpeg' ? 'jpg' : fileExt,
+        sizeBytes: buffer.length,
+        storageDriver: 'OBJECT_STORAGE',
+      };
+    } catch (s3Err) {
+      throw createStorageError(`Object storage upload failed: ${s3Err.message}`, {
+        statusCode: 502,
+        code: 'STORAGE_S3_UPLOAD_FAILED',
+        details: s3Err.message,
+      });
+    }
   }
 
-  const rootDir = getMediaRootDir();
-  const targetPath = assertSafeRelativePath(rootDir, relativePath);
+  const targetPath = assertSafeRelativePath(stagingRootDir, relativePath);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   fs.writeFileSync(targetPath, buffer);
 

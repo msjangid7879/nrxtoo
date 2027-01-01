@@ -14,9 +14,14 @@ import {
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 
 let automationSchemaReady = false;
+let automationSchemaPromise = null;
 
 export const ensureFmsAutomationTables = async () => {
   if (automationSchemaReady) return;
+  if (automationSchemaPromise) return automationSchemaPromise;
+
+  automationSchemaPromise = (async () => {
+    try {
 
   await query(`
     CREATE TABLE IF NOT EXISTS fms_automation_rules (
@@ -112,6 +117,38 @@ export const ensureFmsAutomationTables = async () => {
     )
   `);
 
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS rule_id VARCHAR(64) DEFAULT ''`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS event_id VARCHAR(64) DEFAULT ''`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS target_roles JSONB NOT NULL DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS target_user_ids JSONB NOT NULL DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS deep_link VARCHAR(255) DEFAULT '/fms'`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS ref_tag VARCHAR(120) DEFAULT ''`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS severity VARCHAR(30) DEFAULT 'INFO'`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS read_by_user_ids JSONB NOT NULL DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS chat_room_id VARCHAR(64) DEFAULT ''`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS chat_message_id VARCHAR(64) DEFAULT ''`);
+  await query(`ALTER TABLE fms_notifications ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP`);
+
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS rule_id VARCHAR(64) DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS event_id VARCHAR(64) DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS entity_ref VARCHAR(150) DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS summary TEXT DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS deep_link VARCHAR(255) DEFAULT '/fms'`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS gate_type VARCHAR(30) NOT NULL DEFAULT 'APPROVAL'`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS approver_roles JSONB NOT NULL DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS approver_user_ids JSONB NOT NULL DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS assigned_to_id VARCHAR(80) DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS assigned_to_name VARCHAR(150) DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS assigned_role VARCHAR(80) DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS sla_due_at TIMESTAMP WITH TIME ZONE`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS pending_action_payload JSONB NOT NULL DEFAULT '{}'::jsonb`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS status VARCHAR(30) NOT NULL DEFAULT 'PENDING'`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS decision_remarks TEXT DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS decided_by_id VARCHAR(80) DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS decided_by_name VARCHAR(150) DEFAULT ''`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS decided_at TIMESTAMP WITH TIME ZONE`);
+  await query(`ALTER TABLE fms_approval_gates ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP`);
+
   await query(`CREATE INDEX IF NOT EXISTS idx_fms_rules_shop_ev ON fms_automation_rules (shop_id, event_type)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_fms_notif_shop_date ON fms_notifications (shop_id, created_at DESC)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_fms_gate_shop_status ON fms_approval_gates (shop_id, status, created_at DESC)`);
@@ -120,7 +157,7 @@ export const ensureFmsAutomationTables = async () => {
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_fms_gate_unique_pending
      ON fms_approval_gates (shop_id, event_type, entity_id, gate_type)
      WHERE status = 'PENDING'`
-  );
+  ).catch(() => {});
 
   await ensureAuditColumnsForTables([
     'fms_automation_rules',
@@ -136,6 +173,12 @@ export const ensureFmsAutomationTables = async () => {
   ]);
 
   automationSchemaReady = true;
+    } finally {
+      automationSchemaPromise = null;
+    }
+  })();
+
+  return automationSchemaPromise;
 };
 
 /**
@@ -682,8 +725,19 @@ export const deleteAutomationRule = async (req, res) => {
 
 export const getWorkspaceAlerts = async (req, res) => {
   try {
+    const shopId = req.shopId || req.user?.shopId || null;
+    if (!shopId) {
+      return res.json({
+        success: true,
+        notifications: [],
+        approvals: [],
+        unread_count: 0,
+        pending_approvals_count: 0,
+        pending_assignments_count: 0,
+      });
+    }
+
     await ensureFmsAutomationTables();
-    const shopId = req.shopId;
     const user = req.user || {};
     const userId = String(user.userId || user.user_id || user.id || '');
     const userRole = String(user.role || '').toUpperCase();
@@ -698,18 +752,25 @@ export const getWorkspaceAlerts = async (req, res) => {
          ORDER BY created_at DESC
          LIMIT 60`,
         [shopId]
-      ),
+      ).catch((err) => {
+        console.warn('[getWorkspaceAlerts fms_notifications fallback]:', err.message);
+        return { rows: [] };
+      }),
       query(
         `SELECT * FROM fms_approval_gates
          WHERE shop_id = $1
          ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, created_at DESC
          LIMIT 80`,
         [shopId]
-      ),
+      ).catch((err) => {
+        console.warn('[getWorkspaceAlerts fms_approval_gates fallback]:', err.message);
+        return { rows: [] };
+      }),
     ]);
 
     const notifications = (notifRes.rows || [])
       .filter((n) => {
+        if (!n) return false;
         if (isAdminOrDirector) return true;
         const tRoles = normalizeStringArray(n.target_roles).map((r) => r.toUpperCase());
         const tUsers = normalizeStringArray(n.target_user_ids);
@@ -728,10 +789,12 @@ export const getWorkspaceAlerts = async (req, res) => {
         };
       });
 
-    const approvals = (gatesRes.rows || []).map((g) => ({
-      ...g,
-      can_decide: g.status === 'PENDING' && canUserDecideApproval({ user, approval: g }),
-    }));
+    const approvals = (gatesRes.rows || [])
+      .filter(Boolean)
+      .map((g) => ({
+        ...g,
+        can_decide: g.status === 'PENDING' && canUserDecideApproval({ user, approval: g }),
+      }));
 
     const unread_count = notifications.filter((n) => !n.is_read).length;
     const pending_approvals_count = approvals.filter((g) => g.status === 'PENDING' && g.gate_type === 'APPROVAL').length;
@@ -747,7 +810,12 @@ export const getWorkspaceAlerts = async (req, res) => {
     });
   } catch (err) {
     console.error('[getWorkspaceAlerts Error]:', err);
-    res.status(500).json({ success: false, message: 'Failed to load alerts & approvals', error: err.message });
+    res.status(500).json({
+      success: false,
+      error: err.message || 'Failed to load alerts & approvals',
+      details: err.code || null,
+      message: 'Failed to load alerts & approvals',
+    });
   }
 };
 

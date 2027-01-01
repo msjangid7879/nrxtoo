@@ -43,6 +43,7 @@ import {
   Zap,
   BellRing,
   ArrowUpDown,
+  Fingerprint,
 } from 'lucide-react';
 
 const resolveInventoryCategoryIcon = (typeObj) => {
@@ -85,6 +86,7 @@ export const getInventoryNavItems = ({ enabledTypes = [], items = [], hasProduct
 export const MODULE_NAV_CONFIG = {
   production: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'npd', label: 'Manufacturing & NPD', icon: Sparkles },
     { id: 'floor', label: 'Jewellery Production', icon: Play },
     { id: 'job_status', label: 'Job Status', icon: Activity },
     { id: 'costing', label: 'Costing', icon: Calculator },
@@ -105,6 +107,7 @@ export const MODULE_NAV_CONFIG = {
   hr: [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'attendance', label: 'Attendance', icon: Clock },
+    { id: 'biometric', label: 'Biometric', icon: Fingerprint },
     { id: 'leave', label: 'Leave Requests', icon: Calendar },
     { id: 'gatepass', label: 'Gate Passes', icon: BadgeCheck },
     { id: 'salary', label: 'Payroll Summary', icon: Wallet },
@@ -149,6 +152,7 @@ export const MODULE_NAV_CONFIG = {
     { id: 'masters', label: 'Masters Registry', icon: Database },
     { id: 'accounts', label: 'Account Master', icon: BookUser },
     { id: 'data-migration', label: 'Data Import & Export', icon: ArrowUpDown },
+    { id: 'npd_approval_matrix', label: 'NPD Approval Matrix', icon: GitBranch },
     { id: 'modules', label: 'Module Visibility', icon: ShieldCheck },
   ],
   files: [

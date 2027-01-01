@@ -12,6 +12,8 @@ import { ensureChatTables } from '../chats/chatsController.js';
 import { emitFmsDomainEvent, ensureFmsAutomationTables } from '../fms/fmsAutomationService.js';
 import { ensureStorefrontCustomerTables } from '../storefront/storefrontCustomerController.js';
 import { ensureSkuBomTables } from './skuBomController.js';
+import { ensureNpdSchema } from '../manufacturing/npdSchema.js';
+import { routeClientPortalDesignToNpdAndPipeline } from '../manufacturing/npdClientIntake.js';
 
 let designRequestsEnsured = false;
 let designRequestsEnsurePromise = null;
@@ -64,6 +66,7 @@ export const ensureDesignRequestTables = async () => {
     await ensureStorefrontCustomerTables();
     await ensureFmsAutomationTables();
     await ensureChatTables();
+    await ensureNpdSchema();
 
     await query(`
       CREATE TABLE IF NOT EXISTS design_requests (
@@ -141,6 +144,11 @@ export const ensureDesignRequestTables = async () => {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
+
+    // Ensure source_channel + npd_request linkage columns exist on design_requests
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS source_channel VARCHAR(40) DEFAULT 'INTERNAL'`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS npd_request_id VARCHAR(36)`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS npd_request_code VARCHAR(40)`);
 
     // Idempotent column + null-backfill migration BEFORE creating indexes on audit columns
     for (const tbl of ['design_requests', 'design_request_history']) {
@@ -430,27 +438,130 @@ export const listDesignRequests = async (req, res) => {
     const rowsRes = await query(
       `SELECT dr.*,
               sc.client_code AS joined_client_code,
-              sc.account_name AS joined_client_name
+              sc.account_name AS joined_client_name,
+              npd.request_code AS joined_npd_code,
+              npd.status AS npd_status,
+              npd.current_stage AS npd_stage,
+              npd.source_type AS npd_source_type
        FROM design_requests dr
        LEFT JOIN shop_accounts sc
          ON sc.client_id = dr.client_id AND sc.shop_id = dr.shop_id
+       LEFT JOIN npd_requests npd
+         ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
        WHERE dr.shop_id = $1
        ORDER BY COALESCE(dr.updated_at, dr.created_at) DESC, dr.created_at DESC`,
       [req.shopId]
     );
 
+    const unlinkedNpdRes = await query(
+      `SELECT n.*,
+              sc.client_id AS joined_client_id,
+              sc.client_code AS joined_client_code,
+              sc.account_name AS joined_client_name,
+              COALESCE(
+                (SELECT jsonb_agg(rm.file_url ORDER BY rm.version_no ASC)
+                 FROM npd_request_media rm
+                 WHERE rm.request_id = n.id AND rm.kind = 'REFERENCE'),
+                '[]'::jsonb
+              ) AS ref_urls,
+              COALESCE(
+                (SELECT jsonb_agg(rm.file_url ORDER BY rm.version_no ASC)
+                 FROM npd_request_media rm
+                 WHERE rm.request_id = n.id AND rm.kind = 'RENDER'),
+                '[]'::jsonb
+              ) AS render_urls
+       FROM npd_requests n
+       LEFT JOIN shop_accounts sc
+         ON sc.shop_id = n.tenant_id
+        AND n.client_code <> ''
+        AND UPPER(COALESCE(sc.client_code, '')) = UPPER(n.client_code)
+       WHERE n.tenant_id = $1
+         AND NOT EXISTS (
+           SELECT 1 FROM design_requests dr
+           WHERE dr.shop_id = n.tenant_id AND dr.npd_request_id = n.id
+         )
+       ORDER BY n.created_at DESC`,
+      [req.shopId]
+    ).catch(() => ({ rows: [] }));
+
     const search = String(q || '').trim().toLowerCase();
-    const requests = (rowsRes.rows || [])
-      .map((r) =>
-        formatRequestForResponse(
-          {
-            ...r,
-            client_code: r.joined_client_code || r.client_code || null,
-            client_name: r.joined_client_name || r.client_name || null,
-          },
-          canSeeNames
-        )
+    const fromDesignRequests = (rowsRes.rows || []).map((r) =>
+      formatRequestForResponse(
+        {
+          ...r,
+          client_code: r.joined_client_code || r.client_code || null,
+          client_name: r.joined_client_name || r.client_name || null,
+          npd_request_code: r.joined_npd_code || r.npd_request_code || null,
+          source_channel:
+            r.source_channel ||
+            (r.npd_source_type === 'CLIENT' || r.source_inquiry_id ? 'CLIENT_PORTAL' : 'INTERNAL'),
+        },
+        canSeeNames
       )
+    );
+
+    const fromUnlinkedNpd = (unlinkedNpdRes.rows || []).map((n) => {
+      const stageMapped =
+        n.current_stage === 'COMPLETED' || n.status === 'APPROVED'
+          ? 'APPROVED'
+          : n.current_stage === 'CAD'
+            ? n.status === 'PENDING_CAD'
+              ? 'APPROVAL'
+              : 'CAD_DEPT'
+            : n.current_stage === 'STONE'
+              ? 'STONE_DEPT'
+              : 'DESIGNER';
+      return formatRequestForResponse(
+        {
+          id: n.id,
+          shop_id: n.tenant_id,
+          request_no: n.request_code,
+          npd_request_id: n.id,
+          npd_request_code: n.request_code,
+          npd_status: n.status,
+          npd_stage: n.current_stage,
+          npd_source_type: n.source_type,
+          source_channel: n.source_type === 'CLIENT' ? 'CLIENT_PORTAL' : 'INTERNAL',
+          title: n.title,
+          request_type: n.source_type === 'CLIENT' ? 'NEW_CLIENT' : 'NEW_INTERNAL',
+          base_sku_id: n.linked_sku_id || null,
+          base_sku: null,
+          client_id: n.joined_client_id || null,
+          client_code: n.joined_client_code || n.client_code || null,
+          client_name: n.joined_client_name || n.created_by_name || n.client_code || null,
+          is_stone_based: n.cad_flow_mode === 'STONE_FIRST',
+          workflow_stages:
+            n.cad_flow_mode === 'STONE_FIRST'
+              ? ['DESIGNER', 'STONE_DEPT', 'CAD_DEPT', 'APPROVAL']
+              : ['DESIGNER', 'CAD_DEPT', 'APPROVAL'],
+          current_stage: stageMapped,
+          status: n.status === 'CHANGES_REQUESTED' ? 'REWORK' : n.status,
+          category: n.category || 'Jewellery',
+          metal: n.metal_type || 'Gold',
+          fineness: n.purity || '22K (916)',
+          color: 'Yellow',
+          size: '',
+          target_gross_wt: 0,
+          target_net_wt: 0,
+          design_brief: n.description || n.design_notes || '',
+          reference_images: Array.isArray(n.ref_urls) ? n.ref_urls : [],
+          render_images: Array.isArray(n.render_urls) ? n.render_urls : [],
+          stone_specs: [],
+          cad_files: [],
+          rework_count: 0,
+          created_by_id: n.created_by_id,
+          created_by_name: n.created_by_name,
+          created_at: n.created_at,
+          updated_by_id: n.updated_by_id,
+          updated_by_name: n.updated_by_name,
+          updated_at: n.updated_at,
+        },
+        canSeeNames
+      );
+    });
+
+    const requests = [...fromDesignRequests, ...fromUnlinkedNpd]
+      .sort((a, b) => new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at))
       .filter((r) => {
         if (stage && stage !== 'ALL') {
           if (stage === 'REWORK') {
@@ -465,6 +576,7 @@ export const listDesignRequests = async (req, res) => {
         if (search) {
           const hay = [
             r.request_no,
+            r.npd_request_code,
             r.title,
             r.base_sku,
             r.resulting_sku,
@@ -526,15 +638,85 @@ export const getDesignRequestDetail = async (req, res) => {
     const { id } = req.params;
 
     const reqRes = await query(
-      `SELECT dr.*, sc.client_code AS joined_client_code, sc.account_name AS joined_client_name
+      `SELECT dr.*, sc.client_code AS joined_client_code, sc.account_name AS joined_client_name,
+              npd.request_code AS joined_npd_code, npd.status AS npd_status, npd.current_stage AS npd_stage, npd.source_type AS npd_source_type
        FROM design_requests dr
        LEFT JOIN shop_accounts sc ON sc.client_id = dr.client_id AND sc.shop_id = dr.shop_id
+       LEFT JOIN npd_requests npd ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
        WHERE dr.id = $1 AND dr.shop_id = $2
        LIMIT 1`,
       [id, req.shopId]
     );
     if (reqRes.rowCount === 0) {
-      return res.status(404).json({ success: false, message: 'Design request not found.' });
+      // Fallback: allow opening an unlinked npd_requests row directly inside Design Pipeline
+      const npdRes = await query(
+        `SELECT n.*, sc.client_id AS joined_client_id, sc.client_code AS joined_client_code, sc.account_name AS joined_client_name
+         FROM npd_requests n
+         LEFT JOIN shop_accounts sc ON sc.shop_id = n.tenant_id AND n.client_code <> '' AND UPPER(COALESCE(sc.client_code, '')) = UPPER(n.client_code)
+         WHERE n.id = $1 AND n.tenant_id = $2
+         LIMIT 1`,
+        [id, req.shopId]
+      );
+      if (npdRes.rowCount === 0) {
+        return res.status(404).json({ success: false, message: 'Design request not found.' });
+      }
+      const n = npdRes.rows[0];
+      const medRes = await query(
+        `SELECT * FROM npd_request_media WHERE request_id = $1 AND tenant_id = $2 ORDER BY version_no ASC`,
+        [n.id, req.shopId]
+      );
+      const refUrls = (medRes.rows || []).filter((m) => m.kind === 'REFERENCE').map((m) => m.file_url);
+      const renderUrls = (medRes.rows || []).filter((m) => m.kind === 'RENDER').map((m) => m.file_url);
+      const cadFiles = (medRes.rows || [])
+        .filter((m) => m.kind === 'CAD_3D' || m.kind === 'COREL_SOURCE')
+        .map((m) => ({ id: m.id, url: m.file_url, file_name: m.file_name || m.kind }));
+
+      return res.json({
+        success: true,
+        request: formatRequestForResponse(
+          {
+            id: n.id,
+            shop_id: n.tenant_id,
+            request_no: n.request_code,
+            npd_request_id: n.id,
+            npd_request_code: n.request_code,
+            npd_status: n.status,
+            npd_stage: n.current_stage,
+            npd_source_type: n.source_type,
+            source_channel: n.source_type === 'CLIENT' ? 'CLIENT_PORTAL' : 'INTERNAL',
+            title: n.title,
+            request_type: n.source_type === 'CLIENT' ? 'NEW_CLIENT' : 'NEW_INTERNAL',
+            client_id: n.joined_client_id || null,
+            client_code: n.joined_client_code || n.client_code || null,
+            client_name: n.joined_client_name || n.created_by_name || n.client_code || null,
+            is_stone_based: n.cad_flow_mode === 'STONE_FIRST',
+            workflow_stages:
+              n.cad_flow_mode === 'STONE_FIRST'
+                ? ['DESIGNER', 'STONE_DEPT', 'CAD_DEPT', 'APPROVAL']
+                : ['DESIGNER', 'CAD_DEPT', 'APPROVAL'],
+            current_stage: n.current_stage === 'COMPLETED' ? 'APPROVED' : 'DESIGNER',
+            status: n.status,
+            category: n.category || 'Jewellery',
+            metal: n.metal_type || 'Gold',
+            fineness: n.purity || '22K (916)',
+            design_brief: n.description || n.design_notes || '',
+            reference_images: refUrls,
+            render_images: renderUrls,
+            cad_files: cadFiles,
+            stone_specs: [],
+            rework_count: 0,
+            created_by_id: n.created_by_id,
+            created_by_name: n.created_by_name,
+            created_at: n.created_at,
+            updated_by_id: n.updated_by_id,
+            updated_by_name: n.updated_by_name,
+            updated_at: n.updated_at,
+          },
+          canSeeNames
+        ),
+        history: [],
+        can_view_names: canSeeNames,
+      });
     }
 
     const histRes = await query(
@@ -552,6 +734,10 @@ export const getDesignRequestDetail = async (req, res) => {
           ...row,
           client_code: row.joined_client_code || row.client_code || null,
           client_name: row.joined_client_name || row.client_name || null,
+          npd_request_code: row.joined_npd_code || row.npd_request_code || null,
+          source_channel:
+            row.source_channel ||
+            (row.npd_source_type === 'CLIENT' || row.source_inquiry_id ? 'CLIENT_PORTAL' : 'INTERNAL'),
         },
         canSeeNames
       ),
@@ -647,21 +833,25 @@ export const createDesignRequest = async (req, res) => {
         : baseBom?.stone_bom || []
     );
 
+    const sourceChannel =
+      String(b.source_channel || '').trim().toUpperCase() ||
+      (b.source_inquiry_id || requestType === 'NEW_CLIENT' ? 'CLIENT_PORTAL' : 'INTERNAL');
+
     const ins = await query(
       `INSERT INTO design_requests (
          id, shop_id, request_no, title, request_type, base_sku_id, base_sku,
-         client_id, client_code, client_name, source_inquiry_id,
+         client_id, client_code, client_name, source_inquiry_id, source_channel,
          is_stone_based, workflow_stages, current_stage, status,
          category, metal, fineness, color, size, target_gross_wt, target_net_wt,
          design_brief, reference_images, stone_specs,
          created_by_id, created_by_name, updated_by_id, updated_by_name
        ) VALUES (
          $1,$2,$3,$4,$5,$6,$7,
-         $8,$9,$10,$11,
-         $12,$13::jsonb,$14,'IN_PROGRESS',
-         $15,$16,$17,$18,$19,$20,$21,
-         $22,$23::jsonb,$24::jsonb,
-         $25,$26,$25,$26
+         $8,$9,$10,$11,$12,
+         $13,$14::jsonb,$15,'IN_PROGRESS',
+         $16,$17,$18,$19,$20,$21,$22,
+         $23,$24::jsonb,$25::jsonb,
+         $26,$27,$26,$27
        )
        RETURNING *`,
       [
@@ -676,6 +866,7 @@ export const createDesignRequest = async (req, res) => {
         clientCode,
         clientName,
         b.source_inquiry_id ? String(b.source_inquiry_id).trim() : null,
+        sourceChannel,
         isStoneBased,
         JSON.stringify(stages),
         initialStage,
@@ -694,7 +885,41 @@ export const createDesignRequest = async (req, res) => {
       ]
     );
 
-    const createdRow = ins.rows[0];
+    let createdRow = ins.rows[0];
+    if (requestType === 'NEW_CLIENT' || sourceChannel === 'CLIENT_PORTAL' || clientId || clientCode) {
+      try {
+        const syncedNpd = await routeClientPortalDesignToNpdAndPipeline({
+          shopId: req.shopId,
+          customer: clientId ? { id: clientId, client_code: clientCode, full_name: clientName } : null,
+          clientName: clientName || clientCode || actor.name || 'Client',
+          clientCode: clientCode || '',
+          title: cleanTitle,
+          brief: String(b.design_brief || '').trim(),
+          referenceImages: refImages,
+          baseBom,
+          inquiryId: b.source_inquiry_id || null,
+          category: createdRow.category,
+          metal: createdRow.metal,
+          fineness: createdRow.fineness,
+          color: createdRow.color,
+          size: createdRow.size,
+          isStoneBased,
+          sourceChannel,
+          createDesignPipelineRow: false,
+          existingDesignRequestId: createdRow.id,
+          actor,
+        });
+        if (syncedNpd?.npd_request) {
+          createdRow = {
+            ...createdRow,
+            npd_request_id: syncedNpd.npd_request.id,
+            npd_request_code: syncedNpd.npd_request.request_code,
+          };
+        }
+      } catch (npdSyncErr) {
+        console.warn('[createDesignRequest NPD sync warning]:', npdSyncErr.message);
+      }
+    }
     const stageLabel = DESIGN_STAGE_META[initialStage]?.label || initialStage;
 
     await recordHistory({
