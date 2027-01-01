@@ -89,6 +89,10 @@ export const ALL_AUDIT_DOMAIN_TABLES = [
   'users',
   'shop_role_permission_templates',
   'shop_permission_audit_logs',
+
+  // Dashboard My Work
+  'my_work_tasks',
+  'my_work_audit_logs',
 ];
 
 const ensuredAuditTables = new Set();

@@ -1,3 +1,5 @@
+export { formatWeight } from './designMasterHelpers.js';
+
 export const MAX_REFERENCE_IMAGES = 3;
 
 export const DESIGN_REQUEST_TYPES = [

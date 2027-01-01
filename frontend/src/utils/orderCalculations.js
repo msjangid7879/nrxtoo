@@ -65,6 +65,36 @@ export const computeStoneBreakdownTotals = (stoneBom = []) => {
   };
 };
 
+export const computeComponentLineAmt = (row = {}) => {
+  if (row?.amount !== undefined && row?.amount !== '') {
+    return round2(Number(row.amount || 0));
+  }
+  const qty = Number(row?.qty ?? row?.pcs ?? 1);
+  const wt = Number(row?.wt ?? row?.weight ?? 0);
+  const lossPct = Math.max(0, Number(row?.loss_pct || 0));
+  const applyLoss = Boolean(row?.apply_loss_to_amt ?? row?.loss_on_amt);
+  const rate = Number(row?.rate || 0);
+  const rawIn = String(row?.rate_in ?? row?.basis ?? '').toUpperCase().trim();
+  const rateIn =
+    rawIn === 'WEIGHT_G' || rawIn === 'WT' || rawIn === 'G' || rawIn === 'GMS'
+      ? 'WEIGHT_G'
+      : rawIn === 'FLAT' || rawIn === 'FIXED'
+        ? 'FLAT'
+        : rawIn === 'PER_PC' || rawIn === 'PCS'
+          ? 'PER_PC'
+          : 'PER_PC';
+
+  let baseAmt = 0;
+  if (rateIn === 'WEIGHT_G') {
+    baseAmt = wt * rate;
+  } else if (rateIn === 'FLAT') {
+    baseAmt = rate;
+  } else {
+    baseAmt = qty * rate;
+  }
+  return round2(applyLoss && lossPct > 0 ? baseAmt * (1 + lossPct / 100) : baseAmt);
+};
+
 export const computeComponentBreakdownTotals = (componentBom = []) => {
   const list = Array.isArray(componentBom) ? componentBom : [];
   let total_qty = 0;
@@ -72,13 +102,9 @@ export const computeComponentBreakdownTotals = (componentBom = []) => {
   let comp_amt = 0;
 
   for (const row of list) {
-    const qty = Number(row?.qty || 0);
-    const wt = Number(row?.wt || 0);
-    const rate = Number(row?.rate || 0);
-    const rowAmt =
-      row?.amount !== undefined && row?.amount !== ''
-        ? Number(row.amount || 0)
-        : qty * rate;
+    const qty = Number(row?.qty ?? row?.pcs ?? 0);
+    const wt = Number(row?.wt ?? row?.weight ?? 0);
+    const rowAmt = computeComponentLineAmt(row);
 
     total_qty += qty;
     comp_wt += wt;
@@ -92,16 +118,44 @@ export const computeComponentBreakdownTotals = (componentBom = []) => {
   };
 };
 
+export const computeOrderLabourLineAmt = (
+  line,
+  { net_wt = 0, gross_wt = 0, fine_wt = 0, stone_ct = 0, pcs = 1, metal_amt = 0 } = {}
+) => {
+  const rate = Number(line?.rate || 0);
+  const basis = String(line?.basis || line?.rate_type || 'FIXED').toUpperCase().trim();
+  if (basis === 'NET_WT' || basis === 'MWT' || basis === 'PER_GRAM') return round2(Number(net_wt || 0) * rate);
+  if (basis === 'GROSS_WT' || basis === 'GWT') return round2(Number(gross_wt || 0) * rate);
+  if (basis === 'FINE_WT' || basis === 'FINEWT') return round2(Number(fine_wt || 0) * rate);
+  if (basis === 'PER_CT' || basis === 'PERCT' || basis === 'CTS') return round2(Number(stone_ct || 0) * rate);
+  if (basis === 'PCS' || basis === 'PER_PC') return round2(Math.max(1, Number(pcs || 1)) * rate);
+  if (basis === 'PCT' || basis === 'PER' || basis === 'PERCENT_METAL') return round2((Number(metal_amt || 0) * rate) / 100);
+  return round2(rate);
+};
+
 export const computeLabourAmount = ({
   net_wt = 0,
+  gross_wt = 0,
+  fine_wt = 0,
+  stone_ct = 0,
   pcs = 1,
   metal_amt = 0,
   labour_details = {},
   direct_labour_amt = null,
 }) => {
   const ld = labour_details && typeof labour_details === 'object' ? labour_details : {};
-  const rate = Number(ld.rate || 0);
   const extra = Number(ld.extra_charges || 0);
+  const labourLines = Array.isArray(ld.labour_lines) ? ld.labour_lines : [];
+
+  if (labourLines.length > 0) {
+    const linesSum = labourLines.reduce(
+      (s, l) => s + computeOrderLabourLineAmt(l, { net_wt, gross_wt, fine_wt, stone_ct, pcs, metal_amt }),
+      0
+    );
+    return round2(linesSum + extra);
+  }
+
+  const rate = Number(ld.rate || 0);
   const rateType = String(ld.rate_type || 'PER_GRAM').toUpperCase();
 
   if (rate <= 0 && extra <= 0 && direct_labour_amt !== null && direct_labour_amt !== '' && Number(direct_labour_amt) > 0) {
@@ -109,12 +163,18 @@ export const computeLabourAmount = ({
   }
 
   let base = 0;
-  if (rateType === 'PER_PC') {
+  if (rateType === 'PER_PC' || rateType === 'PCS') {
     base = Number(pcs || 1) * rate;
   } else if (rateType === 'FIXED') {
     base = rate;
-  } else if (rateType === 'PERCENT_METAL') {
+  } else if (rateType === 'PERCENT_METAL' || rateType === 'PCT' || rateType === 'PER') {
     base = (Number(metal_amt || 0) * rate) / 100;
+  } else if (rateType === 'GROSS_WT' || rateType === 'GWT') {
+    base = Number(gross_wt || 0) * rate;
+  } else if (rateType === 'FINE_WT' || rateType === 'FINEWT') {
+    base = Number(fine_wt || 0) * rate;
+  } else if (rateType === 'PER_CT' || rateType === 'PERCT' || rateType === 'CTS') {
+    base = Number(stone_ct || 0) * rate;
   } else {
     base = Number(net_wt || 0) * rate;
   }
@@ -160,6 +220,9 @@ export const computeOrderLineCalculations = (line = {}) => {
 
   const labour_amt = computeLabourAmount({
     net_wt,
+    gross_wt,
+    fine_wt,
+    stone_ct: stoneRollup.total_ct,
     pcs,
     metal_amt,
     labour_details: line.labour_details,

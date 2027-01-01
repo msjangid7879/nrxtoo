@@ -16,81 +16,9 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { ALL_MODULE_DEFS } from '../config/modulesCatalogConfig.js';
 
-export const ALL_MODULE_DEFS = [
-  {
-    key: 'inventory',
-    title: 'Shop & Inventory',
-    description: 'Jewellery, stones, hallmarking, purchases & counter sales',
-    path: '/inventory',
-    isCore: true,
-  },
-  {
-    key: 'admin',
-    title: 'Admin Panel',
-    description: 'Users, roles, granular permissions & module visibility',
-    path: '/admin',
-    allowedRoles: ['ADMIN'],
-    requiredPermission: 'admin:manage',
-    isCore: true,
-  },
-  {
-    key: 'hr',
-    title: 'HR Management',
-    description: 'Senior/Junior HR levels, attendance, salary, leave & gatepass',
-    path: '/hr',
-    allowedRoles: ['ADMIN', 'SENIOR_HR', 'JUNIOR_HR'],
-    requiredPermission: 'hr:view',
-  },
-  {
-    key: 'clients',
-    title: 'Client & Catalogue Portal',
-    description: 'Offline VIP clients, private catalogue links & inquiries',
-    path: '/clients',
-  },
-  {
-    key: 'accounting',
-    title: 'Accounting & Billing',
-    description: 'GST bills, invoices, delivery challans & e-way bills',
-    path: '/accounting',
-  },
-  {
-    key: 'ecommerce',
-    title: 'Online Shop & E-Commerce',
-    description: 'Public boutique storefront, custom orders & tracking',
-    path: '/ecommerce',
-  },
-  {
-    key: 'fms',
-    title: 'Flow Chart Management',
-    description: 'Custom process flows, QC inspection & branching runs',
-    path: '/fms',
-  },
-  {
-    key: 'family',
-    title: 'Family',
-    description: 'Employee self-service for attendance, leaves & gatepasses',
-    path: '/family',
-  },
-  {
-    key: 'chats',
-    title: 'Chats',
-    description: 'Team channels, direct messages & client escalations',
-    path: '/chats',
-  },
-  {
-    key: 'production',
-    title: 'Production',
-    description: 'Manufacturing orders, job cards & jewellery production',
-    path: '/production',
-  },
-  {
-    key: 'files',
-    title: 'Files & Media',
-    description: 'Persistent media vault for logos, SKUs & QC assets',
-    path: '/files',
-  },
-];
+export { ALL_MODULE_DEFS };
 
 export const renderModuleIcon = (key, className = 'w-5 h-5') => {
   switch (key) {

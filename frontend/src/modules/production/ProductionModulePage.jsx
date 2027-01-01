@@ -24,16 +24,15 @@ import { OrdersWorkspacePanel } from '../../components/OrdersWorkspacePanel.jsx'
 import { ReadyCostingPanel } from './ReadyCostingPanel.jsx';
 import { JobDefinitionPanel } from './JobDefinitionPanel.jsx';
 import { ProductionDashboardPanel } from './ProductionDashboardPanel.jsx';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
 import { apiRequest } from '../../services/api.js';
-import { uploadShopFiles } from '../../utils/filesService.js';
-import { FilePickerModal } from '../../components/FilePickerModal.jsx';
 import { SkuBomModal } from '../../components/SkuBomModal.jsx';
+import { SkuBomEditorWorkspace } from '../../components/SkuBomEditorWorkspace.jsx';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
 import { AuditBadge, AUDIT_CSV_HEADERS, getAuditCsvValues } from '../../components/AuditBadge.jsx';
-import { ScaleReadButton } from '../../components/ScaleReadButton.jsx';
+import { getSkuPopoutDraftStorageKey } from '../../utils/skuBomUtils.js';
 import { hasProductionModuleAccess } from '../../utils/moduleAccess.js';
 import { formatJobNo } from '../../utils/jobNumber.js';
 import {
@@ -152,7 +151,8 @@ export const ProductionModulePage = () => {
   const [inventoryItems, setInventoryItems] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
   const [search, setSearch] = useState('');
-  const [isBomFilePickerOpen, setIsBomFilePickerOpen] = useState(false);
+  const navigate = useNavigate();
+  const [editingInlineBom, setEditingInlineBom] = useState(null);
   const [skuBomModal, setSkuBomModal] = useState({ open: false, initialBom: null });
   const [bomRefreshTick, setBomRefreshTick] = useState(0);
   const [tabSyncTick, setTabSyncTick] = useState(0);
@@ -169,69 +169,6 @@ export const ProductionModulePage = () => {
     requires_qc: false,
     default_labour_rate: 0,
   });
-
-  // SKU BOM Form
-  const emptyBomForm = {
-    sku: '',
-    item_name: '',
-    design_no: '',
-    collection: '',
-    category: '',
-    metal: 'Gold',
-    fineness: '22K (916)',
-    color: 'Yellow',
-    size: '',
-    gross_wt: '',
-    net_wt: '',
-    comp_wt: '',
-    fine_wt: '',
-    wastage_pct: '',
-    labour_rate: '',
-    metal_rate_per_g: '',
-    default_process_ids: [],
-    stone_bom: [],
-    component_bom: [],
-    images: [],
-  };
-  const [bomForm, setBomForm] = useState(emptyBomForm);
-  const [manualWtOverride, setManualWtOverride] = useState(false);
-
-  const parsePurityPct = (fineness) => {
-    const s = String(fineness || '').toUpperCase();
-    if (s.includes('999') || s.includes('24K')) return 0.999;
-    if (s.includes('916') || s.includes('22K')) return 0.916;
-    if (s.includes('750') || s.includes('18K')) return 0.75;
-    if (s.includes('585') || s.includes('14K')) return 0.585;
-    if (s.includes('925')) return 0.925;
-    const m = s.match(/(\d+(?:\.\d+)?)\s*%/);
-    if (m) return Number(m[1]) / 100;
-    return 0.916;
-  };
-
-  useEffect(() => {
-    if (manualWtOverride) return;
-    const stoneCt = (bomForm.stone_bom || []).reduce((s, st) => s + Number(st.total_ct || 0), 0);
-    const stoneWtG = stoneCt * 0.2;
-    const compWtG = (bomForm.component_bom || []).reduce((s, cp) => s + Number(cp.weight || 0), 0);
-    const netWtG = Number(bomForm.net_wt || 0);
-    const grossWtG = Number((netWtG + compWtG + stoneWtG).toFixed(3));
-    const fineWtG = Number((netWtG * parsePurityPct(bomForm.fineness)).toFixed(3));
-    setBomForm((prev) => {
-      if (
-        Number(prev.comp_wt || 0) === Number(compWtG.toFixed(3)) &&
-        Number(prev.gross_wt || 0) === grossWtG &&
-        Number(prev.fine_wt || 0) === fineWtG
-      ) {
-        return prev;
-      }
-      return {
-        ...prev,
-        comp_wt: compWtG > 0 ? String(Number(compWtG.toFixed(3))) : prev.comp_wt,
-        gross_wt: grossWtG > 0 ? String(grossWtG) : prev.gross_wt,
-        fine_wt: fineWtG > 0 ? String(fineWtG) : prev.fine_wt,
-      };
-    });
-  }, [bomForm.net_wt, bomForm.fineness, bomForm.stone_bom, bomForm.component_bom, manualWtOverride]);
 
   // Order Form
   const [ordForm, setOrdForm] = useState({
@@ -442,41 +379,6 @@ export const ProductionModulePage = () => {
     });
     if (res.success) {
       setProcForm({ code: '', name: '', sequence_order: processes.length + 1, allowed_loss_pct: 1.0, requires_qc: false, default_labour_rate: 0 });
-      loadAll();
-    }
-  };
-
-  const computeBomCostSnapshot = (form) => {
-    const metal_cost = Math.round(Number(form.net_wt || 0) * Number(form.metal_rate_per_g || 0));
-    const stone_cost = Math.round(
-      (form.stone_bom || []).reduce((s, st) => s + Number(st.total_ct || 0) * Number(st.setting_rate || 0), 0)
-    );
-    const component_cost = Math.round(
-      (form.component_bom || []).reduce((s, cp) => s + Number(cp.qty || 0) * Number(cp.rate || 0), 0)
-    );
-    const labour_cost = Math.round(Number(form.labour_rate || 0));
-    return {
-      metal_cost,
-      stone_cost,
-      component_cost,
-      labour_cost,
-      total_cost: metal_cost + stone_cost + component_cost + labour_cost,
-      updated_at: new Date().toISOString(),
-    };
-  };
-
-  const handleSaveBom = async (e) => {
-    e.preventDefault();
-    const cost_breakdown_snapshot = computeBomCostSnapshot(bomForm);
-    const res = await apiRequest('/production/boms', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...bomForm,
-        cost_breakdown_snapshot,
-      }),
-    });
-    if (res.success) {
-      setBomForm(emptyBomForm);
       loadAll();
     }
   };
@@ -1162,310 +1064,34 @@ export const ProductionModulePage = () => {
         {/* TAB 4: SKU BOM */}
         {activeTab === 'bom' && (
           <div className="space-y-6">
-            <form onSubmit={handleSaveBom} className="bg-white border border-neutral-200 rounded-2xl p-5 space-y-5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-neutral-900">SKU Master BOM</h2>
-                <div className="flex items-center gap-4">
-                  {canCreateBom && (
-                    <button
-                      type="button"
-                      onClick={() => setSkuBomModal({ open: true, initialBom: null })}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-medium cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Create SKU &amp; BOM
-                    </button>
-                  )}
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-600 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={manualWtOverride}
-                      onChange={(e) => setManualWtOverride(e.target.checked)}
-                    />
-                    <span>Manual Weight Override</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setManualWtOverride(false);
-                      setBomForm(emptyBomForm);
-                    }}
-                    className="text-xs text-neutral-500 hover:text-neutral-900 cursor-pointer"
-                  >
-                    Clear Form
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">SKU *</label>
-                  <input type="text" required placeholder="e.g. BGP-1120" value={bomForm.sku} onChange={(e) => setBomForm((p) => ({ ...p, sku: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Item Name *</label>
-                  <input type="text" required placeholder="e.g. Solitaire Pendant" value={bomForm.item_name} onChange={(e) => setBomForm((p) => ({ ...p, item_name: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Design No</label>
-                  <input type="text" placeholder="e.g. D-402" value={bomForm.design_no} onChange={(e) => setBomForm((p) => ({ ...p, design_no: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Item Type / Category</label>
-                  <input type="text" placeholder="e.g. Ring, Pendant" value={bomForm.category} onChange={(e) => setBomForm((p) => ({ ...p, category: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Metal</label>
-                  <input type="text" placeholder="e.g. Gold" value={bomForm.metal} onChange={(e) => setBomForm((p) => ({ ...p, metal: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Purity / Touch</label>
-                  <input type="text" placeholder="e.g. 22K (916)" value={bomForm.fineness} onChange={(e) => setBomForm((p) => ({ ...p, fineness: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Color</label>
-                  <input type="text" placeholder="e.g. Yellow" value={bomForm.color} onChange={(e) => setBomForm((p) => ({ ...p, color: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Size</label>
-                  <input type="text" placeholder="e.g. 16" value={bomForm.size} onChange={(e) => setBomForm((p) => ({ ...p, size: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg" />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-[11px] font-medium text-neutral-600">Net Wt (g)</label>
-                    <ScaleReadButton currentValue={bomForm.net_wt} onWeight={(w) => setBomForm((p) => ({ ...p, net_wt: w }))} />
-                  </div>
-                  <input type="number" step="0.001" placeholder="0.000" value={bomForm.net_wt} onChange={(e) => setBomForm((p) => ({ ...p, net_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Comp Wt (g)</label>
-                  <input type="number" step="0.001" placeholder="0.000" value={bomForm.comp_wt} onChange={(e) => setBomForm((p) => ({ ...p, comp_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-[11px] font-medium text-neutral-600">Gross Wt (g)</label>
-                    <ScaleReadButton currentValue={bomForm.gross_wt} onWeight={(w) => setBomForm((p) => ({ ...p, gross_wt: w }))} />
-                  </div>
-                  <input type="number" step="0.001" placeholder="0.000" value={bomForm.gross_wt} onChange={(e) => setBomForm((p) => ({ ...p, gross_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Fine Wt (g)</label>
-                  <input type="number" step="0.001" placeholder="0.000" value={bomForm.fine_wt} onChange={(e) => setBomForm((p) => ({ ...p, fine_wt: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Wastage %</label>
-                  <input type="number" step="0.1" placeholder="0.0" value={bomForm.wastage_pct} onChange={(e) => setBomForm((p) => ({ ...p, wastage_pct: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Labour Rate</label>
-                  <input type="number" placeholder="0" value={bomForm.labour_rate} onChange={(e) => setBomForm((p) => ({ ...p, labour_rate: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Metal Rate / g</label>
-                  <input type="number" placeholder="e.g. 7200" value={bomForm.metal_rate_per_g} onChange={(e) => setBomForm((p) => ({ ...p, metal_rate_per_g: e.target.value }))} className="w-full px-3 py-2 border border-neutral-200 rounded-lg font-mono" />
-                </div>
-              </div>
-
-              {(() => {
-                const snap = computeBomCostSnapshot(bomForm);
-                return (
-                  <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-[11px]">
-                    <span className="font-semibold text-amber-900">BOM Costing Breakdown (Syncs Read-Only to Inventory SKU):</span>
-                    <div className="flex flex-wrap items-center gap-4 font-mono text-neutral-800">
-                      <span>Metal: ₹{snap.metal_cost.toLocaleString()}</span>
-                      <span>Stones: ₹{snap.stone_cost.toLocaleString()}</span>
-                      <span>Comp: ₹{snap.component_cost.toLocaleString()}</span>
-                      <span>Labour: ₹{snap.labour_cost.toLocaleString()}</span>
-                      <span className="font-semibold text-amber-900">Total: ₹{snap.total_cost.toLocaleString()}</span>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* SKU Images Upload */}
-              <div className="space-y-2 pt-2 border-t border-neutral-100">
-                <label className="block font-semibold text-neutral-800">SKU Images</label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={async (e) => {
-                      const files = Array.from(e.target.files || []);
-                      if (files.length === 0) return;
-                      try {
-                        const res = await uploadShopFiles({
-                          files,
-                          module: 'sku',
-                          entityRef: bomForm.sku || 'unassigned',
-                        });
-                        const urls = (res.files || []).map((f) => f.public_url).filter(Boolean);
-                        if (urls.length > 0) {
-                          setBomForm((p) => ({
-                            ...p,
-                            images: [...(p.images || []), ...urls],
-                          }));
-                        }
-                      } catch (err) {
-                        alert(err.message || 'Failed to upload SKU images.');
-                      } finally {
-                        e.target.value = '';
-                      }
-                    }}
-                    className="text-[11px] text-neutral-500 file:mr-2 file:py-1 file:px-3 file:rounded-lg file:border file:border-neutral-200 file:bg-neutral-50 file:text-neutral-700 cursor-pointer"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setIsBomFilePickerOpen(true)}
-                    className="px-3 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-[11px] font-medium text-neutral-700 cursor-pointer"
-                  >
-                    Pick from Files
-                  </button>
-                </div>
-                {(bomForm.images || []).length > 0 && (
-                  <div className="flex flex-wrap gap-2.5 pt-1">
-                    {(bomForm.images || []).map((imgSrc, idx) => (
-                      <div key={idx} className="relative border border-neutral-200 rounded-xl p-1 bg-neutral-50">
-                        <img src={imgSrc} alt={`SKU ${idx + 1}`} className="w-16 h-16 object-contain rounded-lg" />
-                        <div className="flex items-center justify-between gap-1 mt-1 text-[10px]">
-                          {idx === 0 ? (
-                            <span className="text-amber-700 font-semibold">Primary</span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBomForm((p) => {
-                                  const arr = [...(p.images || [])];
-                                  const [picked] = arr.splice(idx, 1);
-                                  return { ...p, images: [picked, ...arr] };
-                                })
-                              }
-                              className="text-neutral-600 hover:underline cursor-pointer"
-                            >
-                              Set Primary
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setBomForm((p) => ({
-                                ...p,
-                                images: (p.images || []).filter((_, i) => i !== idx),
-                              }))
-                            }
-                            className="text-red-600 hover:underline cursor-pointer"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Default Process Sequence */}
-              <div>
-                <label className="block font-medium text-neutral-700 mb-1.5">Default Process Sequence</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {processes.map((pr) => {
-                    const active = (bomForm.default_process_ids || []).includes(pr.code);
-                    return (
-                      <button
-                        key={pr.code}
-                        type="button"
-                        onClick={() =>
-                          setBomForm((p) => ({
-                            ...p,
-                            default_process_ids: active
-                              ? (p.default_process_ids || []).filter((c) => c !== pr.code)
-                              : [...(p.default_process_ids || []), pr.code],
-                          }))
-                        }
-                        className={`px-2.5 py-1 rounded-lg font-mono border cursor-pointer ${
-                          active ? 'bg-amber-700 text-white border-amber-700' : 'bg-neutral-50 text-neutral-600 border-neutral-200'
-                        }`}
-                      >
-                        {pr.code}
-                      </button>
+            <div className="bg-white border border-neutral-200 rounded-2xl p-5">
+              <SkuBomEditorWorkspace
+                mode="inline"
+                initialBom={editingInlineBom}
+                showCreateInventoryOption={false}
+                onSaved={() => {
+                  setEditingInlineBom(null);
+                  loadAll();
+                  setBomRefreshTick((n) => n + 1);
+                }}
+                onCancel={editingInlineBom ? () => setEditingInlineBom(null) : null}
+                onPopOut={(draftSnapshot) => {
+                  const targetPath = editingInlineBom?.id
+                    ? `/inventory/sku/${encodeURIComponent(editingInlineBom.id)}/edit`
+                    : '/inventory/sku/new';
+                  const returnTo = '/production?tab=bom';
+                  try {
+                    sessionStorage.setItem(
+                      getSkuPopoutDraftStorageKey(activeShop?.id),
+                      JSON.stringify({ draftForm: draftSnapshot, returnTo, ts: Date.now() })
                     );
-                  })}
-                </div>
-              </div>
-
-              {/* Stone BOM Lines */}
-              <div className="space-y-2 pt-2 border-t border-neutral-100">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-neutral-800">Stone BOM Lines</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setBomForm((p) => ({
-                        ...p,
-                        stone_bom: [
-                          ...(p.stone_bom || []),
-                          { stone_sku: '', shape: '', quality: '', color: '', size: '', pcs: 1, wt_per_pcs: 0, total_ct: 0, setting_type: '', setting_rate: 0 },
-                        ],
-                      }))
-                    }
-                    className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 rounded-lg font-medium cursor-pointer"
-                  >
-                    + Add Stone Row
-                  </button>
-                </div>
-                {(bomForm.stone_bom || []).map((st, idx) => (
-                  <div key={idx} className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-neutral-50 p-2.5 rounded-xl border border-neutral-200">
-                    <input type="text" placeholder="Stone SKU/Name" value={st.stone_sku} onChange={(e) => setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.map((x, i) => (i === idx ? { ...x, stone_sku: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
-                    <input type="text" placeholder="Shape" value={st.shape} onChange={(e) => setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.map((x, i) => (i === idx ? { ...x, shape: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
-                    <input type="number" placeholder="Pcs" value={st.pcs} onChange={(e) => {
-                      const pcs = Number(e.target.value || 0);
-                      setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.map((x, i) => (i === idx ? { ...x, pcs, total_ct: Number((pcs * Number(x.wt_per_pcs || 0)).toFixed(3)) } : x)) }));
-                    }} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
-                    <input type="number" step="0.001" placeholder="Wt/Pcs (ct)" value={st.wt_per_pcs} onChange={(e) => {
-                      const w = Number(e.target.value || 0);
-                      setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.map((x, i) => (i === idx ? { ...x, wt_per_pcs: w, total_ct: Number((Number(x.pcs || 0) * w).toFixed(3)) } : x)) }));
-                    }} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
-                    <input type="text" readOnly value={`Total: ${st.total_ct} ct`} className="px-2 py-1 bg-neutral-100 border border-neutral-200 rounded font-mono" />
-                    <button type="button" onClick={() => setBomForm((p) => ({ ...p, stone_bom: p.stone_bom.filter((_, i) => i !== idx) }))} className="text-red-600 hover:underline text-left cursor-pointer">Remove</button>
-                  </div>
-                ))}
-              </div>
-
-              {/* Component BOM Lines */}
-              <div className="space-y-2 pt-2 border-t border-neutral-100">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-neutral-800">Component BOM Lines</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setBomForm((p) => ({
-                        ...p,
-                        component_bom: [
-                          ...(p.component_bom || []),
-                          { component_name: '', metal: 'Gold', purity: '22K', pcs: 1, weight: 0, loss_pct: 0, rate: 0 },
-                        ],
-                      }))
-                    }
-                    className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 rounded-lg font-medium cursor-pointer"
-                  >
-                    + Add Component Row
-                  </button>
-                </div>
-                {(bomForm.component_bom || []).map((cp, idx) => (
-                  <div key={idx} className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-neutral-50 p-2.5 rounded-xl border border-neutral-200">
-                    <input type="text" placeholder="Component Name" value={cp.component_name} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, component_name: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
-                    <input type="text" placeholder="Metal" value={cp.metal} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, metal: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
-                    <input type="number" placeholder="Pcs" value={cp.pcs} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, pcs: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
-                    <input type="number" step="0.001" placeholder="Weight (g)" value={cp.weight} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, weight: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
-                    <input type="number" placeholder="Rate" value={cp.rate} onChange={(e) => setBomForm((p) => ({ ...p, component_bom: p.component_bom.map((x, i) => (i === idx ? { ...x, rate: e.target.value } : x)) }))} className="px-2 py-1 bg-white border border-neutral-200 rounded" />
-                    <button type="button" onClick={() => setBomForm((p) => ({ ...p, component_bom: p.component_bom.filter((_, i) => i !== idx) }))} className="text-red-600 hover:underline text-left cursor-pointer">Remove</button>
-                  </div>
-                ))}
-              </div>
-
-              <button type="submit" className="px-6 py-2.5 bg-amber-700 hover:bg-amber-800 text-white font-medium rounded-xl cursor-pointer">
-                Save SKU BOM
-              </button>
-            </form>
+                  } catch {
+                    // ignore
+                  }
+                  navigate(targetPath, { state: { draftForm: draftSnapshot, returnTo } });
+                }}
+              />
+            </div>
 
             <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
               <div className="px-5 py-3.5 border-b border-neutral-100 text-xs font-semibold text-neutral-900">Saved SKU BOMs ({boms.length})</div>
@@ -1485,19 +1111,30 @@ export const ProductionModulePage = () => {
                         </span>
                       )}
                       <span className="ml-2 text-[11px] text-neutral-400">
-                        • {(b.stone_bom || []).length} Stones • {(b.component_bom || []).length} Components
+                        • {(b.stone_bom || []).length} Stones • {(b.component_bom || []).length} Components • {(Array.isArray(b.mould_details) ? b.mould_details : []).length} Moulds
                       </span>
                       <AuditBadge variant="inline" record={b} className="mt-1" />
                     </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-neutral-500 font-mono">{b.metal} {b.fineness} • {b.gross_wt}g / {b.net_wt}g</span>
-                      <button
-                        type="button"
-                        onClick={() => setBomForm({ ...emptyBomForm, ...b })}
-                        className="px-2.5 py-1 border border-neutral-200 rounded-lg hover:bg-neutral-50 text-neutral-700 cursor-pointer"
-                      >
-                        Edit
-                      </button>
+                    <div className="flex items-center gap-2">
+                      <span className="text-neutral-500 font-mono mr-1">{b.metal} {b.fineness} • {b.gross_wt}g / {b.net_wt}g</span>
+                      {(canCreateBom || canUpdateBom) && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setEditingInlineBom(b)}
+                            className="px-2.5 py-1 border border-neutral-200 rounded-lg hover:bg-neutral-50 text-neutral-700 cursor-pointer"
+                          >
+                            Edit Inline
+                          </button>
+                          <Link
+                            to={`/inventory/sku/${encodeURIComponent(b.id)}/edit`}
+                            state={{ returnTo: '/production?tab=bom' }}
+                            className="px-2.5 py-1 border border-amber-200 bg-amber-50 hover:bg-amber-100 rounded-lg text-amber-900 font-medium"
+                          >
+                            Full Page
+                          </Link>
+                        </>
+                      )}
                     </div>
                   </div>
                   ))
@@ -2014,19 +1651,6 @@ export const ProductionModulePage = () => {
           </div>
         );
       })()}
-      <FilePickerModal
-        isOpen={isBomFilePickerOpen}
-        onClose={() => setIsBomFilePickerOpen(false)}
-        module="sku"
-        entityRef={bomForm.sku || 'unassigned'}
-        title="Select or Upload SKU Image"
-        onSelect={(url) => {
-          setBomForm((p) => ({
-            ...p,
-            images: [...(p.images || []), url],
-          }));
-        }}
-      />
       <SkuBomModal
         isOpen={skuBomModal.open}
         initialBom={skuBomModal.initialBom}

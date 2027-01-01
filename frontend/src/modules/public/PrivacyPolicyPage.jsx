@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { LegalDocumentShell } from './LegalDocumentShell.jsx';
+import { CreditCard, HardDrive, Lock, ShieldCheck } from 'lucide-react';
+import { LegalCallout, LegalDocumentShell } from './LegalDocumentShell.jsx';
 import { usePlatformLegalConfig } from '../../config/legalConfig.js';
 
 export const PrivacyPolicyPage = () => {
@@ -35,7 +36,7 @@ export const PrivacyPolicyPage = () => {
       body: (
         <>
           <p>Depending on enabled modules and user permissions, {legalConfig.brandName} processes the following data categories:</p>
-          <ul className="list-disc pl-5 space-y-1.5">
+          <ul className="list-disc pl-5 space-y-2">
             <li>
               <strong>Account &amp; Tenant Shop Information:</strong> Shop name, storefront slug, owner/staff User IDs, role
               permissions, contact phone numbers, GSTIN/hallmark metadata, and subscription tier selections.
@@ -43,7 +44,7 @@ export const PrivacyPolicyPage = () => {
             <li>
               <strong>Inventory, Production &amp; Order Records:</strong> SKU &amp; BOM specifications, gross/net/fine metal
               weights, stone parcels, job cards, process stage history, costing vouchers, outward/inward approval memos, invoices,
-              E-Way/challan details, and pseudonymized <code className="font-mono text-xs bg-neutral-100 px-1 rounded">client_code</code>{' '}
+              E-Way/challan details, and pseudonymized <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded">client_code</code>{' '}
               records.
             </li>
             <li>
@@ -68,21 +69,38 @@ export const PrivacyPolicyPage = () => {
           <p>
             {legalConfig.brandName} operates on a strictly partitioned multi-tenant architecture. Every database table record,
             dashboard metric, ledger entry, staff account, and media file is bound to a dedicated{' '}
-            <code className="font-mono text-xs bg-neutral-100 px-1 rounded">shop_id</code>.
+            <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded">shop_id</code>.
           </p>
-          <ul className="list-disc pl-5 space-y-1.5">
+
+          <LegalCallout
+            variant="amber"
+            icon={ShieldCheck}
+            title="Multi-Tenant shop_id Partitioning & Staff Privacy Controls"
+          >
+            <p>
+              All SQL queries, file paths, and API tokens are hard-scoped by <code className="font-mono bg-white/80 px-1 rounded">shop_id</code>{' '}
+              so one boutique or factory can never inspect, query, or mutate another tenant&rsquo;s inventory, designs, or ledgers.
+            </p>
+            <p>
+              Granular per-tab RBAC, optional <code className="font-mono bg-white/80 px-1 rounded">client_code</code> masking for
+              non-admin staff, and server-stamped <code className="font-mono bg-white/80 px-1 rounded">created_by</code> /{' '}
+              <code className="font-mono bg-white/80 px-1 rounded">updated_by</code> audit trails enforce internal accountability.
+            </p>
+          </LegalCallout>
+
+          <ul className="list-disc pl-5 space-y-2">
             <li>
               API authentication tokens carry tenant scope and granular tab-level Role-Based Access Control (RBAC), preventing
               cross-shop reads or mutations.
             </li>
             <li>
-              Non-admin staff views apply client privacy masking (<code className="font-mono text-xs bg-neutral-100 px-1 rounded">client_code</code>{' '}
+              Non-admin staff views apply client privacy masking (<code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded">client_code</code>{' '}
               instead of personal client names/contact details where configured).
             </li>
             <li>
               Every creation, update, approval, and deletion stamps server-verified{' '}
-              <code className="font-mono text-xs bg-neutral-100 px-1 rounded">created_by</code> and{' '}
-              <code className="font-mono text-xs bg-neutral-100 px-1 rounded">updated_by</code> audit trails.
+              <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded">created_by</code> and{' '}
+              <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded">updated_by</code> audit trails.
             </li>
           </ul>
         </>
@@ -94,32 +112,57 @@ export const PrivacyPolicyPage = () => {
       body: (
         <>
           <p>
-            By default, tenant media assets are stored inside managed <strong>Google Cloud Storage (GCS)</strong> under strictly
-            tenant-isolated object prefixes (<code className="font-mono text-xs bg-neutral-100 px-1 rounded">shops/shop_&lt;shop_id&gt;/...</code>).
+            Tenants can store ERP media inside NRXTOO&rsquo;s default managed cloud storage or connect their own dedicated Google Drive
+            folder from <code className="font-mono text-xs bg-neutral-100 px-1.5 py-0.5 rounded">/files?tab=settings</code>.
           </p>
-          <p>
-            Tenants may optionally connect their own <strong>Google Drive</strong> folder via{' '}
-            <code className="font-mono text-xs bg-neutral-100 px-1 rounded">files?tab=settings</code> by granting Editor access to the
-            platform Service Account or authorized Drive credentials. When Google Drive is enabled for a shop:
-          </p>
-          <ul className="list-disc pl-5 space-y-1.5">
-            <li>
-              {legalConfig.brandName} accesses <strong>only</strong> the specific Google Drive root folder linked by that shop and the{' '}
-              <code className="font-mono text-xs bg-neutral-100 px-1 rounded">shop_&lt;shop_id&gt;/...</code> subfolders provisioned inside it.
-            </li>
+
+          <LegalCallout
+            variant="slate"
+            icon={HardDrive}
+            title="Storage Boundary: Managed GCS vs. Optional Google Drive Folder Scope"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div className="p-3 rounded-lg bg-white border border-neutral-200 space-y-1">
+                <div className="font-semibold text-neutral-900">Managed Google Cloud Storage (Default)</div>
+                <p className="text-neutral-600">
+                  Stored inside isolated object prefixes{' '}
+                  <code className="font-mono bg-neutral-100 px-1 rounded">shops/shop_&lt;shop_id&gt;/...</code> under your plan quota.
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-white border border-neutral-200 space-y-1">
+                <div className="font-semibold text-neutral-900">Connected Google Drive (Optional)</div>
+                <p className="text-neutral-600">
+                  Scoped <strong>strictly</strong> to the single Drive root folder shared by that shop and its{' '}
+                  <code className="font-mono bg-neutral-100 px-1 rounded">shop_&lt;shop_id&gt;/...</code> subfolders.
+                </p>
+              </div>
+            </div>
+          </LegalCallout>
+
+          <LegalCallout
+            variant="emerald"
+            icon={Lock}
+            title="Google API Services Limited Use Disclosure"
+          >
+            <p>
+              {legalConfig.brandName}&rsquo;s use and transfer to any other app of information received from Google APIs strictly adheres
+              to the <em>Google API Services User Data Policy</em>, including the Limited Use requirements.
+            </p>
+            <p>
+              We never use Google Drive or Google user data to serve advertisements, sell data to third parties, or train generalized
+              AI/ML models. Integration credentials (Service Account JSON or OAuth tokens) are encrypted at rest on the server and never
+              exposed to client browsers or public API responses.
+            </p>
+          </LegalCallout>
+
+          <ul className="list-disc pl-5 space-y-2">
             <li>
               Files and metadata retrieved from Google Drive are used exclusively to store tenant uploads, serve media securely to
               authorized users/storefronts, delete files removed by the tenant, and run tenant-initiated SKU filename matching.
             </li>
             <li>
-              <strong>Google API Services Limited Use Disclosure:</strong> {legalConfig.brandName}&rsquo;s use and transfer to any
-              other app of information received from Google APIs strictly adheres to the{' '}
-              <em>Google API Services User Data Policy</em>, including the Limited Use requirements. We never use Google Drive or
-              Google user data to serve advertisements, sell data to third parties, or train generalized AI/ML models.
-            </li>
-            <li>
-              Platform integration credentials (Google Service Account JSON or OAuth tokens) are encrypted at rest on the server and
-              never exposed to client browsers or tenant API responses.
+              Disconnecting a Google Drive folder revokes active platform sync without affecting your existing files inside your Drive
+              account.
             </li>
           </ul>
         </>
@@ -134,18 +177,26 @@ export const PrivacyPolicyPage = () => {
             Platform SaaS subscriptions (Boutique → {legalConfig.brandName}) and optional online storefront checkouts (Customer →
             Boutique) are processed through <strong>Razorpay</strong>.
           </p>
-          <ul className="list-disc pl-5 space-y-1.5">
+
+          <LegalCallout
+            variant="slate"
+            icon={CreditCard}
+            title="Zero Raw Card Storage, HMAC Verification & AES-256-GCM Secret Protection"
+          >
+            <p>
+              {legalConfig.brandName} never collects or stores raw credit/debit card numbers, CVV codes, netbanking passwords, or UPI
+              PINs. Payment authenticity is verified via cryptographic HMAC signatures, and shop-configured storefront Razorpay secrets
+              are encrypted at rest using AES-256-GCM.
+            </p>
+          </LegalCallout>
+
+          <ul className="list-disc pl-5 space-y-2">
             <li>
-              {legalConfig.brandName} does <strong>not</strong> collect, transmit directly in plaintext, or store raw credit/debit card
-              numbers, CVV codes, netbanking credentials, or UPI PINs on NRXTOO servers.
+              We retain only transaction reference IDs, plan/invoice totals, currency, GST tax splits (including 18% SaaS GST), and
+              payment status metadata required for accounting reconciliation.
             </li>
             <li>
-              We verify payment authenticity via cryptographic HMAC webhook/signature checks and retain only transaction reference IDs,
-              plan/invoice totals, currency, and payment status metadata for billing reconciliation.
-            </li>
-            <li>
-              Per-shop Razorpay storefront secrets configured by shop owners are encrypted at rest (AES-256-GCM) and never returned in
-              public API responses.
+              Per-shop Razorpay storefront secrets configured by shop owners are never returned in public API responses or browser bundles.
             </li>
           </ul>
         </>

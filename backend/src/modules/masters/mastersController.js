@@ -11,6 +11,7 @@ import {
   validateMasterPayload,
 } from '../../utils/mastersValidation.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
+import { checkShopMasterUsageBreakdown } from '../../utils/masterReferentialGuard.js';
 
 let mastersTablesEnsured = false;
 let mastersEnsurePromise = null;
@@ -110,247 +111,12 @@ export const ensureShopMastersSeeded = async (shopId) => {
   }
 };
 
-const safeCount = async (sql, params = []) => {
-  try {
-    const res = await query(sql, params);
-    return Number(res.rows[0]?.cnt || 0);
-  } catch {
-    return 0;
-  }
-};
-
 /**
  * Counts real references for a master record inside the caller's shop_id across operational tables.
  */
 export const checkMasterUsageCount = async ({ shopId, moduleKey, masterType, code, label }) => {
-  const c = String(code || '').trim();
-  const l = String(label || '').trim() || c;
-  if (!c) return 0;
-
-  let total = 0;
-
-  if (moduleKey === 'inventory') {
-    if (masterType === 'metal_type') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND LOWER(COALESCE(metal_type,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM production_sku_boms WHERE shop_id = $1 AND LOWER(COALESCE(metal,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM production_jobs WHERE shop_id = $1 AND LOWER(COALESCE(metal,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'purity') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND LOWER(COALESCE(purity,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM production_sku_boms WHERE shop_id = $1 AND LOWER(COALESCE(fineness,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'vault_location') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND UPPER(COALESCE(vault_location,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM vault_transfer_ledger WHERE shop_id = $1 AND (UPPER(COALESCE(location,'')) = UPPER($2) OR UPPER(COALESCE(counterparty_location,'')) = UPPER($2))`,
-        [shopId, c]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(location,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'measurement_unit') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND LOWER(COALESCE(unit,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'stone_type') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND LOWER(COALESCE(stone_type,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'stone_shape') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND LOWER(COALESCE(shape_cut,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'stone_clarity') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND LOWER(COALESCE(clarity,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'tool_type') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND category = 'Tools & Equipment' AND (LOWER(COALESCE(stone_type,'')) IN (LOWER($2), LOWER($3)) OR LOWER(COALESCE(description,'')) ILIKE $4)`,
-        [shopId, c, l, `%${c}%`]
-      );
-    } else if (masterType === 'jewellery_subcategory') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM production_sku_boms WHERE shop_id = $1 AND LOWER(COALESCE(category,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    }
-  } else if (moduleKey === 'production') {
-    if (masterType === 'process_code') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM production_processes WHERE shop_id = $1 AND UPPER(code) = UPPER($2)`,
-        [shopId, c]
-      );
-    } else if (masterType === 'wip_stage') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM production_wip_routes WHERE shop_id = $1 AND UPPER(COALESCE(stage_code,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'setting_type') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM production_sku_boms WHERE shop_id = $1 AND stone_bom::text ILIKE $2`,
-        [shopId, `%${c}%`]
-      );
-    }
-  } else if (moduleKey === 'clients') {
-    if (masterType === 'client_preference') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL) AND LOWER(COALESCE(preference,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'client_city') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND (UPPER(account_type) = 'CLIENT' OR client_id IS NOT NULL) AND LOWER(COALESCE(billing_city,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    }
-  } else if (moduleKey === 'hr') {
-    if (masterType === 'department') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM family_employees WHERE shop_id = $1 AND LOWER(COALESCE(department,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM users WHERE shop_id = $1 AND LOWER(COALESCE(department,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM department_tool_movements WHERE shop_id = $1 AND LOWER(COALESCE(department,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND LOWER(COALESCE(department,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'leave_type') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM family_leaves WHERE shop_id = $1 AND LOWER(COALESCE(leave_type,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'designation') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM family_employees WHERE shop_id = $1 AND LOWER(COALESCE(designation,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM users WHERE shop_id = $1 AND LOWER(COALESCE(designation,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    }
-  } else if (moduleKey === 'accounting') {
-    if (masterType === 'hsn_code') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM stock_transactions WHERE shop_id = $1 AND UPPER(COALESCE(hsn_code,'')) = UPPER($2)`,
-        [shopId, c]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM accounting_notes WHERE shop_id = $1 AND UPPER(COALESCE(hsn_code,'')) = UPPER($2)`,
-        [shopId, c]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM inventory_items WHERE shop_id = $1 AND UPPER(COALESCE(hsn_code,'')) = UPPER($2)`,
-        [shopId, c]
-      );
-    } else if (masterType === 'payment_mode') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM stock_transactions WHERE shop_id = $1 AND UPPER(COALESCE(payment_method,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM accounting_expenses WHERE shop_id = $1 AND UPPER(COALESCE(payment_method,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM accounting_voucher_payments WHERE shop_id = $1 AND UPPER(COALESCE(payment_method,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'expense_category') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM accounting_expenses WHERE shop_id = $1 AND LOWER(COALESCE(category, expense_type, '')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'challan_type') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM delivery_challans WHERE shop_id = $1 AND UPPER(COALESCE(challan_type,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'account_group') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(account_group,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'account_type') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(account_type,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'currency') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(currency,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'indian_state') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND LOWER(COALESCE(billing_state,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'price_type') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM shop_accounts WHERE shop_id = $1 AND UPPER(COALESCE(price_type,'')) IN (UPPER($2), UPPER($3))`,
-        [shopId, c, l]
-      );
-    }
-  } else if (moduleKey === 'files' && masterType === 'file_folder') {
-    total += await safeCount(
-      `SELECT COUNT(*)::int AS cnt FROM shop_files WHERE shop_id = $1 AND LOWER(COALESCE(module,'')) IN (LOWER($2), LOWER($3))`,
-      [shopId, c, l]
-    );
-  } else if (moduleKey === 'fms') {
-    if (masterType === 'fms_category') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM fms_flows WHERE shop_id = $1 AND LOWER(COALESCE(category,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    } else if (masterType === 'fms_stage_type') {
-      total += await safeCount(
-        `SELECT COUNT(*)::int AS cnt FROM fms_steps s JOIN fms_flows f ON f.id = s.flow_id WHERE f.shop_id = $1 AND LOWER(COALESCE(s.step_type,'')) IN (LOWER($2), LOWER($3))`,
-        [shopId, c, l]
-      );
-    }
-  } else if (moduleKey === 'chats' && masterType === 'chat_ref_tag') {
-    total += await safeCount(
-      `SELECT COUNT(*)::int AS cnt FROM chat_messages WHERE shop_id = $1 AND LOWER(COALESCE(ref_tag,'')) IN (LOWER($2), LOWER($3))`,
-      [shopId, c, l]
-    );
-  } else if (moduleKey === 'family' && masterType === 'gatepass_purpose') {
-    total += await safeCount(
-      `SELECT COUNT(*)::int AS cnt FROM family_gatepasses WHERE shop_id = $1 AND LOWER(COALESCE(purpose,'')) IN (LOWER($2), LOWER($3))`,
-      [shopId, c, l]
-    );
-  }
-
-  return total;
+  const usage = await checkShopMasterUsageBreakdown({ shopId, moduleKey, masterType, code, label });
+  return usage.totalCount;
 };
 
 export const listMasters = async (req, res) => {
@@ -400,16 +166,21 @@ export const listMasters = async (req, res) => {
 
     if (withUsage) {
       const enriched = await Promise.all(
-        filtered.map(async (row) => ({
-          ...row,
-          usage_count: await checkMasterUsageCount({
+        filtered.map(async (row) => {
+          const usage = await checkShopMasterUsageBreakdown({
             shopId,
             moduleKey: row.module_key,
             masterType: row.master_type,
             code: row.code,
             label: row.label,
-          }),
-        }))
+          });
+          return {
+            ...row,
+            usage_count: usage.totalCount,
+            usage_breakdown: usage.breakdown,
+            usage_summary: usage.summary,
+          };
+        })
       );
       return res.json({ success: true, masters: enriched });
     }
@@ -467,6 +238,37 @@ export const createMaster = async (req, res) => {
       RETURNING *`,
       [id, shopId, module_key, master_type, code, label, JSON.stringify(meta), is_active, nextSort, createdBy, actor.id, actor.name]
     );
+
+    if (module_key === 'production' && master_type === 'process_code') {
+      try {
+        const procTbl = await query(`SELECT to_regclass('production_processes') AS tbl`);
+        if (procTbl.rows?.[0]?.tbl) {
+          const seqRes = await query(
+            `SELECT COALESCE(MAX(sequence_order), 0)::int AS max_seq FROM production_processes WHERE shop_id = $1`,
+            [shopId]
+          );
+          const nextProcSeq = Number(seqRes.rows?.[0]?.max_seq || 0) + 1;
+          await query(
+            `INSERT INTO production_processes (
+               id, shop_id, code, name, sequence_order, allowed_loss_pct, requires_qc, default_labour_rate, is_active
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE)
+             ON CONFLICT (shop_id, code) DO NOTHING`,
+            [
+              crypto.randomUUID(),
+              shopId,
+              String(code).toUpperCase().trim().slice(0, 20),
+              label.slice(0, 120),
+              nextProcSeq,
+              Number(meta?.allowed_loss_pct ?? 1.0) || 0,
+              Boolean(meta?.requires_qc),
+              Number(meta?.default_labour_rate ?? 0) || 0,
+            ]
+          );
+        }
+      } catch {
+        // non-fatal sync if production tables are uninitialized
+      }
+    }
 
     res.status(201).json({
       success: true,
@@ -650,7 +452,8 @@ export const deleteMaster = async (req, res) => {
       });
     }
 
-    const usageCount = await checkMasterUsageCount({
+    // Hard referential-integrity guard: NEVER allow deletion if referenced (even for ADMIN / SHOP_ADMIN; no force bypass)
+    const usage = await checkShopMasterUsageBreakdown({
       shopId,
       moduleKey: existing.module_key,
       masterType: existing.master_type,
@@ -658,12 +461,14 @@ export const deleteMaster = async (req, res) => {
       label: existing.label,
     });
 
-    if (usageCount > 0) {
+    if (usage.inUse) {
       return res.status(409).json({
         success: false,
         in_use: true,
-        usage_count: usageCount,
-        message: `Cannot delete '${existing.label}' because it is actively referenced by ${usageCount} record(s). Archive / mark Inactive instead.`,
+        usage_count: usage.totalCount,
+        usage_breakdown: usage.breakdown,
+        usage_summary: usage.summary,
+        message: usage.message,
       });
     }
 

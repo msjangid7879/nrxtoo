@@ -327,6 +327,72 @@ export const computePmsAggregates = (
   };
 };
 
+const TREND_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export const DATE_TREND_GRANULARITIES = ['day', 'week', 'month'];
+
+/**
+ * Group job records client-side into chronologically sorted Day, Week (Monday start), or Month buckets.
+ * Preserves existing ISO date fallback behavior without mutating underlying job objects or aggregates.
+ */
+export const buildJobDateTrendSeries = (jobs = [], dateFieldOrGetter = 'order_date', granularity = 'month') => {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const mode = DATE_TREND_GRANULARITIES.includes(granularity) ? granularity : 'month';
+  const getter =
+    typeof dateFieldOrGetter === 'function'
+      ? dateFieldOrGetter
+      : (job) => job?.[dateFieldOrGetter];
+
+  const bucketMap = new Map();
+
+  for (const job of list) {
+    const iso = formatDateIso(getter(job));
+    if (!iso) continue;
+
+    const [y, m, d] = iso.split('-').map(Number);
+    if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) continue;
+
+    let bucketKey;
+    let label;
+    let timestamp;
+
+    if (mode === 'day') {
+      timestamp = Date.UTC(y, m - 1, d);
+      bucketKey = iso;
+      label = `${String(d).padStart(2, '0')} ${TREND_MONTH_NAMES[m - 1]}`;
+    } else if (mode === 'week') {
+      const utcDate = new Date(Date.UTC(y, m - 1, d));
+      const diffToMonday = (utcDate.getUTCDay() + 6) % 7;
+      const mondayUtc = new Date(Date.UTC(y, m - 1, d - diffToMonday));
+      timestamp = mondayUtc.getTime();
+      const wy = mondayUtc.getUTCFullYear();
+      const wm = mondayUtc.getUTCMonth();
+      const wd = mondayUtc.getUTCDate();
+      bucketKey = `${wy}-${String(wm + 1).padStart(2, '0')}-${String(wd).padStart(2, '0')}`;
+      label = `Wk of ${String(wd).padStart(2, '0')} ${TREND_MONTH_NAMES[wm]}`;
+    } else {
+      timestamp = Date.UTC(y, m - 1, 1);
+      bucketKey = `${y}-${String(m).padStart(2, '0')}`;
+      label = `${TREND_MONTH_NAMES[m - 1]} ${y}`;
+    }
+
+    if (!bucketMap.has(bucketKey)) {
+      bucketMap.set(bucketKey, {
+        bucketKey,
+        label,
+        timestamp,
+        job_count: 0,
+        pcs_count: 0,
+      });
+    }
+    const bucket = bucketMap.get(bucketKey);
+    bucket.job_count += 1;
+    bucket.pcs_count += Number(job?.job_pcs || 0);
+  }
+
+  return Array.from(bucketMap.values()).sort((a, b) => a.timestamp - b.timestamp);
+};
+
 export const enrichPmsJobRow = ({
   job,
   bom = null,

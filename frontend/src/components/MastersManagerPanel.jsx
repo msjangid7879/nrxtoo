@@ -230,7 +230,7 @@ export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) 
       await loadRows();
     } catch (err) {
       const msg = err.message || 'Failed to delete master.';
-      if (msg.toLowerCase().includes('referenced by')) {
+      if (msg.toLowerCase().includes('in use') || msg.toLowerCase().includes('referenced by')) {
         setConflictArchiveRow(row);
       }
       notify(msg, 'error');
@@ -536,6 +536,11 @@ export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) 
                       </td>
                       <td className="py-2.5 px-3 text-center">
                         <span
+                          title={
+                            usage > 0
+                              ? `In use by: ${row.usage_summary || `${usage} record(s)`}. Archive / mark Inactive instead.`
+                              : 'Not referenced — safe to delete'
+                          }
                           className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-mono ${
                             usage > 0
                               ? 'bg-blue-50 text-blue-700 border border-blue-200'
@@ -608,9 +613,14 @@ export const MastersManagerPanel = ({ fixedModuleKey = null, compact = false }) 
                               {canDelete && (
                                 <button
                                   type="button"
+                                  disabled={usage > 0}
                                   onClick={() => handleDelete(row)}
-                                  className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
-                                  title={usage > 0 ? 'In use — Archive instead' : 'Delete Master'}
+                                  className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                                  title={
+                                    usage > 0
+                                      ? `Cannot delete '${row.label}': in use by ${row.usage_summary || `${usage} record(s)`}. Archive / mark Inactive instead.`
+                                      : 'Delete Master'
+                                  }
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>

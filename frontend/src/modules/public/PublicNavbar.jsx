@@ -20,7 +20,7 @@ import {
 import { useAuth } from '../../context/AuthContext.jsx';
 import { PRODUCTS_DATA } from '../../data/productsData.js';
 
-export const PublicNavbar = () => {
+export const PublicNavbar = ({ isLanding = false }) => {
   const [isProductsDropdownOpen, setIsProductsDropdownOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const dropdownRef = useRef(null);
@@ -49,19 +49,28 @@ export const PublicNavbar = () => {
     };
   }, [isProductsDropdownOpen]);
 
-  const handleProductsClick = (e) => {
-    e.preventDefault();
+  const scrollToLandingSection = (sectionId, hashPath) => {
     setIsProductsDropdownOpen(false);
     setIsMobileMenuOpen(false);
 
     if (location.pathname === '/' || location.pathname === '/products') {
-      const section = document.getElementById('products-section');
+      const section = document.getElementById(sectionId);
       if (section) {
         section.scrollIntoView({ behavior: 'smooth' });
         return;
       }
     }
-    navigate('/#products');
+    navigate(hashPath);
+  };
+
+  const handleProductsClick = (e) => {
+    e.preventDefault();
+    scrollToLandingSection('products-section', '/#products');
+  };
+
+  const handlePricingClick = (e) => {
+    e.preventDefault();
+    scrollToLandingSection('pricing-section', '/#pricing');
   };
 
   const getProductIcon = (name) => {
@@ -113,11 +122,13 @@ export const PublicNavbar = () => {
           </Link>
 
           {/* Center Navigation */}
-          <div className="hidden md:flex items-center gap-8">
+          <div className="hidden md:flex items-center gap-1 rounded-full bg-neutral-100/80 border border-neutral-200/80 p-1">
             <Link
               to="/"
-              className={`text-xs font-medium transition-colors ${
-                location.pathname === '/' ? 'text-neutral-900' : 'text-neutral-500 hover:text-neutral-900'
+              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                location.pathname === '/'
+                  ? 'bg-white text-neutral-900 shadow-2xs'
+                  : 'text-neutral-600 hover:text-neutral-900'
               }`}
             >
               Home
@@ -127,8 +138,10 @@ export const PublicNavbar = () => {
               <button
                 type="button"
                 onClick={() => setIsProductsDropdownOpen(!isProductsDropdownOpen)}
-                className={`flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
-                  location.pathname.startsWith('/products') || isProductsDropdownOpen ? 'text-neutral-900' : 'text-neutral-500 hover:text-neutral-900'
+                className={`flex items-center gap-1 px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                  location.pathname.startsWith('/products') || isProductsDropdownOpen
+                    ? 'bg-white text-neutral-900 shadow-2xs'
+                    : 'text-neutral-600 hover:text-neutral-900'
                 }`}
               >
                 <span>Products</span>
@@ -225,15 +238,24 @@ export const PublicNavbar = () => {
             </div>
 
             <button
+              type="button"
               onClick={handleProductsClick}
-              className="text-xs font-medium text-neutral-500 hover:text-neutral-900 transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 rounded-full text-xs font-medium text-neutral-600 hover:text-neutral-900 transition-colors cursor-pointer"
             >
-              Overview
+              Modules
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePricingClick}
+              className="px-3.5 py-1.5 rounded-full text-xs font-medium text-neutral-600 hover:text-neutral-900 transition-colors cursor-pointer"
+            >
+              Pricing
             </button>
           </div>
 
           {/* Right Actions */}
-          <div className="hidden sm:flex items-center gap-2.5">
+          <div className="hidden sm:flex items-center gap-1.5">
             {token ? (
               <Link
                 to="/dashboard"
@@ -242,6 +264,21 @@ export const PublicNavbar = () => {
                 <span>Open Dashboard</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </Link>
+            ) : isLanding ? (
+              <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-neutral-50 border border-neutral-200">
+                <Link
+                  to="/login"
+                  className="px-3 py-1.5 text-xs font-medium text-neutral-700 hover:text-neutral-900 hover:bg-white rounded-lg transition-colors"
+                >
+                  Sign In
+                </Link>
+                <Link
+                  to="/signup?plan=trial&bundle=all"
+                  className="px-3 py-1.5 text-xs font-medium text-neutral-900 bg-white border border-neutral-200 hover:border-amber-700/50 hover:text-amber-800 rounded-lg transition-colors"
+                >
+                  Register Shop
+                </Link>
+              </div>
             ) : (
               <>
                 <Link
@@ -284,6 +321,14 @@ export const PublicNavbar = () => {
           >
             Home
           </Link>
+
+          <button
+            type="button"
+            onClick={handlePricingClick}
+            className="block text-xs font-medium text-neutral-700 hover:text-amber-700 cursor-pointer"
+          >
+            Pricing
+          </button>
 
           <div className="pt-2 border-t border-neutral-100 space-y-1.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 block">

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import {
   BookOpen,
   Share2,
@@ -9,13 +9,20 @@ import {
   Copy,
   Check,
   X,
-  Layers,
+  ImageOff,
   ExternalLink,
   Trash2,
   Clock,
   Eye,
   Filter,
   GitBranch,
+  ChevronLeft,
+  ChevronRight,
+  Maximize2,
+  Hammer,
+  Sparkles,
+  Boxes,
+  Star,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useModulePermissions } from '../../hooks/usePermission.js';
@@ -25,6 +32,17 @@ import { SkuBomModal } from '../../components/SkuBomModal.jsx';
 import { AuditBadge } from '../../components/AuditBadge.jsx';
 import { DesignPipelinePanel } from './DesignPipelinePanel.jsx';
 import { SHARE_VISIBILITY_MODES } from '../../utils/designPipelineHelpers.js';
+import {
+  buildApprovedDesignIndex,
+  formatWeight,
+  getDesignCatalogueCounts,
+  getDesignMetalPurityLabel,
+  isDesignApproved,
+  isWeightVerified,
+  parseFiniteNumber,
+} from '../../utils/designMasterHelpers.js';
+
+export { formatWeight };
 
 const DURATION_PRESETS = [
   { id: '24', label: '24 Hours' },
@@ -32,6 +50,30 @@ const DURATION_PRESETS = [
   { id: '720', label: '30 Days' },
   { id: 'custom', label: 'Custom Date & Time' },
 ];
+
+const DesignMediaFallback = ({ design, compact = false }) => {
+  const skuLabel = String(design?.sku || '').trim() || '—';
+  const metalPurityLabel = getDesignMetalPurityLabel(design);
+  return (
+    <div
+      className={`w-full h-full rounded-xl border border-dashed border-neutral-200 bg-gradient-to-b from-neutral-50 to-neutral-100/70 flex flex-col items-center justify-center text-center px-3 ${
+        compact ? 'py-3 gap-1.5' : 'pt-7 pb-3 gap-1.5'
+      }`}
+      data-testid="design-media-fallback"
+    >
+      <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white border border-neutral-200 text-neutral-400 text-[10px] font-medium">
+        <ImageOff className="w-3 h-3 shrink-0" />
+        <span>No photo</span>
+      </div>
+      <span className="font-mono text-xs font-semibold text-neutral-800 tracking-tight truncate max-w-full">
+        {skuLabel}
+      </span>
+      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-medium truncate max-w-full">
+        {metalPurityLabel}
+      </span>
+    </div>
+  );
+};
 
 export const DesignMasterPanel = ({
   currency = '₹',
@@ -59,7 +101,9 @@ export const DesignMasterPanel = ({
   );
   const [pipelineRefreshKey, setPipelineRefreshKey] = useState(0);
   const [designs, setDesigns] = useState([]);
+  const [designRequests, setDesignRequests] = useState([]);
   const [shares, setShares] = useState([]);
+  const [failedImgUrls, setFailedImgUrls] = useState(() => new Set());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [syncing, setSyncing] = useState(false);
@@ -101,6 +145,7 @@ export const DesignMasterPanel = ({
   const [skuModal, setSkuModal] = useState({ open: false, initialBom: null });
   const [previewDesign, setPreviewDesign] = useState(null);
   const [previewImgIdx, setPreviewImgIdx] = useState(0);
+  const [cardImgIdxMap, setCardImgIdxMap] = useState({});
 
   // Share Modal state
   const [clientCodes, setClientCodes] = useState([]);
@@ -120,6 +165,16 @@ export const DesignMasterPanel = ({
   const [latestShare, setLatestShare] = useState(null);
   const [copiedKey, setCopiedKey] = useState('');
 
+  const markImageFailed = useCallback((url) => {
+    if (!url) return;
+    setFailedImgUrls((prev) => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  }, []);
+
   const showToastMsg = (msg) => {
     setToast(msg);
     setTimeout(() => setToast(''), 3500);
@@ -136,14 +191,19 @@ export const DesignMasterPanel = ({
     dataInFlightRef.current = true;
     setLoading(true);
     try {
-      const [bomsRes, sharesRes, clientsRes] = await Promise.all([
+      const [bomsRes, sharesRes, clientsRes, requestsRes] = await Promise.all([
         apiRequest('/inventory/sku-boms'),
         apiRequest('/inventory/catalogue-shares'),
         apiRequest('/inventory/client-codes').catch(() => ({ success: false, clients: [] })),
+        apiRequest('/inventory/design-requests').catch(() => ({ success: false, requests: [] })),
       ]);
-      if (bomsRes.success) setDesigns(bomsRes.boms || []);
+      if (bomsRes.success) {
+        setDesigns(bomsRes.boms || []);
+        setFailedImgUrls(new Set());
+      }
       if (sharesRes.success) setShares(sharesRes.shares || []);
       if (clientsRes.success) setClientCodes(clientsRes.clients || []);
+      if (requestsRes.success) setDesignRequests(requestsRes.requests || []);
       setLoadError('');
       cooldownUntilRef.current = 0;
     } catch (err) {
@@ -166,7 +226,10 @@ export const DesignMasterPanel = ({
     try {
       const res = await apiRequest('/inventory/sku-boms/backfill', { method: 'POST' });
       if (res.success) {
-        if (Array.isArray(res.boms)) setDesigns(res.boms);
+        if (Array.isArray(res.boms)) {
+          setDesigns(res.boms);
+          setFailedImgUrls(new Set());
+        }
         showToastMsg(res.message || 'Jewellery SKUs synced into Design Master.');
         if (onRefreshInventory) onRefreshInventory();
       }
@@ -203,13 +266,13 @@ export const DesignMasterPanel = ({
 
   const filteredDesigns = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const minW = minWeight !== '' ? Number(minWeight) : null;
-    const maxW = maxWeight !== '' ? Number(maxWeight) : null;
-    const minP = minPrice !== '' ? Number(minPrice) : null;
-    const maxP = maxPrice !== '' ? Number(maxPrice) : null;
+    const minW = parseFiniteNumber(minWeight);
+    const maxW = parseFiniteNumber(maxWeight);
+    const minP = parseFiniteNumber(minPrice);
+    const maxP = parseFiniteNumber(maxPrice);
 
     return designs.filter((b) => {
-      if (b.is_active === false) return false;
+      if (!b || b.is_active === false) return false;
       if (q) {
         const hay = `${b.sku || ''} ${b.item_name || ''} ${b.design_no || ''} ${b.collection || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -224,17 +287,19 @@ export const DesignMasterPanel = ({
         if (String(b.fineness || '').toLowerCase() !== purityFilter.toLowerCase()) return false;
       }
       if (stockFilter !== 'ALL') {
-        const stockNum = Number(b.current_stock || 0);
+        const stockNum = parseFiniteNumber(b.current_stock) ?? 0;
         if (stockFilter === 'IN_STOCK' && stockNum <= 0) return false;
         if (stockFilter === 'LOW_STOCK' && b.stock_status !== 'LOW_STOCK') return false;
         if (stockFilter === 'MADE_TO_ORDER' && stockNum > 0) return false;
       }
-      const wt = Number(b.gross_wt || b.net_wt || 0);
-      if (minW !== null && !Number.isNaN(minW) && wt < minW) return false;
-      if (maxW !== null && !Number.isNaN(maxW) && wt > maxW) return false;
-      const price = Number(b.selling_price || 0);
-      if (minP !== null && !Number.isNaN(minP) && price < minP) return false;
-      if (maxP !== null && !Number.isNaN(maxP) && price > maxP) return false;
+      const gw = parseFiniteNumber(b.gross_wt);
+      const nw = parseFiniteNumber(b.net_wt);
+      const wt = gw !== null && gw > 0 ? gw : nw ?? 0;
+      if (minW !== null && wt < minW) return false;
+      if (maxW !== null && wt > maxW) return false;
+      const price = parseFiniteNumber(b.catalogue_price ?? b.cataloguePrice ?? b.selling_price) ?? 0;
+      if (minP !== null && price < minP) return false;
+      if (maxP !== null && price > maxP) return false;
       return true;
     });
   }, [designs, search, categoryFilter, metalFilter, purityFilter, stockFilter, minWeight, maxWeight, minPrice, maxPrice]);
@@ -273,6 +338,23 @@ export const DesignMasterPanel = ({
     return false;
   });
   const excludedPrivateCount = rawShareSelection.length - shareTargetDesigns.length;
+
+  const approvedDesignIndex = useMemo(
+    () => buildApprovedDesignIndex(designRequests),
+    [designRequests]
+  );
+
+  const catalogueCounts = useMemo(
+    () =>
+      getDesignCatalogueCounts({
+        designs,
+        filteredDesigns,
+        shareTargetDesigns,
+        selectedIds: filteredSelectedIds,
+        designRequests,
+      }),
+    [designs, filteredDesigns, shareTargetDesigns, filteredSelectedIds, designRequests]
+  );
 
   const copyShareUrl = (token, key = token) => {
     const fullUrl = `${window.location.origin}/catalogue/${token}`;
@@ -371,7 +453,7 @@ export const DesignMasterPanel = ({
               <span>Design Master</span>
             </h2>
             <p className="text-xs text-neutral-500 mt-0.5">
-              Showing {filteredDesigns.length} of {designs.length} shop design(s) • Inherited SKU images &amp; retail specs
+              Showing {catalogueCounts.showingCount} of {catalogueCounts.totalCount} shop design(s) • Inherited SKU images &amp; retail specs
             </p>
           </div>
 
@@ -428,33 +510,68 @@ export const DesignMasterPanel = ({
             </button>
           )}
 
-          {canShareCatalogue && (
-            <button
-              type="button"
-              onClick={() => {
-                setShareError('');
-                setLatestShare(null);
-                setShareForm({
-                  title: 'Curated Jewellery Catalogue',
-                  visibilityScope: 'PUBLIC',
-                  visibilityMode: 'FULL',
-                  preset: '168',
-                  customExpiresAt: '',
-                  clientAccountId: '',
-                  clientId: '',
-                  clientCode: '',
-                });
-                setShareModalOpen(true);
-              }}
-              disabled={rawShareSelection.length === 0}
-              className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-neutral-50 border border-neutral-200 text-[11px] tabular-nums"
+              data-testid="catalogue-counters"
             >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>
-                Share Filtered Catalogue ({shareTargetDesigns.length})
+              <span className="inline-flex items-center gap-1 text-neutral-700 font-medium">
+                <span className="text-neutral-400">Showing</span>
+                <strong className="font-semibold text-neutral-900">{catalogueCounts.showingCount}</strong>
+                <span className="text-neutral-400">/ {catalogueCounts.totalCount}</span>
               </span>
-            </button>
-          )}
+              <span className="text-neutral-300" aria-hidden="true">•</span>
+              <span className="inline-flex items-center gap-1 text-sky-800 font-medium">
+                <span className="text-sky-600">Filtered</span>
+                <strong className="font-semibold text-sky-950">{catalogueCounts.filteredCount}</strong>
+              </span>
+              <span className="text-neutral-300" aria-hidden="true">•</span>
+              <span
+                className="inline-flex items-center gap-1 text-emerald-800 font-medium"
+                title={`${catalogueCounts.approvedCount} approved in view (${catalogueCounts.totalApprovedCount} approved total)`}
+              >
+                <span className="text-emerald-600">Approved</span>
+                <strong className="font-semibold text-emerald-950">{catalogueCounts.approvedCount}</strong>
+              </span>
+              {catalogueCounts.selectedCount > 0 && (
+                <>
+                  <span className="text-neutral-300" aria-hidden="true">•</span>
+                  <span className="inline-flex items-center gap-1 text-amber-800 font-medium">
+                    <span className="text-amber-600">Selected</span>
+                    <strong className="font-semibold text-amber-950">{catalogueCounts.selectedCount}</strong>
+                  </span>
+                </>
+              )}
+            </div>
+
+            {canShareCatalogue && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShareError('');
+                  setLatestShare(null);
+                  setShareForm({
+                    title: 'Curated Jewellery Catalogue',
+                    visibilityScope: 'PUBLIC',
+                    visibilityMode: 'FULL',
+                    preset: '168',
+                    customExpiresAt: '',
+                    clientAccountId: '',
+                    clientId: '',
+                    clientCode: '',
+                  });
+                  setShareModalOpen(true);
+                }}
+                disabled={rawShareSelection.length === 0}
+                className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>
+                  Share Filtered Catalogue ({shareTargetDesigns.length})
+                </span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -623,10 +740,40 @@ export const DesignMasterPanel = ({
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {filteredDesigns.map((d) => {
-            const imgs = Array.isArray(d.images) ? d.images.filter(Boolean) : [];
-            const primaryImg = imgs[0] || '';
+            const resolvedImgs = Array.from(
+              new Set(
+                (Array.isArray(d.images) ? d.images : [])
+                  .map((src) => resolveMediaUrl(src))
+                  .filter(Boolean)
+              )
+            );
+            const validImgs = resolvedImgs.filter((url) => !failedImgUrls.has(url)).slice(0, 5);
+            const primaryImg = validImgs[0] || '';
+            const cardActiveIdx = Math.min(cardImgIdxMap[d.id] || 0, Math.max(0, validImgs.length - 1));
+            const activeCardImg = validImgs[cardActiveIdx] || primaryImg;
             const isSelected = filteredSelectedIds.includes(d.id);
-            const inStock = Number(d.current_stock || 0) > 0;
+            const stockCount = parseFiniteNumber(d.current_stock) ?? 0;
+            const inStock = stockCount > 0;
+            const sellingPrice = parseFiniteNumber(d.catalogue_price ?? d.cataloguePrice ?? d.selling_price);
+            const isApproved = isDesignApproved(
+              d,
+              approvedDesignIndex.approvedRequestIds,
+              approvedDesignIndex.approvedSkus
+            );
+            const grossDisplay = formatWeight(d.gross_wt, {
+              verified: isWeightVerified(d, 'gross_wt'),
+            });
+            const netDisplay = formatWeight(d.net_wt, {
+              verified: isWeightVerified(d, 'net_wt'),
+            });
+            const metalPurityParts = [d.metal, d.fineness]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean);
+            const categoryLabel = String(d.category || '').trim();
+            const specLine =
+              [...metalPurityParts, categoryLabel].filter(Boolean).join(' • ') || 'Jewellery';
+            const cardTitle = String(d.item_name || '').trim() || d.sku || 'Untitled Design';
+
             return (
               <div
                 key={d.id}
@@ -634,13 +781,13 @@ export const DesignMasterPanel = ({
                   setPreviewDesign(d);
                   setPreviewImgIdx(0);
                 }}
-                className={`group bg-white rounded-2xl border overflow-hidden transition-all cursor-pointer flex flex-col ${
+                className={`group bg-white rounded-2xl border overflow-hidden transition-all cursor-pointer flex flex-col h-full ${
                   isSelected
                     ? 'border-amber-600 ring-2 ring-amber-200'
                     : 'border-neutral-200 hover:border-amber-300 hover:shadow-md'
                 }`}
               >
-                <div className="relative h-52 w-full bg-white p-4 border-b border-neutral-100 flex items-center justify-center">
+                <div className="relative h-52 w-full shrink-0 bg-white p-3.5 border-b border-neutral-100 flex items-center justify-center">
                   <button
                     type="button"
                     onClick={(e) => {
@@ -648,7 +795,7 @@ export const DesignMasterPanel = ({
                       toggleSelected(d.id);
                     }}
                     title="Include in specific selection"
-                    className={`absolute top-2.5 left-2.5 w-6 h-6 rounded-lg border flex items-center justify-center text-[11px] cursor-pointer ${
+                    className={`absolute top-2.5 left-2.5 z-10 w-6 h-6 rounded-lg border flex items-center justify-center text-[11px] cursor-pointer ${
                       isSelected
                         ? 'bg-amber-700 border-amber-700 text-white'
                         : 'bg-white/90 border-neutral-200 text-transparent hover:border-amber-400'
@@ -658,7 +805,7 @@ export const DesignMasterPanel = ({
                   </button>
 
                   <span
-                    className={`absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                    className={`absolute top-2.5 right-2.5 z-10 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                       inStock
                         ? d.stock_status === 'LOW_STOCK'
                           ? 'bg-amber-50 text-amber-800 border border-amber-200'
@@ -666,87 +813,176 @@ export const DesignMasterPanel = ({
                         : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
                     }`}
                   >
-                    {inStock ? `In Stock (${d.current_stock})` : 'Made to Order'}
+                    {inStock ? `In Stock (${stockCount})` : 'Made to Order'}
                   </span>
 
-                  {primaryImg ? (
+                  {activeCardImg ? (
                     <img
-                      src={resolveMediaUrl(primaryImg)}
-                      alt={d.item_name || d.sku}
+                      src={activeCardImg}
+                      alt={cardTitle}
+                      onError={() => markImageFailed(activeCardImg)}
                       className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-105"
                     />
                   ) : (
-                    <div className="flex flex-col items-center justify-center text-neutral-300 gap-1">
-                      <Layers className="w-8 h-8" />
-                      <span className="text-[10px] font-mono">{d.sku}</span>
-                    </div>
+                    <DesignMediaFallback design={d} />
                   )}
 
-                  {imgs.length > 1 && (
-                    <span className="absolute bottom-2 right-2.5 px-2 py-0.5 rounded-full bg-neutral-900/70 text-white text-[10px]">
-                      {imgs.length} views
-                    </span>
+                  {validImgs.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCardImgIdxMap((prev) => ({
+                            ...prev,
+                            [d.id]: (cardActiveIdx - 1 + validImgs.length) % validImgs.length,
+                          }));
+                        }}
+                        aria-label="Previous design photo"
+                        className="opacity-0 group-hover:opacity-100 absolute left-2 top-1/2 -translate-y-1/2 z-10 w-6 h-6 rounded-full bg-white/90 border border-neutral-200 text-neutral-700 hover:bg-white shadow-xs flex items-center justify-center cursor-pointer transition-opacity"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCardImgIdxMap((prev) => ({
+                            ...prev,
+                            [d.id]: (cardActiveIdx + 1) % validImgs.length,
+                          }));
+                        }}
+                        aria-label="Next design photo"
+                        className="opacity-0 group-hover:opacity-100 absolute right-2 top-1/2 -translate-y-1/2 z-10 w-6 h-6 rounded-full bg-white/90 border border-neutral-200 text-neutral-700 hover:bg-white shadow-xs flex items-center justify-center cursor-pointer transition-opacity"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="absolute bottom-2 left-2.5 z-10 px-1.5 py-0.5 rounded-full bg-white/90 border border-neutral-200 text-neutral-700 text-[9px] font-medium">
+                        {cardActiveIdx === 0 ? 'Primary' : `View ${cardActiveIdx + 1}`}
+                      </span>
+                      <span className="absolute bottom-2 right-2.5 z-10 px-2 py-0.5 rounded-full bg-neutral-900/70 text-white text-[10px]">
+                        {cardActiveIdx + 1} / {validImgs.length}
+                      </span>
+                    </>
                   )}
                 </div>
 
-                <div className="p-4 flex-1 flex flex-col justify-between space-y-3 text-xs">
-                  {d.is_public === false && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold font-mono">
-                      Private
-                      {d.assigned_client_code
-                        ? ` • ${d.assigned_client_code}${canShowNames && d.assigned_client_name ? ` (${d.assigned_client_name})` : ''}`
-                        : ''}
-                    </span>
-                  )}
+                {validImgs.length > 1 && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="px-3 py-1.5 bg-neutral-50/70 border-b border-neutral-100 flex items-center gap-1.5 overflow-x-auto"
+                    data-testid="design-card-gallery-strip"
+                  >
+                    {validImgs.map((thumbUrl, tIdx) => (
+                      <button
+                        key={tIdx}
+                        type="button"
+                        onClick={() =>
+                          setCardImgIdxMap((prev) => ({ ...prev, [d.id]: tIdx }))
+                        }
+                        title={tIdx === 0 ? 'Primary Image' : `Additional Image ${tIdx}`}
+                        className={`relative w-8 h-8 rounded-lg border bg-white p-0.5 shrink-0 cursor-pointer overflow-hidden ${
+                          cardActiveIdx === tIdx
+                            ? 'border-amber-700 ring-1 ring-amber-400'
+                            : 'border-neutral-200 hover:border-amber-300'
+                        }`}
+                      >
+                        <img
+                          src={thumbUrl}
+                          alt={`${cardTitle} view ${tIdx + 1}`}
+                          onError={() => markImageFailed(thumbUrl)}
+                          className="w-full h-full object-contain"
+                        />
+                        {tIdx === 0 && (
+                          <span className="absolute top-0.5 left-0.5 w-1.5 h-1.5 rounded-full bg-amber-600" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono font-semibold text-amber-800 text-[11px] truncate">
-                        {d.sku}
-                      </span>
-                      {d.design_no && (
-                        <span className="font-mono text-[10px] text-neutral-400">
-                          {d.design_no}
+                <div className="p-4 flex-1 flex flex-col text-xs">
+                  <div className="flex-1 flex flex-col">
+                    {(d.is_public === false || isApproved) && (
+                      <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                        {d.is_public === false && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold font-mono max-w-full truncate">
+                            Private
+                            {d.assigned_client_code
+                              ? ` • ${d.assigned_client_code}${canShowNames && d.assigned_client_name ? ` (${d.assigned_client_name})` : ''}`
+                              : ''}
+                          </span>
+                        )}
+                        {isApproved && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold">
+                            Approved
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-amber-800 text-[11px] truncate">
+                          {d.sku}
                         </span>
-                      )}
+                        {d.design_no && (
+                          <span className="font-mono text-[10px] text-neutral-400 shrink-0">
+                            {d.design_no}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="font-semibold text-neutral-900 line-clamp-2 leading-snug">
+                        {cardTitle}
+                      </h3>
+                      <p className="text-[11px] text-neutral-500 truncate">
+                        {specLine}
+                      </p>
                     </div>
-                    <h3 className="font-semibold text-neutral-900 line-clamp-2 leading-snug">
-                      {d.item_name || d.sku}
-                    </h3>
-                    <p className="text-[11px] text-neutral-500">
-                      {d.metal || 'Gold'} • {d.fineness || '22K (916)'}
-                      {d.category ? ` • ${d.category}` : ''}
-                    </p>
                   </div>
 
-                  <div className="pt-2 border-t border-neutral-100 flex items-center justify-between gap-2">
-                    <div>
-                      <span className="text-[10px] text-neutral-400 block">
-                        Gr {Number(d.gross_wt || 0).toFixed(2)}g / Net {Number(d.net_wt || 0).toFixed(2)}g
+                  <div className="mt-auto pt-3 space-y-2.5">
+                    <div className="pt-2 border-t border-neutral-100 flex items-baseline justify-between gap-2">
+                      <span className="text-[10px] text-neutral-400 font-mono truncate">
+                        Gr {grossDisplay} / Net {netDisplay}
                       </span>
-                      <span className="font-mono font-semibold text-neutral-900 text-sm">
-                        {Number(d.selling_price || 0) > 0
-                          ? `${currency}${Number(d.selling_price).toLocaleString('en-IN')}`
+                      <span className="font-mono font-semibold text-neutral-900 text-sm shrink-0">
+                        {d.valuation_hidden
+                          ? 'Restricted'
+                          : sellingPrice !== null && sellingPrice > 0
+                          ? `${currency}${sellingPrice.toLocaleString('en-IN')}`
                           : 'On Request'}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5">
+
+                    <div className="pt-2 border-t border-neutral-100 flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <AuditBadge variant="table" record={d} />
+                      </div>
                       {canEditBom && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSkuModal({ open: true, initialBom: d });
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-[11px] font-medium text-neutral-700 cursor-pointer"
-                        >
-                          Edit BOM
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Link
+                            to={`/inventory/sku/${encodeURIComponent(d.id)}/edit`}
+                            state={{ returnTo: '/inventory?tab=DESIGN_MASTER' }}
+                            onClick={(e) => e.stopPropagation()}
+                            title="Open in Full-Page Editor"
+                            className="p-1.5 rounded-lg border border-neutral-200 hover:bg-amber-50 hover:border-amber-300 text-neutral-600 hover:text-amber-800"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5" />
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSkuModal({ open: true, initialBom: d });
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-[11px] font-medium text-neutral-700 cursor-pointer whitespace-nowrap"
+                          >
+                            Edit BOM
+                          </button>
+                        </div>
                       )}
                     </div>
-                  </div>
-                  <div className="pt-2 border-t border-neutral-100">
-                    <AuditBadge variant="table" record={d} />
                   </div>
                 </div>
               </div>
@@ -843,91 +1079,285 @@ export const DesignMasterPanel = ({
         </>
       )}
 
-      {/* Design Lightbox Preview Modal */}
-      {previewDesign && (
-        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-neutral-200 max-w-2xl w-full overflow-hidden shadow-2xl">
-            <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
-              <div>
-                <span className="font-mono text-xs font-semibold text-amber-800">{previewDesign.sku}</span>
-                <h3 className="text-sm font-semibold text-neutral-900">{previewDesign.item_name}</h3>
+      {/* Design Detail Drawer (with 5-slot Gallery Carousel, Specs, BOM & Moulds) */}
+      {previewDesign && (() => {
+        const previewResolvedImgs = Array.from(
+          new Set(
+            (Array.isArray(previewDesign.images) ? previewDesign.images : [])
+              .map((src) => resolveMediaUrl(src))
+              .filter(Boolean)
+          )
+        ).slice(0, 5);
+        const safeIdx = Math.min(previewImgIdx, Math.max(0, previewResolvedImgs.length - 1));
+        const currentPreviewUrl = previewResolvedImgs[safeIdx] || '';
+        const activePreviewImg =
+          currentPreviewUrl && !failedImgUrls.has(currentPreviewUrl) ? currentPreviewUrl : '';
+        const previewPrice = parseFiniteNumber(previewDesign.catalogue_price ?? previewDesign.cataloguePrice ?? previewDesign.selling_price);
+        const previewStock = parseFiniteNumber(previewDesign.current_stock) ?? 0;
+        const previewMoulds = Array.isArray(previewDesign.mould_details) ? previewDesign.mould_details : [];
+        const previewStones = Array.isArray(previewDesign.stone_bom) ? previewDesign.stone_bom : [];
+        const previewComponents = Array.isArray(previewDesign.component_bom) ? previewDesign.component_bom : [];
+
+        return (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex justify-end"
+          onClick={() => setPreviewDesign(null)}
+          data-testid="design-detail-drawer"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl border-l border-neutral-200 flex flex-col"
+          >
+            <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between sticky top-0 bg-white z-20">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-xs font-semibold text-amber-800">{previewDesign.sku}</span>
+                  {previewDesign.design_no && (
+                    <span className="font-mono text-[11px] text-neutral-400">({previewDesign.design_no})</span>
+                  )}
+                </div>
+                <h3 className="text-sm font-semibold text-neutral-900 truncate">{previewDesign.item_name}</h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setPreviewDesign(null)}
-                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {canEditBom && (
+                  <Link
+                    to={`/inventory/sku/${encodeURIComponent(previewDesign.id)}/edit`}
+                    state={{ returnTo: '/inventory?tab=DESIGN_MASTER' }}
+                    className="px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium inline-flex items-center gap-1"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" /> Full Page
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewDesign(null)}
+                  className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-            <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
+
+            <div className="p-5 space-y-5 text-xs flex-1">
+              {/* Carousel Gallery Preview */}
               <div className="space-y-2.5">
-                <div className="h-64 bg-white border border-neutral-200 rounded-xl p-4 flex items-center justify-center">
-                  {Array.isArray(previewDesign.images) && previewDesign.images[previewImgIdx] ? (
+                <div className="relative h-72 bg-white border border-neutral-200 rounded-2xl p-4 flex items-center justify-center">
+                  {activePreviewImg ? (
                     <img
-                      src={resolveMediaUrl(previewDesign.images[previewImgIdx])}
-                      alt={previewDesign.item_name}
+                      src={activePreviewImg}
+                      alt={previewDesign.item_name || previewDesign.sku}
+                      onError={() => markImageFailed(activePreviewImg)}
                       className="w-full h-full object-contain"
                     />
                   ) : (
-                    <Layers className="w-10 h-10 text-neutral-300" />
+                    <DesignMediaFallback design={previewDesign} compact />
+                  )}
+
+                  {previewResolvedImgs.length > 0 && (
+                    <span
+                      className={`absolute top-3 left-3 px-2.5 py-0.5 rounded-full text-[10px] font-semibold inline-flex items-center gap-1 ${
+                        safeIdx === 0
+                          ? 'bg-amber-700 text-white'
+                          : 'bg-neutral-100 text-neutral-700 border border-neutral-200'
+                      }`}
+                    >
+                      {safeIdx === 0 && <Star className="w-2.5 h-2.5" />}
+                      {safeIdx === 0 ? 'Primary Image (Main)' : `Additional Image #${safeIdx}`}
+                    </span>
+                  )}
+
+                  {previewResolvedImgs.length > 1 && (
+                    <>
+                      <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full bg-neutral-900/75 text-white text-[10px] font-mono">
+                        {safeIdx + 1} / {previewResolvedImgs.length}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewImgIdx(
+                            (safeIdx - 1 + previewResolvedImgs.length) % previewResolvedImgs.length
+                          )
+                        }
+                        aria-label="Previous image"
+                        className="absolute left-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/95 border border-neutral-200 shadow flex items-center justify-center text-neutral-700 hover:bg-white cursor-pointer"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewImgIdx((safeIdx + 1) % previewResolvedImgs.length)
+                        }
+                        aria-label="Next image"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/95 border border-neutral-200 shadow flex items-center justify-center text-neutral-700 hover:bg-white cursor-pointer"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </>
                   )}
                 </div>
-                {Array.isArray(previewDesign.images) && previewDesign.images.length > 1 && (
-                  <div className="flex gap-2">
-                    {previewDesign.images.map((src, idx) => (
+
+                {previewResolvedImgs.length > 1 && (
+                  <div className="flex flex-wrap gap-2">
+                    {previewResolvedImgs.map((resolvedSrc, idx) => {
+                      const thumbFailed = failedImgUrls.has(resolvedSrc);
+                      return (
                       <button
                         key={idx}
                         type="button"
                         onClick={() => setPreviewImgIdx(idx)}
-                        className={`w-14 h-14 rounded-lg border p-1 bg-white cursor-pointer ${
-                          previewImgIdx === idx ? 'border-amber-700 ring-1 ring-amber-400' : 'border-neutral-200'
+                        className={`relative w-16 h-16 rounded-xl border p-1 bg-white cursor-pointer flex items-center justify-center ${
+                          safeIdx === idx ? 'border-amber-700 ring-2 ring-amber-300' : 'border-neutral-200 hover:border-amber-300'
                         }`}
                       >
-                        <img src={resolveMediaUrl(src)} alt={`View ${idx + 1}`} className="w-full h-full object-contain" />
+                        {idx === 0 && (
+                          <span className="absolute -top-1.5 -right-1.5 px-1 py-0.2 rounded bg-amber-700 text-white text-[8px] font-bold">
+                            MAIN
+                          </span>
+                        )}
+                        {thumbFailed ? (
+                          <ImageOff className="w-4 h-4 text-neutral-300" />
+                        ) : (
+                          <img
+                            src={resolvedSrc}
+                            alt={`View ${idx + 1}`}
+                            onError={() => markImageFailed(resolvedSrc)}
+                            className="w-full h-full object-contain"
+                          />
+                        )}
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
 
-              <div className="space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-2.5 bg-neutral-50 p-3.5 rounded-xl border border-neutral-200">
-                  <div>
-                    <span className="text-neutral-400 block text-[10px]">Metal</span>
-                    <span className="font-semibold text-neutral-900">{previewDesign.metal || '—'}</span>
-                  </div>
-                  <div>
-                    <span className="text-neutral-400 block text-[10px]">Purity</span>
-                    <span className="font-semibold text-neutral-900">{previewDesign.fineness || '—'}</span>
-                  </div>
-                  <div>
-                    <span className="text-neutral-400 block text-[10px]">Gross Weight</span>
-                    <span className="font-mono font-semibold text-neutral-900">{Number(previewDesign.gross_wt || 0).toFixed(3)} g</span>
-                  </div>
-                  <div>
-                    <span className="text-neutral-400 block text-[10px]">Net Weight</span>
-                    <span className="font-mono font-semibold text-neutral-900">{Number(previewDesign.net_wt || 0).toFixed(3)} g</span>
-                  </div>
-                  <div>
-                    <span className="text-neutral-400 block text-[10px]">Design No</span>
-                    <span className="font-mono text-neutral-800">{previewDesign.design_no || '—'}</span>
-                  </div>
-                  <div>
-                    <span className="text-neutral-400 block text-[10px]">Stock</span>
-                    <span className="font-semibold text-neutral-900">
-                      {Number(previewDesign.current_stock || 0) > 0 ? `${previewDesign.current_stock} in vault` : 'Made to Order'}
-                    </span>
-                  </div>
+              {/* Core Specs & Price */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-neutral-50 p-3.5 rounded-xl border border-neutral-200">
+                <div>
+                  <span className="text-neutral-400 block text-[10px]">Item Type</span>
+                  <span className="font-semibold text-neutral-900">{previewDesign.category || '—'}</span>
                 </div>
-                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center justify-between">
+                <div>
+                  <span className="text-neutral-400 block text-[10px]">Metal / Purity</span>
+                  <span className="font-semibold text-neutral-900">
+                    {[previewDesign.metal, previewDesign.fineness].filter(Boolean).join(' • ') || '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-neutral-400 block text-[10px]">Gross Weight</span>
+                  <span className="font-mono font-semibold text-neutral-900">
+                    {formatWeight(previewDesign.gross_wt, {
+                      verified: isWeightVerified(previewDesign, 'gross_wt'),
+                      decimals: 3,
+                      spaceBeforeUnit: true,
+                    })}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-neutral-400 block text-[10px]">Net Weight</span>
+                  <span className="font-mono font-semibold text-neutral-900">
+                    {formatWeight(previewDesign.net_wt, {
+                      verified: isWeightVerified(previewDesign, 'net_wt'),
+                      decimals: 3,
+                      spaceBeforeUnit: true,
+                    })}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-neutral-400 block text-[10px]">Metal Color / Size</span>
+                  <span className="text-neutral-800">
+                    {[previewDesign.color, previewDesign.size].filter(Boolean).join(' / ') || '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-neutral-400 block text-[10px]">Stock</span>
+                  <span className="font-semibold text-neutral-900">
+                    {previewStock > 0 ? `${previewStock} in vault` : 'Made to Order'}
+                  </span>
+                </div>
+                <div className="col-span-2 flex items-center justify-between bg-amber-50/80 border border-amber-200 rounded-lg px-3 py-1.5">
                   <span className="font-medium text-amber-900">Catalogue Price</span>
-                  <span className="font-mono text-base font-bold text-amber-900">
-                    {Number(previewDesign.selling_price || 0) > 0
-                      ? `${currency}${Number(previewDesign.selling_price).toLocaleString('en-IN')}`
+                  <span className="font-mono text-sm font-bold text-amber-900">
+                    {previewDesign.valuation_hidden
+                      ? 'Restricted'
+                      : previewPrice !== null && previewPrice > 0
+                      ? `${currency}${previewPrice.toLocaleString('en-IN')}`
                       : 'On Request'}
                   </span>
                 </div>
+              </div>
+
+              {/* BOM Breakdown Summaries */}
+              {Array.isArray(previewDesign.default_process_ids) && previewDesign.default_process_ids.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-neutral-600 uppercase tracking-wider">Process Sequence</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {previewDesign.default_process_ids.map((code, i) => (
+                      <span key={`${code}-${i}`} className="px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 font-mono text-[11px] text-amber-900">
+                        {i + 1}. {code}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {previewStones.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-neutral-600 uppercase tracking-wider inline-flex items-center gap-1">
+                    <Sparkles className="w-3 h-3 text-amber-700" /> Stone BOM ({previewStones.length})
+                  </span>
+                  <div className="divide-y divide-neutral-100 border border-neutral-200 rounded-xl bg-neutral-50/60">
+                    {previewStones.map((s, idx) => (
+                      <div key={idx} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono font-medium text-neutral-800">{s.stone_sku || 'Stone'}</span>
+                        <span className="text-neutral-500">
+                          {[s.shape, s.color, s.quality, s.setting_type].filter(Boolean).join(' • ')}
+                        </span>
+                        <span className="font-mono text-neutral-700">{s.pcs || 0} pcs • {s.total_ct || 0} ct</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {previewComponents.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-neutral-600 uppercase tracking-wider inline-flex items-center gap-1">
+                    <Boxes className="w-3 h-3 text-amber-700" /> Component BOM ({previewComponents.length})
+                  </span>
+                  <div className="divide-y divide-neutral-100 border border-neutral-200 rounded-xl bg-neutral-50/60">
+                    {previewComponents.map((c, idx) => (
+                      <div key={idx} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-medium text-neutral-800">{c.name || c.comp_sku}</span>
+                        <span className="text-neutral-500">{[c.metal, c.purity].filter(Boolean).join(' • ')}</span>
+                        <span className="font-mono text-neutral-700">{c.pcs ?? c.qty ?? 1} pcs • {c.weight ?? c.wt ?? 0}g</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {previewMoulds.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-neutral-600 uppercase tracking-wider inline-flex items-center gap-1">
+                    <Hammer className="w-3 h-3 text-amber-700" /> Die / Mould Details ({previewMoulds.length})
+                  </span>
+                  <div className="divide-y divide-neutral-100 border border-neutral-200 rounded-xl bg-neutral-50/60">
+                    {previewMoulds.map((m, idx) => (
+                      <div key={idx} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono font-semibold text-neutral-900">{m.mould_no}</span>
+                        <span className="text-neutral-600">
+                          {m.pcs || 1} pcs • Wax {m.wax_wt || 0}g • {m.metal || '—'}
+                          {m.notes ? ` • ${m.notes}` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -935,16 +1365,25 @@ export const DesignMasterPanel = ({
                     setPreviewDesign(null);
                     setSkuModal({ open: true, initialBom: target });
                   }}
-                  className="w-full py-2.5 rounded-xl bg-neutral-900 text-white font-medium cursor-pointer"
+                  className="py-2.5 px-4 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white font-medium cursor-pointer"
                 >
-                  Open in Shared SKU &amp; BOM Editor
+                  Open in SKU &amp; BOM Modal
                 </button>
-                <AuditBadge variant="detail" record={previewDesign} />
+                <Link
+                  to={`/inventory/sku/${encodeURIComponent(previewDesign.id)}/edit`}
+                  state={{ returnTo: '/inventory?tab=DESIGN_MASTER' }}
+                  className="py-2.5 px-4 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-medium text-center inline-flex items-center justify-center gap-1.5"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Open Full Page Workspace</span>
+                </Link>
               </div>
+              <AuditBadge variant="detail" record={previewDesign} />
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Share Filtered Catalogue Modal */}
       {shareModalOpen && (
@@ -1202,6 +1641,7 @@ export const DesignMasterPanel = ({
         showCreateInventoryOption={false}
         onClose={() => setSkuModal({ open: false, initialBom: null })}
         onSaved={() => {
+          setFailedImgUrls(new Set());
           loadData({ manual: true });
           setPipelineRefreshKey((k) => k + 1);
           if (onRefreshInventory) onRefreshInventory();

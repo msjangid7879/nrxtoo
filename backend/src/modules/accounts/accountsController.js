@@ -23,6 +23,10 @@ import {
   redactCostingAndValuation,
 } from '../../config/modulePermissionsConfig.js';
 import { getAuditActor } from '../../utils/auditTrail.js';
+import {
+  buildBulkAccountUsageMap,
+  checkAccountMasterUsageBreakdown,
+} from '../../utils/masterReferentialGuard.js';
 
 let accountsInitPromise = null;
 
@@ -545,15 +549,21 @@ export const listAccounts = async (req, res, next) => {
       entriesByAccount.get(e.account_id).push(e);
     }
 
-    let accounts = (accRes.rows || []).map((row) =>
-      maskAccountForRole(
+    const accUsageMap = await buildBulkAccountUsageMap(shopId, accRes.rows || []);
+
+    let accounts = (accRes.rows || []).map((row) => {
+      const usage = accUsageMap.get(String(row.id || '').trim());
+      return maskAccountForRole(
         {
           ...row,
           opening_entries: entriesByAccount.get(row.id) || [],
+          usage_count: usage ? usage.totalCount : 0,
+          usage_breakdown: usage ? usage.breakdown : [],
+          usage_summary: usage ? usage.summary : '',
         },
         canSeeClientNames
-      )
-    );
+      );
+    });
 
     if (search && String(search).trim()) {
       const q = String(search).trim().toLowerCase();
@@ -1343,10 +1353,16 @@ const saveAccountInternal = async (req, res, next, { forceClientScope = false } 
       account: maskedOut,
     });
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (client) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
     next(err);
   } finally {
-    client.release();
+    if (client) client.release();
   }
 };
 
@@ -1482,28 +1498,25 @@ export const duplicateAccount = async (req, res, next) => {
 };
 
 const deleteAccountInternal = async (req, res, next, { clientOnly = false } = {}) => {
-  const client = await getClient();
+  let client = null;
   try {
     await ensureAccountsTables();
     const shopId = req.shopId;
     const rawId = String(req.params.id || '').trim();
     const isNumeric = /^\d+$/.test(rawId);
 
-    await client.query('BEGIN');
-    const accRes = await client.query(
+    const lookupRes = await query(
       `SELECT * FROM shop_accounts
        WHERE shop_id = $1
          AND (id = $2 ${isNumeric ? 'OR client_id = $3' : ''})
-       FOR UPDATE`,
+       LIMIT 1`,
       isNumeric ? [shopId, rawId, Number(rawId)] : [shopId, rawId]
     );
-    if (accRes.rowCount === 0) {
-      await client.query('ROLLBACK');
+    if (lookupRes.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Account not found.' });
     }
-    const acc = accRes.rows[0];
-    if (clientOnly && String(acc.account_type || '').toUpperCase() !== 'CLIENT' && !acc.client_id) {
-      await client.query('ROLLBACK');
+    const targetAcc = lookupRes.rows[0];
+    if (clientOnly && String(targetAcc.account_type || '').toUpperCase() !== 'CLIENT' && !targetAcc.client_id) {
       return res.status(403).json({
         success: false,
         message: 'Forbidden: Only Client accounts may be removed from Client Directory.',
@@ -1511,16 +1524,40 @@ const deleteAccountInternal = async (req, res, next, { clientOnly = false } = {}
     }
     const bdChkDel = checkBackdateEditWindow({
       user: req.user,
-      recordDate: acc.as_of_date || acc.created_at,
+      recordDate: targetAcc.as_of_date || targetAcc.created_at,
     });
     if (!bdChkDel.allowed) {
-      await client.query('ROLLBACK');
       return res.status(403).json({
         success: false,
         code: 'FORBIDDEN_EDIT_WINDOW',
         message: bdChkDel.reason,
       });
     }
+
+    // Hard referential-integrity guard: NEVER allow deletion if referenced (even for ADMIN / SHOP_ADMIN; no force bypass)
+    const usage = await checkAccountMasterUsageBreakdown({ shopId, account: targetAcc });
+    if (usage.inUse) {
+      return res.status(409).json({
+        success: false,
+        in_use: true,
+        usage_count: usage.totalCount,
+        usage_breakdown: usage.breakdown,
+        usage_summary: usage.summary,
+        message: usage.message,
+      });
+    }
+
+    client = await getClient();
+    await client.query('BEGIN');
+    const accRes = await client.query(
+      `SELECT * FROM shop_accounts WHERE id = $1 AND shop_id = $2 FOR UPDATE`,
+      [targetAcc.id, shopId]
+    );
+    if (accRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ success: false, message: 'Account not found.' });
+    }
+    const acc = accRes.rows[0];
     const id = acc.id;
 
     // Check if account is linked to stock opening txns or accounting activity
@@ -1562,10 +1599,16 @@ const deleteAccountInternal = async (req, res, next, { clientOnly = false } = {}
     await client.query('COMMIT');
     res.json({ success: true, message: `Deleted account '${acc.account_code}'.` });
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (client) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
     next(err);
   } finally {
-    client.release();
+    if (client) client.release();
   }
 };
 

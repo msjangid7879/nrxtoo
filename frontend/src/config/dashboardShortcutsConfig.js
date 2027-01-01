@@ -133,10 +133,15 @@ export const DEFAULT_SHORTCUT_PRIORITY = [
   'admin:users',
 ];
 
-export const buildAllowedShortcuts = ({ user, activeShop, enabledModules = [] }) => {
+export const buildAllowedShortcuts = ({ user, activeShop, enabledModules = [], hasPermission }) => {
   if (!user) return [];
   const enabledSet = new Set(Array.isArray(enabledModules) ? enabledModules : []);
-  const canShowProd = hasProductionModuleAccess(user, activeShop, enabledModules);
+  const canShowProd = hasProductionModuleAccess({
+    enabledModules,
+    activeShop,
+    user,
+    hasPermission,
+  });
   const invTypes = Array.isArray(activeShop?.inventory_types_config)
     ? activeShop.inventory_types_config.filter((t) => t && t.is_enabled !== false)
     : [

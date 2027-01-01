@@ -5,21 +5,30 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronUp,
   Columns,
   Eye,
   Grid,
   Plus,
   Printer,
   Save,
+  SlidersHorizontal,
   Split,
   Star,
+  Tags,
   Trash2,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { formatJobNo } from '../../utils/jobNumber.js';
 import { printCustomJobCard } from '../../utils/printDocument.js';
-import { AuditBadge } from '../../components/AuditBadge.jsx';
+import {
+  AuditBadge,
+  formatAuditSummaryText,
+  formatAuditTimestamp,
+  normalizeAuditRecord,
+} from '../../components/AuditBadge.jsx';
 import {
   createStarterJobCardLayout,
   getPaperDimensionsMm,
@@ -70,8 +79,9 @@ export const JobCardFormatDesignerModal = ({
     buildDraftTemplate({ isFirst: templates.length === 0, existingCount: templates.length })
   );
   const [selectedCellPos, setSelectedCellPos] = useState({ rowIdx: 0, cellIdx: 0 });
+  const [centerTab, setCenterTab] = useState('grid');
+  const [inspectorExpanded, setInspectorExpanded] = useState(false);
   const [previewWithRealJob, setPreviewWithRealJob] = useState(Boolean(previewJob));
-  const [showFieldToggles, setShowFieldToggles] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -91,6 +101,8 @@ export const JobCardFormatDesignerModal = ({
       setDraft(buildDraftTemplate({ isFirst: true, existingCount: 0 }));
     }
     setSelectedCellPos({ rowIdx: 0, cellIdx: 0 });
+    setCenterTab('grid');
+    setInspectorExpanded(false);
   }, [isOpen]);
 
   useEffect(() => {
@@ -120,6 +132,7 @@ export const JobCardFormatDesignerModal = ({
       layout_json: normalizeJobCardLayout(tpl.layout_json, tpl.page_size),
     });
     setSelectedCellPos({ rowIdx: 0, cellIdx: 0 });
+    setInspectorExpanded(false);
   };
 
   const handleNewTemplate = (starterSize = 'A4') => {
@@ -133,6 +146,7 @@ export const JobCardFormatDesignerModal = ({
       })
     );
     setSelectedCellPos({ rowIdx: 0, cellIdx: 0 });
+    setInspectorExpanded(false);
   };
 
   const handlePageSizeChange = (nextSize) => {
@@ -559,18 +573,22 @@ export const JobCardFormatDesignerModal = ({
               ) : (
                 templates.map((t) => {
                   const selected = draft.id === t.id;
+                  const audit = normalizeAuditRecord(t);
+                  const auditLine = audit.wasModified
+                    ? `Mod ${audit.updatedByName || '—'} • ${formatAuditTimestamp(audit.updatedAt)}`
+                    : `By ${audit.createdByName || '—'} • ${formatAuditTimestamp(audit.createdAt)}`;
                   return (
                     <div
                       key={t.id}
                       onClick={() => handleSelectTemplate(t)}
-                      className={`p-2.5 rounded-xl border cursor-pointer space-y-1.5 transition-colors ${
+                      className={`p-2 rounded-xl border cursor-pointer space-y-1 transition-colors ${
                         selected
                           ? 'bg-amber-50 border-amber-400 shadow-xs'
                           : 'bg-white border-neutral-200 hover:border-neutral-300'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-1">
-                        <span className="font-semibold text-neutral-900 leading-tight break-words">
+                      <div className="flex items-start justify-between gap-1.5">
+                        <span className="font-semibold text-neutral-900 leading-tight break-words text-[11px]">
                           {t.name}
                         </span>
                         {t.is_default && (
@@ -579,10 +597,17 @@ export const JobCardFormatDesignerModal = ({
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] font-mono text-neutral-500">
-                        {t.page_size} • {t.orientation}
+                      <div className="flex items-center gap-1">
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-neutral-100 border border-neutral-200 text-[9.5px] font-mono text-neutral-700">
+                          {t.page_size} • {t.orientation}
+                        </span>
                       </div>
-                      <AuditBadge variant="compact" record={t} />
+                      <div
+                        className="text-[10px] text-neutral-400 truncate"
+                        title={formatAuditSummaryText(t)}
+                      >
+                        {auditLine}
+                      </div>
                       <div className="flex items-center justify-between gap-1 pt-1 border-t border-neutral-100">
                         {!t.is_default && canUpdate ? (
                           <button
@@ -608,7 +633,7 @@ export const JobCardFormatDesignerModal = ({
                               e.stopPropagation();
                               handleDeleteTemplate(t.id);
                             }}
-                            className="p-1 text-neutral-400 hover:text-rose-700 cursor-pointer"
+                            className="p-0.5 text-neutral-400 hover:text-rose-700 cursor-pointer"
                             title="Delete Format"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -622,512 +647,708 @@ export const JobCardFormatDesignerModal = ({
             </div>
           </div>
 
-          {/* CENTER: Excel-Style Visual Form Grid & Cell Inspector */}
+          {/* CENTER: 3-Tab Workspace (Layout Grid | Fields & Blocks | Page Setup) + Contextual Cell Inspector */}
           <div className="lg:col-span-6 border-b lg:border-b-0 lg:border-r border-neutral-200 flex flex-col min-h-0 overflow-hidden">
-            {/* Template Metadata & Page Controls */}
-            <div className="p-3 bg-neutral-50 border-b border-neutral-200 space-y-2.5">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div className="col-span-2">
-                  <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-0.5">
-                    Format Name *
-                  </label>
-                  <input
-                    type="text"
-                    value={draft.name}
-                    onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
-                    placeholder="e.g. Standard A4 Workshop Card"
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white font-medium"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-0.5">
-                    Paper Size
-                  </label>
-                  <select
-                    value={draft.page_size}
-                    onChange={(e) => handlePageSizeChange(e.target.value)}
-                    className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 bg-white"
-                  >
-                    {JOB_CARD_PAGE_SIZES.map((sz) => (
-                      <option key={sz} value={sz}>{sz}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-0.5">
-                    Orientation
-                  </label>
-                  <select
-                    value={draft.orientation}
-                    onChange={(e) => setDraft((p) => ({ ...p, orientation: e.target.value }))}
-                    className="w-full px-2 py-1.5 rounded-lg border border-neutral-200 bg-white"
-                  >
-                    {JOB_CARD_ORIENTATIONS.map((o) => (
-                      <option key={o} value={o}>{o}</option>
-                    ))}
-                  </select>
-                </div>
+            {/* Center Workspace Tab Bar */}
+            <div className="px-3 py-2 bg-neutral-50 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div
+                role="tablist"
+                aria-label="Designer workspace sections"
+                className="inline-flex items-center rounded-xl bg-neutral-200/70 p-0.5 gap-0.5"
+              >
+                {[
+                  { key: 'grid', label: 'Layout Grid', Icon: Grid },
+                  { key: 'fields', label: 'Fields & Blocks', Icon: Tags },
+                  { key: 'setup', label: 'Page Setup', Icon: SlidersHorizontal },
+                ].map(({ key, label, Icon }) => {
+                  const active = centerTab === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setCenterTab(key)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-white text-neutral-900 shadow-xs'
+                          : 'text-neutral-600 hover:text-neutral-900'
+                      }`}
+                    >
+                      <Icon className={`w-3.5 h-3.5 ${active ? 'text-amber-700' : 'text-neutral-400'}`} />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
-                <div className="flex items-center gap-1">
-                  <span className="text-neutral-500">Title:</span>
-                  <input
-                    type="text"
-                    value={layout.customTitle}
-                    onChange={(e) => updateLayout({ customTitle: e.target.value })}
-                    placeholder="PRODUCTION JOB CARD"
-                    className="w-36 px-2 py-1 rounded border border-neutral-200 bg-white"
-                  />
-                </div>
-                <div className="flex items-center gap-1">
-                  <Columns className="w-3.5 h-3.5 text-neutral-500" />
-                  <span className="text-neutral-500">Cols:</span>
-                  <select
-                    value={layout.columns}
-                    onChange={(e) => handleColumnCountChange(e.target.value)}
-                    className="px-1.5 py-1 rounded border border-neutral-200 bg-white font-mono"
-                  >
-                    {[2, 3, 4, 5, 6].map((n) => (
-                      <option key={n} value={n}>{n}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center gap-1">
-                  <span className="text-neutral-500">Font:</span>
-                  <input
-                    type="number"
-                    min="7"
-                    max="18"
-                    value={layout.fontSizePx}
-                    onChange={(e) => updateLayout({ fontSizePx: Number(e.target.value || 11) })}
-                    className="w-12 px-1.5 py-1 rounded border border-neutral-200 bg-white font-mono"
-                  />
-                </div>
-                {draft.page_size === 'Thermal/Sticker' && (
-                  <>
-                    <div className="flex items-center gap-1">
-                      <span className="text-neutral-500">W(mm):</span>
-                      <input
-                        type="number"
-                        min="30"
-                        max="300"
-                        value={layout.paperWidthMm || 100}
-                        onChange={(e) => updateLayout({ paperWidthMm: Number(e.target.value || 100) })}
-                        className="w-14 px-1.5 py-1 rounded border border-neutral-200 bg-white font-mono"
-                      />
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <span className="text-neutral-500">H(mm):</span>
-                      <input
-                        type="number"
-                        min="20"
-                        max="300"
-                        value={layout.paperHeightMm || 75}
-                        onChange={(e) => updateLayout({ paperHeightMm: Number(e.target.value || 75) })}
-                        className="w-14 px-1.5 py-1 rounded border border-neutral-200 bg-white font-mono"
-                      />
-                    </div>
-                  </>
-                )}
-                <label className="inline-flex items-center gap-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={layout.showGridBorders}
-                    onChange={(e) => updateLayout({ showGridBorders: e.target.checked })}
-                    className="accent-amber-700"
-                  />
-                  <span>Borders</span>
-                </label>
-                <label className="inline-flex items-center gap-1 cursor-pointer font-semibold text-amber-900">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draft.is_default)}
-                    onChange={(e) => setDraft((p) => ({ ...p, is_default: e.target.checked }))}
-                    className="accent-amber-700"
-                  />
-                  <span>Set as Default</span>
-                </label>
-                {!draft.id && (
-                  <select
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value) {
-                        setDraft((p) => ({
-                          ...p,
-                          page_size: e.target.value,
-                          layout_json: createStarterJobCardLayout(e.target.value),
-                        }));
-                      }
-                    }}
-                    className="px-2 py-1 rounded border border-amber-200 bg-amber-50 text-amber-900 text-[10px] font-medium"
-                  >
-                    <option value="">Load Starter Preset...</option>
-                    <option value="A4">Standard A4 Grid</option>
-                    <option value="A5">Compact A5 Grid</option>
-                    <option value="Thermal/Sticker">Thermal / Sticker Grid</option>
-                  </select>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowFieldToggles((v) => !v)}
-                  className="ml-auto px-2 py-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 text-[10px] font-medium cursor-pointer"
-                >
-                  {showFieldToggles ? 'Hide Field Toggles' : 'Show Field Toggles'}
-                </button>
+              <div className="flex items-center gap-1.5 text-[10px] text-neutral-500 min-w-0">
+                <span className="truncate max-w-[160px] font-medium text-neutral-700" title={draft.name}>
+                  {draft.name || 'Untitled Format'}
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-white border border-neutral-200 font-mono text-neutral-600 shrink-0">
+                  {draft.page_size} • {layout.columns} cols
+                </span>
               </div>
             </div>
 
-            {/* Field Toggle Chips (On/Off for all 26 placeholders) */}
-            {showFieldToggles && (
-              <div className="px-3 py-2 bg-white border-b border-neutral-200 space-y-1.5 max-h-32 overflow-y-auto">
-                {JOB_CARD_PLACEHOLDER_GROUPS.map((grp) => (
-                  <div key={grp.group} className="flex flex-wrap items-center gap-1">
-                    <span className="text-[10px] font-bold uppercase text-neutral-400 w-24 shrink-0">
-                      {grp.group}:
-                    </span>
-                    {grp.items.map((item) => {
-                      const active = isPlaceholderPresent(layout, item.token);
-                      return (
-                        <button
-                          key={item.token}
-                          type="button"
-                          onClick={() => updateLayout((cur) => togglePlaceholderInLayout(cur, item))}
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border cursor-pointer ${
-                            active
-                              ? 'bg-amber-50 border-amber-300 text-amber-900 font-medium'
-                              : 'bg-neutral-50 border-neutral-200 text-neutral-400 line-through'
-                          }`}
-                          title={`Toggle ${item.token}`}
-                        >
-                          {active && <Check className="w-2.5 h-2.5 text-amber-700" />}
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
+            {centerTab === 'grid' && (
+              <>
+                {/* Column Width Header Strip */}
+                <div className="px-3 py-2 bg-white border-b border-neutral-200 flex flex-wrap items-center gap-1.5 shrink-0">
+                  <span className="text-[10px] font-bold uppercase text-neutral-500 mr-0.5">
+                    Col Widths (%):
+                  </span>
+                  {layout.colWidths.map((w, cIdx) => (
+                    <div
+                      key={cIdx}
+                      className="inline-flex items-center gap-1 bg-neutral-50 border border-neutral-200 rounded-md px-1.5 py-0.5"
+                    >
+                      <span className="font-mono font-bold text-[10px] text-amber-800">
+                        {excelColLetter(cIdx)}
+                      </span>
+                      <input
+                        type="number"
+                        min="5"
+                        max="90"
+                        step="1"
+                        value={Math.round(w)}
+                        onChange={(e) => handleColWidthChange(cIdx, e.target.value)}
+                        className="w-10 px-1 py-0.5 text-[10px] font-mono bg-white border border-neutral-200 rounded text-right"
+                      />
+                      <span className="text-[10px] text-neutral-400">%</span>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateLayout((cur) => ({ ...cur, colWidths: normalizeColWidths(cur.columns, []) }))
+                    }
+                    className="px-2 py-1 rounded-md border border-neutral-200 bg-white hover:bg-neutral-50 text-[10px] font-medium cursor-pointer"
+                  >
+                    Equalize
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAddRow}
+                    className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-[10px] font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Add Row
+                  </button>
+                </div>
+
+                {/* Full-Height Excel-Style Visual Grid Workspace */}
+                <div className="flex-1 overflow-auto p-3 bg-neutral-100/70">
+                  <div className="bg-white border border-neutral-300 rounded-xl overflow-hidden shadow-xs">
+                    <table className="w-full table-fixed border-collapse">
+                      <colgroup>
+                        <col style={{ width: '112px' }} />
+                        {layout.colWidths.map((w, i) => (
+                          <col key={i} style={{ width: `${w}%` }} />
+                        ))}
+                      </colgroup>
+                      <thead>
+                        <tr className="bg-neutral-100 border-b border-neutral-300 text-[10px] font-mono text-neutral-600">
+                          <th className="py-2 px-2.5 border-r border-neutral-300 text-left">Row / Order</th>
+                          {layout.colWidths.map((w, i) => (
+                            <th key={i} className="py-2 px-2 border-r border-neutral-200 text-center">
+                              {excelColLetter(i)} ({Math.round(w)}%)
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {layout.rows.map((row, rIdx) => {
+                          const rowDisabled = row.enabled === false;
+                          let usedCols = 0;
+                          return (
+                            <tr
+                              key={row.id || rIdx}
+                              className={`border-b border-neutral-200 ${rowDisabled ? 'opacity-45 bg-neutral-50' : ''}`}
+                            >
+                              {/* Row Gutter Controls */}
+                              <td className="p-2 border-r border-neutral-300 bg-neutral-50 align-top">
+                                <div className="flex items-center justify-between gap-1">
+                                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={!rowDisabled}
+                                      onChange={(e) =>
+                                        updateLayout((cur) => ({
+                                          ...cur,
+                                          rows: cur.rows.map((r, ri) =>
+                                            ri === rIdx ? { ...r, enabled: e.target.checked } : r
+                                          ),
+                                        }))
+                                      }
+                                      className="accent-amber-700"
+                                    />
+                                    <span className="font-mono text-[10px] font-bold text-neutral-700">
+                                      R{rIdx + 1}
+                                    </span>
+                                  </label>
+                                  <div className="flex items-center gap-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={rIdx === 0}
+                                      onClick={() => handleMoveRow(rIdx, -1)}
+                                      className="p-0.5 rounded hover:bg-neutral-200 disabled:opacity-30 cursor-pointer"
+                                      title="Move row up"
+                                    >
+                                      <ArrowUp className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={rIdx === layout.rows.length - 1}
+                                      onClick={() => handleMoveRow(rIdx, 1)}
+                                      className="p-0.5 rounded hover:bg-neutral-200 disabled:opacity-30 cursor-pointer"
+                                      title="Move row down"
+                                    >
+                                      <ArrowDown className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={layout.rows.length <= 1}
+                                      onClick={() => handleRemoveRow(rIdx)}
+                                      className="p-0.5 rounded text-neutral-400 hover:text-rose-700 disabled:opacity-30 cursor-pointer"
+                                      title="Delete row"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+
+                              {/* Row Cells */}
+                              {(row.cells || []).map((cell, cIdx) => {
+                                const remaining = Math.max(1, layout.columns - usedCols);
+                                const span = Math.min(remaining, Math.max(1, cell.colSpan || 1));
+                                usedCols += span;
+                                const isSelected =
+                                  selectedCellPos.rowIdx === rIdx && selectedCellPos.cellIdx === cIdx;
+                                return (
+                                  <td
+                                    key={cell.id || cIdx}
+                                    colSpan={span}
+                                    onClick={() => {
+                                      setSelectedCellPos({ rowIdx: rIdx, cellIdx: cIdx });
+                                      setInspectorExpanded(true);
+                                    }}
+                                    style={{ backgroundColor: cell.bg || '#ffffff' }}
+                                    className={`p-2 border-r border-neutral-200 align-top cursor-pointer transition-all ${
+                                      cell.enabled === false ? 'opacity-40' : ''
+                                    } ${isSelected ? 'ring-2 ring-inset ring-amber-600' : 'hover:bg-amber-50/40'}`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1 mb-0.5">
+                                      <span className="text-[9.5px] font-bold uppercase text-neutral-500 truncate">
+                                        {cell.label || '—'}
+                                      </span>
+                                      {span > 1 && (
+                                        <span className="px-1 rounded bg-neutral-200/80 text-[8.5px] font-mono text-neutral-700 shrink-0">
+                                          ×{span}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div
+                                      className={`text-[10.5px] font-mono text-neutral-800 truncate ${
+                                        cell.bold ? 'font-bold' : ''
+                                      }`}
+                                      title={cell.valueTemplate}
+                                    >
+                                      {cell.valueTemplate || '(empty)'}
+                                    </div>
+                                  </td>
+                                );
+                              })}
+                              {layout.columns - usedCols > 0 && (
+                                <td
+                                  colSpan={layout.columns - usedCols}
+                                  className="p-2 bg-neutral-50/50 text-[9px] text-neutral-400"
+                                >
+                                  +
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
-                ))}
+                </div>
+
+                {/* Contextual Cell Inspector (Collapsed 1-line summary by default; expands on cell click) */}
+                {activeCell &&
+                  (!inspectorExpanded ? (
+                    <div className="px-3 py-2 bg-neutral-50 border-t border-neutral-200 flex items-center justify-between gap-2 shrink-0">
+                      <div className="flex items-center gap-2 min-w-0 text-[11px] text-neutral-600">
+                        <span className="font-semibold text-neutral-900 shrink-0">
+                          Cell Inspector
+                        </span>
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white border border-neutral-200 text-neutral-700 shrink-0">
+                          R{selectedCellPos.rowIdx + 1}:C{selectedCellPos.cellIdx + 1}
+                          {(activeCell.colSpan || 1) > 1 ? ` ×${activeCell.colSpan}` : ''}
+                        </span>
+                        <span className="truncate text-neutral-500">
+                          {activeCell.label || 'No label'} —{' '}
+                          <span className="font-mono text-neutral-700">
+                            {activeCell.valueTemplate || '(empty)'}
+                          </span>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setInspectorExpanded(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-100 text-[10px] font-semibold text-neutral-800 shrink-0 cursor-pointer"
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        <span>Edit Cell</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-neutral-50 border-t border-neutral-200 space-y-2 shrink-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-neutral-900">
+                          Cell Inspector — Row {selectedCellPos.rowIdx + 1}, Col{' '}
+                          {selectedCellPos.cellIdx + 1} (Span {activeCell.colSpan || 1})
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={!activeRow || selectedCellPos.cellIdx >= activeRow.cells.length - 1}
+                            onClick={() =>
+                              handleMergeCellRight(selectedCellPos.rowIdx, selectedCellPos.cellIdx)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 text-[10px] font-medium cursor-pointer disabled:opacity-40"
+                            title="Merge this cell with the cell to its right"
+                          >
+                            <span>Merge →</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={(activeCell.colSpan || 1) <= 1}
+                            onClick={() =>
+                              handleSplitCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 text-[10px] font-medium cursor-pointer disabled:opacity-40"
+                            title="Split merged cell back into single columns"
+                          >
+                            <Split className="w-3 h-3" />
+                            <span>Split</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={selectedCellPos.cellIdx <= 0}
+                            onClick={() =>
+                              handleMoveCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, -1)
+                            }
+                            className="p-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 disabled:opacity-40 cursor-pointer"
+                            title="Move cell left"
+                          >
+                            <ArrowLeft className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!activeRow || selectedCellPos.cellIdx >= activeRow.cells.length - 1}
+                            onClick={() =>
+                              handleMoveCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, 1)
+                            }
+                            className="p-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 disabled:opacity-40 cursor-pointer"
+                            title="Move cell right"
+                          >
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInspectorExpanded(false)}
+                            className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 text-[10px] font-medium text-neutral-600 cursor-pointer ml-1"
+                            title="Collapse Cell Inspector"
+                          >
+                            <ChevronDown className="w-3 h-3" />
+                            <span>Collapse</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                        <div className="sm:col-span-4">
+                          <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">
+                            Custom Header / Label
+                          </label>
+                          <input
+                            type="text"
+                            value={activeCell.label || ''}
+                            onChange={(e) =>
+                              handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, {
+                                label: e.target.value,
+                              })
+                            }
+                            placeholder="e.g. JOB CARD NO"
+                            className="w-full px-2 py-1 rounded border border-neutral-200 bg-white text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">
+                            Value / Placeholder Template
+                          </label>
+                          <input
+                            type="text"
+                            value={activeCell.valueTemplate || ''}
+                            onChange={(e) =>
+                              handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, {
+                                valueTemplate: e.target.value,
+                              })
+                            }
+                            placeholder="e.g. {{job_no}} or {{metal}} {{color}}"
+                            className="w-full px-2 py-1 rounded border border-neutral-200 bg-white font-mono text-xs"
+                          />
+                        </div>
+                        <div className="sm:col-span-3 flex flex-wrap items-center gap-1.5">
+                          <select
+                            value={activeCell.align || 'left'}
+                            onChange={(e) =>
+                              handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, {
+                                align: e.target.value,
+                              })
+                            }
+                            className="px-1.5 py-1 rounded border border-neutral-200 bg-white text-[10px]"
+                          >
+                            <option value="left">Left</option>
+                            <option value="center">Center</option>
+                            <option value="right">Right</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, {
+                                bold: !activeCell.bold,
+                              })
+                            }
+                            className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                              activeCell.bold
+                                ? 'bg-neutral-900 text-white border-neutral-900'
+                                : 'bg-white border-neutral-200'
+                            }`}
+                          >
+                            B
+                          </button>
+                          <label className="inline-flex items-center gap-1 text-[10px] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={activeCell.enabled !== false}
+                              onChange={(e) =>
+                                handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, {
+                                  enabled: e.target.checked,
+                                })
+                              }
+                              className="accent-amber-700"
+                            />
+                            <span>Show</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <span className="text-[10px] text-neutral-500">Shade:</span>
+                        {CELL_SHADES.map((sh) => (
+                          <button
+                            key={sh.hex}
+                            type="button"
+                            onClick={() =>
+                              handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, {
+                                bg: sh.hex,
+                              })
+                            }
+                            style={{ backgroundColor: sh.hex }}
+                            title={sh.label}
+                            className={`w-4 h-4 rounded border cursor-pointer ${
+                              activeCell.bg === sh.hex
+                                ? 'ring-2 ring-amber-700 border-amber-700'
+                                : 'border-neutral-300'
+                            }`}
+                          />
+                        ))}
+                        <span className="text-[10px] text-neutral-500 ml-2">Insert Token:</span>
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const tok = e.target.value;
+                            if (!tok) return;
+                            for (const g of JOB_CARD_PLACEHOLDER_GROUPS) {
+                              const found = g.items.find((it) => it.token === tok);
+                              if (found) {
+                                handleInsertPlaceholder(found);
+                                break;
+                              }
+                            }
+                          }}
+                          className="px-2 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-900 font-mono text-[10px]"
+                        >
+                          <option value="">+ Insert Placeholder...</option>
+                          {JOB_CARD_PLACEHOLDER_GROUPS.map((g) => (
+                            <optgroup key={g.group} label={g.group}>
+                              {g.items.map((it) => (
+                                <option key={it.token} value={it.token}>
+                                  {it.token} — {it.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ))}
+              </>
+            )}
+
+            {centerTab === 'fields' && (
+              <div className="flex-1 overflow-y-auto p-4 space-y-3.5 bg-neutral-50/50">
+                <p className="text-[11px] text-neutral-500">
+                  Toggle fields and report blocks on or off across the printable Job Card layout. Active tokens reflect immediately in the live preview.
+                </p>
+                {JOB_CARD_PLACEHOLDER_GROUPS.map((grp) => {
+                  const activeCount = grp.items.filter((it) =>
+                    isPlaceholderPresent(layout, it.token)
+                  ).length;
+                  return (
+                    <div
+                      key={grp.group}
+                      className="bg-white border border-neutral-200 rounded-xl p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-neutral-100">
+                        <h4 className="text-[11px] font-bold uppercase tracking-wider text-neutral-800">
+                          {grp.group}
+                        </h4>
+                        <span className="px-2 py-0.5 rounded-full bg-neutral-100 text-[10px] font-mono text-neutral-600">
+                          {activeCount} / {grp.items.length} active
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {grp.items.map((item) => {
+                          const active = isPlaceholderPresent(layout, item.token);
+                          return (
+                            <button
+                              key={item.token}
+                              type="button"
+                              onClick={() =>
+                                updateLayout((cur) => togglePlaceholderInLayout(cur, item))
+                              }
+                              title={`Toggle ${item.token}`}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-amber-50 border-amber-300 text-amber-900 font-medium shadow-sm'
+                                  : 'bg-neutral-50 border-neutral-200 text-neutral-400 hover:border-neutral-300 hover:text-neutral-600'
+                              }`}
+                            >
+                              {active && <Check className="w-3 h-3 text-amber-700 shrink-0" />}
+                              <span className={!active ? 'line-through' : ''}>{item.label}</span>
+                              <span className="font-mono text-[9.5px] opacity-70">{item.token}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
-            {/* Excel-Style Visual Grid Workspace */}
-            <div className="flex-1 overflow-auto p-3 space-y-2 bg-neutral-100/70">
-              {/* Column Width Header Strip */}
-              <div className="bg-white border border-neutral-200 rounded-xl p-2 flex flex-wrap items-center gap-2">
-                <span className="text-[10px] font-bold uppercase text-neutral-500">Column Widths (%):</span>
-                {layout.colWidths.map((w, cIdx) => (
-                  <div key={cIdx} className="inline-flex items-center gap-1 bg-neutral-50 border border-neutral-200 rounded px-1.5 py-0.5">
-                    <span className="font-mono font-bold text-[10px] text-amber-800">{excelColLetter(cIdx)}</span>
-                    <input
-                      type="number"
-                      min="5"
-                      max="90"
-                      step="1"
-                      value={Math.round(w)}
-                      onChange={(e) => handleColWidthChange(cIdx, e.target.value)}
-                      className="w-11 px-1 py-0.5 text-[10px] font-mono bg-white border border-neutral-200 rounded text-right"
-                    />
-                    <span className="text-[10px] text-neutral-400">%</span>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => updateLayout((cur) => ({ ...cur, colWidths: normalizeColWidths(cur.columns, []) }))}
-                  className="px-2 py-0.5 rounded border border-neutral-200 bg-white hover:bg-neutral-50 text-[10px] cursor-pointer"
-                >
-                  Equalize
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAddRow}
-                  className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-neutral-900 text-white text-[10px] font-semibold cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" /> Add Row
-                </button>
-              </div>
-
-              {/* Excel Grid Rows */}
-              <div className="bg-white border border-neutral-300 rounded-xl overflow-hidden shadow-xs">
-                <table className="w-full table-fixed border-collapse">
-                  <colgroup>
-                    <col style={{ width: '110px' }} />
-                    {layout.colWidths.map((w, i) => (
-                      <col key={i} style={{ width: `${w}%` }} />
-                    ))}
-                  </colgroup>
-                  <thead>
-                    <tr className="bg-neutral-100 border-b border-neutral-300 text-[10px] font-mono text-neutral-600">
-                      <th className="py-1.5 px-2 border-r border-neutral-300 text-left">Row / Order</th>
-                      {layout.colWidths.map((w, i) => (
-                        <th key={i} className="py-1.5 px-2 border-r border-neutral-200 text-center">
-                          {excelColLetter(i)} ({Math.round(w)}%)
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {layout.rows.map((row, rIdx) => {
-                      const rowDisabled = row.enabled === false;
-                      let usedCols = 0;
-                      return (
-                        <tr
-                          key={row.id || rIdx}
-                          className={`border-b border-neutral-200 ${rowDisabled ? 'opacity-45 bg-neutral-50' : ''}`}
-                        >
-                          {/* Row Gutter Controls */}
-                          <td className="p-1.5 border-r border-neutral-300 bg-neutral-50 align-top">
-                            <div className="flex items-center justify-between gap-1">
-                              <label className="inline-flex items-center gap-1 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={!rowDisabled}
-                                  onChange={(e) =>
-                                    updateLayout((cur) => ({
-                                      ...cur,
-                                      rows: cur.rows.map((r, ri) =>
-                                        ri === rIdx ? { ...r, enabled: e.target.checked } : r
-                                      ),
-                                    }))
-                                  }
-                                  className="accent-amber-700"
-                                />
-                                <span className="font-mono text-[10px] font-bold text-neutral-700">R{rIdx + 1}</span>
-                              </label>
-                              <div className="flex items-center gap-0.5">
-                                <button
-                                  type="button"
-                                  disabled={rIdx === 0}
-                                  onClick={() => handleMoveRow(rIdx, -1)}
-                                  className="p-0.5 rounded hover:bg-neutral-200 disabled:opacity-30 cursor-pointer"
-                                  title="Move row up"
-                                >
-                                  <ArrowUp className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={rIdx === layout.rows.length - 1}
-                                  onClick={() => handleMoveRow(rIdx, 1)}
-                                  className="p-0.5 rounded hover:bg-neutral-200 disabled:opacity-30 cursor-pointer"
-                                  title="Move row down"
-                                >
-                                  <ArrowDown className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={layout.rows.length <= 1}
-                                  onClick={() => handleRemoveRow(rIdx)}
-                                  className="p-0.5 rounded text-neutral-400 hover:text-rose-700 disabled:opacity-30 cursor-pointer"
-                                  title="Delete row"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              </div>
-                            </div>
-                          </td>
-
-                          {/* Row Cells */}
-                          {(row.cells || []).map((cell, cIdx) => {
-                            const remaining = Math.max(1, layout.columns - usedCols);
-                            const span = Math.min(remaining, Math.max(1, cell.colSpan || 1));
-                            usedCols += span;
-                            const isSelected = selectedCellPos.rowIdx === rIdx && selectedCellPos.cellIdx === cIdx;
-                            return (
-                              <td
-                                key={cell.id || cIdx}
-                                colSpan={span}
-                                onClick={() => setSelectedCellPos({ rowIdx: rIdx, cellIdx: cIdx })}
-                                style={{ backgroundColor: cell.bg || '#ffffff' }}
-                                className={`p-1.5 border-r border-neutral-200 align-top cursor-pointer transition-all ${
-                                  cell.enabled === false ? 'opacity-40' : ''
-                                } ${isSelected ? 'ring-2 ring-inset ring-amber-600' : 'hover:bg-amber-50/40'}`}
-                              >
-                                <div className="flex items-center justify-between gap-1 mb-0.5">
-                                  <span className="text-[9px] font-bold uppercase text-neutral-500 truncate">
-                                    {cell.label || '—'}
-                                  </span>
-                                  {span > 1 && (
-                                    <span className="px-1 rounded bg-neutral-200/80 text-[8px] font-mono text-neutral-700 shrink-0">
-                                      ×{span}
-                                    </span>
-                                  )}
-                                </div>
-                                <div
-                                  className={`text-[10px] font-mono text-neutral-800 truncate ${
-                                    cell.bold ? 'font-bold' : ''
-                                  }`}
-                                  title={cell.valueTemplate}
-                                >
-                                  {cell.valueTemplate || '(empty)'}
-                                </div>
-                              </td>
-                            );
-                          })}
-                          {layout.columns - usedCols > 0 && (
-                            <td colSpan={layout.columns - usedCols} className="p-1.5 bg-neutral-50/50 text-[9px] text-neutral-400">
-                              +
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Selected Cell Inspector */}
-            {activeCell && (
-              <div className="p-3 bg-neutral-50 border-t border-neutral-200 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-neutral-900">
-                    Cell Inspector — Row {selectedCellPos.rowIdx + 1}, Col {selectedCellPos.cellIdx + 1} (Span {activeCell.colSpan || 1})
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={!activeRow || selectedCellPos.cellIdx >= activeRow.cells.length - 1}
-                      onClick={() => handleMergeCellRight(selectedCellPos.rowIdx, selectedCellPos.cellIdx)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 text-[10px] font-medium cursor-pointer disabled:opacity-40"
-                      title="Merge this cell with the cell to its right"
-                    >
-                      <span>Merge →</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={(activeCell.colSpan || 1) <= 1}
-                      onClick={() => handleSplitCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 text-[10px] font-medium cursor-pointer disabled:opacity-40"
-                      title="Split merged cell back into single columns"
-                    >
-                      <Split className="w-3 h-3" />
-                      <span>Split</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={selectedCellPos.cellIdx <= 0}
-                      onClick={() => handleMoveCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, -1)}
-                      className="p-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 disabled:opacity-40 cursor-pointer"
-                      title="Move cell left"
-                    >
-                      <ArrowLeft className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!activeRow || selectedCellPos.cellIdx >= activeRow.cells.length - 1}
-                      onClick={() => handleMoveCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, 1)}
-                      className="p-1 rounded border border-neutral-200 bg-white hover:bg-neutral-100 disabled:opacity-40 cursor-pointer"
-                      title="Move cell right"
-                    >
-                      <ArrowRight className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-                  <div className="sm:col-span-4">
-                    <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Custom Header / Label</label>
-                    <input
-                      type="text"
-                      value={activeCell.label || ''}
-                      onChange={(e) =>
-                        handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, { label: e.target.value })
-                      }
-                      placeholder="e.g. JOB CARD NO"
-                      className="w-full px-2 py-1 rounded border border-neutral-200 bg-white text-xs"
-                    />
-                  </div>
-                  <div className="sm:col-span-5">
-                    <label className="block text-[10px] font-semibold text-neutral-500 mb-0.5">Value / Placeholder Template</label>
-                    <input
-                      type="text"
-                      value={activeCell.valueTemplate || ''}
-                      onChange={(e) =>
-                        handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, { valueTemplate: e.target.value })
-                      }
-                      placeholder="e.g. {{job_no}} or {{metal}} {{color}}"
-                      className="w-full px-2 py-1 rounded border border-neutral-200 bg-white font-mono text-xs"
-                    />
-                  </div>
-                  <div className="sm:col-span-3 flex flex-wrap items-center gap-1.5">
-                    <select
-                      value={activeCell.align || 'left'}
-                      onChange={(e) =>
-                        handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, { align: e.target.value })
-                      }
-                      className="px-1.5 py-1 rounded border border-neutral-200 bg-white text-[10px]"
-                    >
-                      <option value="left">Left</option>
-                      <option value="center">Center</option>
-                      <option value="right">Right</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, { bold: !activeCell.bold })
-                      }
-                      className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
-                        activeCell.bold ? 'bg-neutral-900 text-white border-neutral-900' : 'bg-white border-neutral-200'
-                      }`}
-                    >
-                      B
-                    </button>
-                    <label className="inline-flex items-center gap-1 text-[10px] cursor-pointer">
+            {centerTab === 'setup' && (
+              <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-neutral-50/50">
+                {/* Format Name & Default */}
+                <div className="bg-white border border-neutral-200 rounded-xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-neutral-100">
+                    <h4 className="text-[11px] font-bold uppercase tracking-wider text-neutral-800">
+                      Format Identity &amp; Default
+                    </h4>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs font-semibold text-amber-900">
                       <input
                         type="checkbox"
-                        checked={activeCell.enabled !== false}
-                        onChange={(e) =>
-                          handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, { enabled: e.target.checked })
-                        }
+                        checked={Boolean(draft.is_default)}
+                        onChange={(e) => setDraft((p) => ({ ...p, is_default: e.target.checked }))}
                         className="accent-amber-700"
                       />
-                      <span>Show</span>
+                      <span>Set as Default</span>
                     </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className={!draft.id ? '' : 'sm:col-span-2'}>
+                      <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">
+                        Format Name *
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.name}
+                        onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
+                        placeholder="e.g. Standard A4 Workshop Card"
+                        className="w-full px-3 py-1.5 rounded-lg border border-neutral-200 bg-white font-medium text-xs"
+                      />
+                    </div>
+                    {!draft.id && (
+                      <div>
+                        <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">
+                          Starter Preset
+                        </label>
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            if (e.target.value) {
+                              setDraft((p) => ({
+                                ...p,
+                                page_size: e.target.value,
+                                layout_json: createStarterJobCardLayout(e.target.value),
+                              }));
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-xs font-medium"
+                        >
+                          <option value="">Load Starter Preset...</option>
+                          <option value="A4">Standard A4 Grid</option>
+                          <option value="A5">Compact A5 Grid</option>
+                          <option value="Thermal/Sticker">Thermal / Sticker Grid</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  {draft.id && <AuditBadge variant="inline" record={draft} />}
+                </div>
+
+                {/* Paper Size & Orientation */}
+                <div className="bg-white border border-neutral-200 rounded-xl p-4 space-y-3">
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-neutral-800 pb-2 border-b border-neutral-100">
+                    Paper Size &amp; Orientation
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">
+                        Paper Size
+                      </label>
+                      <select
+                        value={draft.page_size}
+                        onChange={(e) => handlePageSizeChange(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white text-xs"
+                      >
+                        {JOB_CARD_PAGE_SIZES.map((sz) => (
+                          <option key={sz} value={sz}>
+                            {sz}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">
+                        Orientation
+                      </label>
+                      <select
+                        value={draft.orientation}
+                        onChange={(e) => setDraft((p) => ({ ...p, orientation: e.target.value }))}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white text-xs"
+                      >
+                        {JOB_CARD_ORIENTATIONS.map((o) => (
+                          <option key={o} value={o}>
+                            {o}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {draft.page_size === 'Thermal/Sticker' && (
+                      <>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">
+                            Sticker Width (mm)
+                          </label>
+                          <input
+                            type="number"
+                            min="30"
+                            max="300"
+                            value={layout.paperWidthMm || 100}
+                            onChange={(e) =>
+                              updateLayout({ paperWidthMm: Number(e.target.value || 100) })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">
+                            Sticker Height (mm)
+                          </label>
+                          <input
+                            type="number"
+                            min="20"
+                            max="300"
+                            value={layout.paperHeightMm || 75}
+                            onChange={(e) =>
+                              updateLayout({ paperHeightMm: Number(e.target.value || 75) })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white font-mono text-xs"
+                          />
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <span className="text-[10px] text-neutral-500">Shade:</span>
-                  {CELL_SHADES.map((sh) => (
-                    <button
-                      key={sh.hex}
-                      type="button"
-                      onClick={() =>
-                        handleUpdateCell(selectedCellPos.rowIdx, selectedCellPos.cellIdx, { bg: sh.hex })
-                      }
-                      style={{ backgroundColor: sh.hex }}
-                      title={sh.label}
-                      className={`w-4 h-4 rounded border cursor-pointer ${
-                        activeCell.bg === sh.hex ? 'ring-2 ring-amber-700 border-amber-700' : 'border-neutral-300'
-                      }`}
-                    />
-                  ))}
-                  <span className="text-[10px] text-neutral-500 ml-2">Insert Token:</span>
-                  <select
-                    value=""
-                    onChange={(e) => {
-                      const tok = e.target.value;
-                      if (!tok) return;
-                      for (const g of JOB_CARD_PLACEHOLDER_GROUPS) {
-                        const found = g.items.find((it) => it.token === tok);
-                        if (found) {
-                          handleInsertPlaceholder(found);
-                          break;
-                        }
-                      }
-                    }}
-                    className="px-2 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-900 font-mono text-[10px]"
-                  >
-                    <option value="">+ Insert Placeholder...</option>
-                    {JOB_CARD_PLACEHOLDER_GROUPS.map((g) => (
-                      <optgroup key={g.group} label={g.group}>
-                        {g.items.map((it) => (
-                          <option key={it.token} value={it.token}>
-                            {it.token} — {it.label}
+                {/* Sheet Typography & Grid Structure */}
+                <div className="bg-white border border-neutral-200 rounded-xl p-4 space-y-3">
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-neutral-800 pb-2 border-b border-neutral-100">
+                    Sheet Title, Columns &amp; Styling
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                    <div className="sm:col-span-3">
+                      <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">
+                        Title
+                      </label>
+                      <input
+                        type="text"
+                        value={layout.customTitle}
+                        onChange={(e) => updateLayout({ customTitle: e.target.value })}
+                        placeholder="PRODUCTION JOB CARD"
+                        className="w-full px-3 py-1.5 rounded-lg border border-neutral-200 bg-white text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="flex items-center gap-1 text-[10px] font-semibold uppercase text-neutral-500 mb-1">
+                        <Columns className="w-3 h-3" />
+                        <span>Cols</span>
+                      </label>
+                      <select
+                        value={layout.columns}
+                        onChange={(e) => handleColumnCountChange(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white font-mono text-xs"
+                      >
+                        {[2, 3, 4, 5, 6].map((n) => (
+                          <option key={n} value={n}>
+                            {n} Columns
                           </option>
                         ))}
-                      </optgroup>
-                    ))}
-                  </select>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">
+                        Font (px)
+                      </label>
+                      <input
+                        type="number"
+                        min="7"
+                        max="18"
+                        value={layout.fontSizePx}
+                        onChange={(e) => updateLayout({ fontSizePx: Number(e.target.value || 11) })}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white font-mono text-xs"
+                      />
+                    </div>
+                    <div className="pb-1.5">
+                      <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-neutral-800">
+                        <input
+                          type="checkbox"
+                          checked={layout.showGridBorders}
+                          onChange={(e) => updateLayout({ showGridBorders: e.target.checked })}
+                          className="accent-amber-700"
+                        />
+                        <span>Borders</span>
+                      </label>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   BookUser,
   Copy,
   Download,
@@ -232,6 +233,7 @@ export const AccountMasterPanel = () => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [feedback, setFeedback] = useState(null);
+  const [conflictAccount, setConflictAccount] = useState(null);
   const [selectedAccount, setSelectedAccount] = useState(null);
 
   const [accounts, setAccounts] = useState([]);
@@ -363,7 +365,9 @@ export const AccountMasterPanel = () => {
   };
 
   const handleDelete = async (acc) => {
+    if (Number(acc?.usage_count || 0) > 0) return;
     if (!window.confirm(`Delete account '${acc.account_code} — ${acc.account_name}'?`)) return;
+    setConflictAccount(null);
     try {
       const res = await apiRequest(`/accounts/${acc.id}`, { method: 'DELETE' });
       if (res?.success) {
@@ -375,7 +379,29 @@ export const AccountMasterPanel = () => {
         }
       }
     } catch (err) {
-      showToast(err.message || 'Failed to delete account.', 'error');
+      const msg = err.message || 'Failed to delete account.';
+      if (msg.toLowerCase().includes('in use') || msg.toLowerCase().includes('referenced')) {
+        setConflictAccount(acc);
+      }
+      showToast(msg, 'error');
+    }
+  };
+
+  const handleToggleAccountActive = async (acc) => {
+    if (!acc?.id || !canUpdate) return;
+    try {
+      const nextActive = acc.is_active === false;
+      const res = await apiRequest(`/accounts/${acc.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ ...acc, is_active: nextActive }),
+      });
+      if (res?.success) {
+        setConflictAccount(null);
+        showToast(nextActive ? `Restored '${acc.account_code}' to Active.` : `Marked '${acc.account_code}' Inactive.`);
+        await loadAll();
+      }
+    } catch (err) {
+      showToast(err.message || 'Failed to update account status.', 'error');
     }
   };
 
@@ -439,16 +465,27 @@ export const AccountMasterPanel = () => {
       {/* Feedback Banner */}
       {feedback && (
         <div
-          className={`px-4 py-3 rounded-xl border text-xs font-medium flex items-center justify-between ${
+          className={`px-4 py-3 rounded-xl border text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
             feedback.type === 'error'
               ? 'bg-rose-50 border-rose-200 text-rose-800'
               : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
           <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer opacity-70 hover:opacity-100">
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {conflictAccount && canUpdate && conflictAccount.is_active !== false && (
+              <button
+                type="button"
+                onClick={() => handleToggleAccountActive(conflictAccount)}
+                className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 font-semibold hover:bg-rose-100 cursor-pointer"
+              >
+                Mark Inactive Instead
+              </button>
+            )}
+            <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer opacity-70 hover:opacity-100">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -707,7 +744,7 @@ export const AccountMasterPanel = () => {
                             {acc.credit_days || 0}d • Limit {formatCurrency(acc.credit_limit)}
                           </div>
                         </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
+                        <td className="py-3 px-4 whitespace-nowrap space-y-1">
                           <span
                             className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                               acc.is_active !== false
@@ -717,6 +754,14 @@ export const AccountMasterPanel = () => {
                           >
                             {acc.is_active !== false ? 'Active' : 'De-Activated'}
                           </span>
+                          {Number(acc.usage_count || 0) > 0 && (
+                            <div
+                              title={`In use by: ${acc.usage_summary || `${acc.usage_count} record(s)`}`}
+                              className="text-[10px] font-mono text-blue-700"
+                            >
+                              {acc.usage_count} ref{Number(acc.usage_count) === 1 ? '' : 's'}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <AuditBadge variant="table" record={acc} />
@@ -740,16 +785,34 @@ export const AccountMasterPanel = () => {
                               <Copy className="w-3.5 h-3.5" />
                             </button>
                           )}
-                          {canDelete && (
+                          {canUpdate && (
                             <button
                               type="button"
-                              onClick={() => handleDelete(acc)}
-                              className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                              title="Delete Account"
+                              onClick={() => handleToggleAccountActive(acc)}
+                              className="p-1.5 rounded-lg text-neutral-500 hover:text-amber-900 hover:bg-amber-50 cursor-pointer"
+                              title={acc.is_active !== false ? 'Archive / Mark Inactive' : 'Restore Active'}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Archive className="w-3.5 h-3.5" />
                             </button>
                           )}
+                          {canDelete && (() => {
+                            const accUsage = Number(acc.usage_count || 0);
+                            return (
+                              <button
+                                type="button"
+                                disabled={accUsage > 0}
+                                onClick={() => handleDelete(acc)}
+                                className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                                title={
+                                  accUsage > 0
+                                    ? `Cannot delete '${acc.client_code || acc.account_code}': in use by ${acc.usage_summary || `${accUsage} record(s)`}. Archive / Mark Inactive instead.`
+                                    : 'Delete Account'
+                                }
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            );
+                          })()}
                         </td>
                       </tr>
                     );

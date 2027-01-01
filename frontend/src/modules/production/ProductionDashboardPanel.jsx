@@ -18,6 +18,7 @@ import { apiRequest } from '../../services/api.js';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
 import { formatJobNo } from '../../utils/jobNumber.js';
 import {
+  buildJobDateTrendSeries,
   computePmsAggregates,
   filterPmsJobs,
 } from '../../utils/pmsDashboardUtils.js';
@@ -143,12 +144,25 @@ const PmsDonutCard = ({
   );
 };
 
-const MonthlyTrendCard = ({ title, subtitle, series = [], strokeColor = '#0284c7' }) => {
+const TREND_GRANULARITY_OPTIONS = [
+  { key: 'day', label: 'Day' },
+  { key: 'week', label: 'Week' },
+  { key: 'month', label: 'Month' },
+];
+
+const DateTrendCard = ({
+  title,
+  series = [],
+  granularity = 'month',
+  onGranularityChange,
+  strokeColor = '#0284c7',
+}) => {
+  const [hoveredIdx, setHoveredIdx] = useState(null);
   const safe = Array.isArray(series) ? series.slice(-12) : [];
   const maxVal = Math.max(1, ...safe.map((s) => Number(s.job_count || 0)));
   const width = 460;
   const height = 140;
-  const padX = 24;
+  const padX = 34;
   const padTop = 22;
   const padBottom = 26;
   const usableW = width - padX * 2;
@@ -157,7 +171,7 @@ const MonthlyTrendCard = ({ title, subtitle, series = [], strokeColor = '#0284c7
   const points = safe.map((pt, idx) => {
     const x = safe.length <= 1 ? width / 2 : padX + (idx / (safe.length - 1)) * usableW;
     const y = padTop + usableH - (Number(pt.job_count || 0) / maxVal) * usableH;
-    return { ...pt, x, y };
+    return { ...pt, x, y, idx };
   });
 
   const polylinePts = points.map((p) => `${p.x},${p.y}`).join(' ');
@@ -166,68 +180,151 @@ const MonthlyTrendCard = ({ title, subtitle, series = [], strokeColor = '#0284c7
       ? `${points[0].x},${padTop + usableH} ${polylinePts} ${points[points.length - 1].x},${padTop + usableH}`
       : '';
 
+  // Avoid X-axis overlap when more than 7 wide week labels ("Wk of DD MMM") appear together
+  const shouldShowXLabel = (idx) => {
+    if (granularity !== 'week' || safe.length <= 7) return true;
+    const step = Math.ceil(safe.length / 6);
+    if (idx === safe.length - 1) return true;
+    if (safe.length - 1 - idx < Math.max(1, step - 1)) return false;
+    return idx % step === 0;
+  };
+
+  const activeHover =
+    hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < points.length ? points[hoveredIdx] : null;
+
   return (
     <div className="bg-white border border-neutral-200 rounded-2xl p-4 flex flex-col justify-between">
       <div className="flex items-center justify-between gap-2 mb-2">
-        <h3 className="text-xs font-semibold text-neutral-900">{title}</h3>
-        {subtitle && <span className="text-[10px] text-neutral-400">{subtitle}</span>}
+        <h3 className="text-xs font-semibold text-neutral-900 truncate">{title}</h3>
+        <div
+          role="group"
+          aria-label={`${title} granularity`}
+          className="inline-flex items-center rounded-lg bg-neutral-100 p-0.5 border border-neutral-200 shrink-0"
+        >
+          {TREND_GRANULARITY_OPTIONS.map((opt) => {
+            const active = granularity === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  setHoveredIdx(null);
+                  onGranularityChange?.(opt.key);
+                }}
+                className={`px-2 py-0.5 text-[10px] rounded-md transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-white text-neutral-900 font-semibold shadow-sm'
+                    : 'text-neutral-500 hover:text-neutral-800 font-medium'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
       {safe.length === 0 ? (
         <div className="py-10 text-center text-xs text-neutral-400">No data</div>
       ) : (
-        <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-36 overflow-visible">
-          {[0, 0.5, 1].map((t) => {
-            const y = padTop + usableH - t * usableH;
-            return (
-              <line
-                key={t}
-                x1={padX}
-                y1={y}
-                x2={width - padX}
-                y2={y}
-                stroke="#f5f5f4"
-                strokeWidth="1"
+        <div className="relative" onMouseLeave={() => setHoveredIdx(null)}>
+          <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-36 overflow-visible">
+            {[0, 0.5, 1].map((t) => {
+              const y = padTop + usableH - t * usableH;
+              return (
+                <line
+                  key={t}
+                  x1={padX}
+                  y1={y}
+                  x2={width - padX}
+                  y2={y}
+                  stroke="#f5f5f4"
+                  strokeWidth="1"
+                />
+              );
+            })}
+            {points.length > 1 && (
+              <polygon points={areaPts} fill={strokeColor} fillOpacity="0.1" />
+            )}
+            {points.length > 1 && (
+              <polyline
+                fill="none"
+                stroke={strokeColor}
+                strokeWidth="2.2"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                points={polylinePts}
               />
-            );
-          })}
-          {points.length > 1 && (
-            <polygon points={areaPts} fill={strokeColor} fillOpacity="0.1" />
+            )}
+            {points.map((pt) => {
+              const isHovered = hoveredIdx === pt.idx;
+              const tooltipText = `${pt.label}: ${pt.job_count} ${pt.job_count === 1 ? 'job' : 'jobs'}`;
+              return (
+                <g
+                  key={pt.bucketKey || pt.month || pt.label}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredIdx(pt.idx)}
+                >
+                  <title>{tooltipText}</title>
+                  <circle cx={pt.x} cy={pt.y} r="11" fill="transparent" />
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={isHovered ? '4.5' : '3.5'}
+                    fill={strokeColor}
+                    stroke="#fff"
+                    strokeWidth="1.5"
+                  />
+                  <text
+                    x={pt.x}
+                    y={pt.y - 7}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fontWeight="600"
+                    fill={strokeColor}
+                  >
+                    {pt.job_count}
+                  </text>
+                  {shouldShowXLabel(pt.idx) && (
+                    <text
+                      x={pt.x}
+                      y={height - 6}
+                      textAnchor="middle"
+                      fontSize="8.5"
+                      fill="#737373"
+                    >
+                      {pt.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </svg>
+          {activeHover && (
+            <div
+              className="pointer-events-none absolute z-10 px-2 py-1 rounded-md bg-neutral-900 text-white text-[10px] font-medium whitespace-nowrap shadow-md"
+              style={{
+                left: `${(activeHover.x / width) * 100}%`,
+                top:
+                  activeHover.y < 55
+                    ? `${((activeHover.y + 12) / height) * 100}%`
+                    : `${Math.max(0, ((activeHover.y - 38) / height) * 100)}%`,
+                transform:
+                  activeHover.x < 95
+                    ? 'translateX(-15%)'
+                    : activeHover.x > width - 95
+                      ? 'translateX(-85%)'
+                      : 'translateX(-50%)',
+              }}
+            >
+              <span>{activeHover.label}</span>
+              <span className="mx-1 text-neutral-400">•</span>
+              <span className="font-mono font-semibold">
+                {activeHover.job_count} {activeHover.job_count === 1 ? 'job' : 'jobs'}
+              </span>
+            </div>
           )}
-          {points.length > 1 && (
-            <polyline
-              fill="none"
-              stroke={strokeColor}
-              strokeWidth="2.2"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              points={polylinePts}
-            />
-          )}
-          {points.map((pt) => (
-            <g key={pt.month}>
-              <circle cx={pt.x} cy={pt.y} r="3.5" fill={strokeColor} stroke="#fff" strokeWidth="1.5" />
-              <text
-                x={pt.x}
-                y={pt.y - 7}
-                textAnchor="middle"
-                fontSize="9.5"
-                fontWeight="600"
-                fill={strokeColor}
-              >
-                {pt.job_count}
-              </text>
-              <text
-                x={pt.x}
-                y={height - 6}
-                textAnchor="middle"
-                fontSize="8.5"
-                fill="#737373"
-              >
-                {pt.label}
-              </text>
-            </g>
-          ))}
-        </svg>
+        </div>
       )}
     </div>
   );
@@ -248,6 +345,8 @@ export const ProductionDashboardPanel = ({
   const [imageLensActive, setImageLensActive] = useState(false);
   const [lensJob, setLensJob] = useState(null);
   const [hoveredLensJob, setHoveredLensJob] = useState(null);
+  const [orderTrendGranularity, setOrderTrendGranularity] = useState('month');
+  const [issueTrendGranularity, setIssueTrendGranularity] = useState('month');
 
   const loadAnalytics = async () => {
     setLoading(true);
@@ -286,6 +385,14 @@ export const ProductionDashboardPanel = ({
   const agg = useMemo(
     () => computePmsAggregates(filteredJobs, configuredProcesses, rawJobs),
     [filteredJobs, configuredProcesses, rawJobs]
+  );
+  const orderTrendSeries = useMemo(
+    () => buildJobDateTrendSeries(filteredJobs, (j) => j.order_date || j.created_at, orderTrendGranularity),
+    [filteredJobs, orderTrendGranularity]
+  );
+  const issueTrendSeries = useMemo(
+    () => buildJobDateTrendSeries(filteredJobs, (j) => j.prod_date || j.created_at, issueTrendGranularity),
+    [filteredJobs, issueTrendGranularity]
   );
 
   const activeFilterCount = useMemo(() => {
@@ -1007,11 +1114,12 @@ export const ProductionDashboardPanel = ({
           )}
         </div>
 
-        {/* Monthly Job Trend by Order Date */}
-        <MonthlyTrendCard
+        {/* Job Trend by Order Date */}
+        <DateTrendCard
           title="Job Count by Order Date"
-          subtitle="Monthly"
-          series={agg.order_trend}
+          series={orderTrendSeries}
+          granularity={orderTrendGranularity}
+          onGranularityChange={setOrderTrendGranularity}
           strokeColor="#0284c7"
         />
 
@@ -1161,12 +1269,13 @@ export const ProductionDashboardPanel = ({
           )}
         </div>
 
-        {/* Monthly Issue Date Trend */}
+        {/* Issue Date Trend */}
         <div className="lg:col-span-4">
-          <MonthlyTrendCard
+          <DateTrendCard
             title="Job Count by Production / Issue Date"
-            subtitle="Monthly"
-            series={agg.issue_trend}
+            series={issueTrendSeries}
+            granularity={issueTrendGranularity}
+            onGranularityChange={setIssueTrendGranularity}
             strokeColor="#059669"
           />
         </div>

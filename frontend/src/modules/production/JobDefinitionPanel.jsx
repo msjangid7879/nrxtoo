@@ -1532,16 +1532,22 @@ export const JobDefinitionPanel = ({
             </div>
 
             {voucher.show_mould_parts && selectedRow && (
-              <div className="p-2.5 rounded-xl bg-amber-50/50 border border-amber-200 flex flex-wrap items-center gap-3 text-[11px]">
+              <div className="p-2.5 rounded-xl bg-amber-50/50 border border-amber-200 flex flex-wrap items-center gap-2 text-[11px]">
                 <span className="font-semibold text-amber-900">
                   Mould &amp; Components ({selectedRow.sku}):
                 </span>
-                {(selectedRow.component_bom || []).length === 0 ? (
+                {(Array.isArray(selectedRow.mould_details) ? selectedRow.mould_details : []).map((m, mIdx) => (
+                  <span key={`m-${mIdx}`} className="px-2 py-0.5 rounded bg-amber-100/80 border border-amber-300 text-amber-950 font-mono">
+                    Die: {m.mould_no} • {m.pcs || 1} pcs • Wax {m.wax_wt || 0}g • {m.metal || '—'}
+                  </span>
+                ))}
+                {(selectedRow.component_bom || []).length === 0 &&
+                !(Array.isArray(selectedRow.mould_details) && selectedRow.mould_details.length > 0) ? (
                   <span className="text-neutral-500">No component/mould rows defined on SKU BOM.</span>
                 ) : (
-                  selectedRow.component_bom.map((c, cIdx) => (
+                  (selectedRow.component_bom || []).map((c, cIdx) => (
                     <span key={cIdx} className="px-2 py-0.5 rounded bg-white border border-amber-200 text-neutral-800 font-mono">
-                      {c.component_name || c.name} • {c.metal} • Qty:{c.qty} • {c.weight_g || c.wt || 0}g
+                      {c.component_name || c.name || c.comp_sku} • {c.metal} • Qty:{c.qty ?? c.pcs ?? 1} • {c.weight_g || c.weight || c.wt || 0}g
                     </span>
                   ))
                 )}

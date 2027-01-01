@@ -28,6 +28,7 @@ import { MasterDashboardPage } from './modules/dashboard/MasterDashboardPage';
 import { LauncherHubPage } from './modules/launcher/LauncherHubPage';
 import { PlatformAdminDashboard } from './modules/platformAdmin/PlatformAdminDashboard';
 import { InventoryDashboard } from './modules/inventory/InventoryDashboard';
+import { SkuBomFullPage } from './modules/inventory/SkuBomFullPage';
 import { AdminPanelPage } from './modules/admin/AdminPanelPage';
 import { HrModulePage } from './modules/hr/HrModulePage';
 import { ClientsModulePage } from './modules/clients/ClientsModulePage';
@@ -99,6 +100,22 @@ export const App = () => {
             element={
               <ProtectedRoute requiredModule="inventory">
                 <InventoryDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/inventory/sku/new"
+            element={
+              <ProtectedRoute requiredModule="inventory">
+                <SkuBomFullPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/inventory/sku/:id/edit"
+            element={
+              <ProtectedRoute requiredModule="inventory">
+                <SkuBomFullPage />
               </ProtectedRoute>
             }
           />

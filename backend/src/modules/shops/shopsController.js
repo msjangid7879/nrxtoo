@@ -381,18 +381,24 @@ export const getPublicShopBySlug = async (req, res) => {
     await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS assigned_client_id INTEGER`);
     await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS sku_bom_id VARCHAR(36)`);
     const itemsRes = await query(
-      `SELECT i.id, i.sku, i.name, i.category, i.description, i.image_url, i.images, i.selling_price, i.current_stock, i.unit, i.status,
+      `SELECT i.id, i.sku, i.name, i.category, i.description, i.image_url,
+              CASE WHEN jsonb_array_length(COALESCE(i.images, '[]'::jsonb)) > 0 THEN i.images ELSE COALESCE(b.images, '[]'::jsonb) END AS images,
+              COALESCE(NULLIF(i.selling_price, 0), NULLIF(b.catalogue_price, 0), b.selling_price, 0) AS selling_price,
+              i.current_stock, i.unit, i.status,
               i.metal_type, i.purity, i.gross_weight, i.net_weight, i.stone_weight, i.huid_hallmark,
               i.stone_type, i.shape_cut, i.color, i.clarity, i.carat_weight, i.treatment_origin, i.lab_certificate_no
        FROM inventory_items i
+       LEFT JOIN LATERAL (
+         SELECT id, is_public, selling_price, catalogue_price, images
+         FROM production_sku_boms b
+         WHERE b.shop_id = i.shop_id
+           AND (b.id = i.sku_bom_id OR UPPER(TRIM(b.sku)) = UPPER(TRIM(i.sku)))
+         ORDER BY b.updated_at DESC
+         LIMIT 1
+       ) b ON TRUE
        WHERE i.shop_id = $1
          AND COALESCE(i.is_public, TRUE) = TRUE
-         AND NOT EXISTS (
-           SELECT 1 FROM production_sku_boms b
-           WHERE b.shop_id = i.shop_id
-             AND (b.id = i.sku_bom_id OR UPPER(TRIM(b.sku)) = UPPER(TRIM(i.sku)))
-             AND COALESCE(b.is_public, TRUE) = FALSE
-         )
+         AND COALESCE(b.is_public, TRUE) = TRUE
        ORDER BY i.created_at DESC`,
       [shop.id]
     );

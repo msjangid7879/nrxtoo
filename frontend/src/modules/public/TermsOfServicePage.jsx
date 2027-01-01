@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { LegalDocumentShell } from './LegalDocumentShell.jsx';
+import { BadgeCheck, HardDrive, Receipt, ShieldCheck } from 'lucide-react';
+import { LegalCallout, LegalDocumentShell } from './LegalDocumentShell.jsx';
 import { usePlatformLegalConfig } from '../../config/legalConfig.js';
 
 export const TermsOfServicePage = () => {
@@ -34,16 +35,28 @@ export const TermsOfServicePage = () => {
             {legalConfig.brandName} offers configurable SaaS plans priced by selected ERP modules, user seat tier, billing cycle
             (monthly or annual), and media storage allocation tier.
           </p>
-          <ul className="list-disc pl-5 space-y-1.5">
+
+          <LegalCallout
+            variant="amber"
+            icon={Receipt}
+            title="Razorpay SaaS Billing, Free Trials & 18% GST"
+          >
+            <p>
+              Subscription fees and applicable taxes—including <strong>18% GST</strong> on SaaS subscriptions and add-on user/storage
+              tiers—are billed through <strong>Razorpay</strong>. New workspaces start with a complimentary trial period with ₹0 due
+              upfront; continued write operations after trial expiry require an active paid plan.
+            </p>
+          </LegalCallout>
+
+          <ul className="list-disc pl-5 space-y-2">
             <li>
               <strong>Free Trials:</strong> New workspaces may receive an introductory trial period during which enabled modules can be
               evaluated without upfront payment. At trial end, continued ERP write access requires an active paid plan unless extended
               by Platform Administration.
             </li>
             <li>
-              <strong>Payment Processing:</strong> Subscription charges and applicable taxes (including 18% GST where applicable) are
-              processed via <strong>Razorpay</strong>. By completing checkout or enabling recurring billing, you authorize the selected
-              subscription charges for each billing period until cancelled.
+              <strong>Recurring &amp; Renewal Charges:</strong> By completing checkout or enabling recurring billing via Razorpay, you
+              authorize the selected subscription charges (plus applicable 18% GST) for each monthly or annual cycle until cancelled.
             </li>
             <li>
               <strong>Storefront Payments:</strong> Shops that enable Razorpay on their public storefront are solely responsible for
@@ -59,7 +72,21 @@ export const TermsOfServicePage = () => {
       body: (
         <>
           <p>Each tenant organization (&ldquo;Shop Admin&rdquo;) is solely responsible for:</p>
-          <ul className="list-disc pl-5 space-y-1.5">
+
+          <LegalCallout
+            variant="slate"
+            icon={HardDrive}
+            title="GCS vs. Google Drive Folder Scope & Service Account Access"
+          >
+            <p>
+              By default, media is stored inside managed Google Cloud Storage under{' '}
+              <code className="font-mono bg-white px-1 rounded">shops/shop_&lt;shop_id&gt;/...</code>. If you connect an external
+              Google Drive folder, you must share <strong>only</strong> an authorized business folder with the displayed platform
+              Service Account as <strong>Editor</strong> and revoke folder permissions cleanly if switching back to managed GCS.
+            </p>
+          </LegalCallout>
+
+          <ul className="list-disc pl-5 space-y-2">
             <li>
               Verifying accuracy of inventory purity, gemstone/diamond grading claims (such as GIA/IGI), BIS HUID hallmark details,
               pricing, HSN tax codes, and employee payroll compliance configured inside its workspace.
@@ -71,33 +98,37 @@ export const TermsOfServicePage = () => {
             <li>
               Managing staff User IDs, role permissions, and portal credentials securely within the shop&rsquo;s Admin Panel.
             </li>
-            <li>
-              <strong>Google Drive Folder Permissions:</strong> When connecting an optional Google Drive folder, the Shop Admin is
-              responsible for sharing only an authorized business folder with the displayed platform Service Account email as{' '}
-              <strong>Editor</strong>, maintaining valid folder permissions while active, and revoking access cleanly if switching back
-              to managed cloud storage.
-            </li>
           </ul>
         </>
       ),
     },
     {
       id: 'acceptable-use',
-      title: 'Acceptable Use Policy',
+      title: 'Acceptable Use & Multi-Tenant Isolation Policy',
       body: (
         <>
-          <p>You agree not to misuse the platform or assist others in doing so. Strictly prohibited activities include:</p>
-          <ul className="list-disc pl-5 space-y-1.5">
+          <p>You agree not to misuse the platform or assist others in doing so.</p>
+
+          <LegalCallout
+            variant="slate"
+            icon={ShieldCheck}
+            title="Strict shop_id Tenant Boundary & Security Integrity"
+          >
+            <p>
+              Every tenant operates inside an isolated <code className="font-mono bg-white px-1 rounded">shop_id</code> partition.
+              Attempting to probe, bypass, or tamper with authentication tokens, RBAC tab rules, audit trails, or cross-tenant{' '}
+              <code className="font-mono bg-white px-1 rounded">shop_id</code> boundaries constitutes a material breach of these Terms.
+            </p>
+          </LegalCallout>
+
+          <ul className="list-disc pl-5 space-y-2">
             <li>
-              Attempting to bypass authentication, role-based access controls (RBAC), audit trail integrity, or{' '}
-              <code className="font-mono text-xs bg-neutral-100 px-1 rounded">shop_id</code> tenant boundaries.
-            </li>
-            <li>
-              Uploading malicious scripts, executable payloads, unlawful content, fraudulent listings, or deceptive product claims.
+              Uploading malicious scripts, executable payloads, unlawful content, fraudulent listings, or deceptive product claims is
+              strictly prohibited.
             </li>
             <li>
               Automated scraping, stress-testing without written consent, credential sharing across unauthorized organizations, or
-              reselling platform credentials without an authorized partner agreement.
+              reselling platform credentials without an authorized partner agreement is prohibited.
             </li>
           </ul>
         </>
@@ -126,11 +157,17 @@ export const TermsOfServicePage = () => {
       title: 'Intellectual Property & Data Ownership',
       body: (
         <>
-          <p>
-            <strong>You own your business data.</strong> All jewellery designs, SKU BOM structures, client directories, accounting
-            vouchers, employee records, and uploaded imagery belong exclusively to the respective tenant organization (or its rightful
-            licensors).
-          </p>
+          <LegalCallout
+            variant="emerald"
+            icon={BadgeCheck}
+            title="You Retain 100% Ownership of Your Designs & Business Data"
+          >
+            <p>
+              All jewellery designs, SKU BOM recipes, client directories, accounting vouchers, employee records, and uploaded media
+              remain the exclusive property of the respective tenant organization or its licensors.
+            </p>
+          </LegalCallout>
+
           <p>
             You grant {legalConfig.legalEntityName} a limited, non-exclusive license solely to host, process, index, transform
             thumbnails/previews, and deliver your data to authorized users and storefronts as necessary to provide the service. All
@@ -145,7 +182,7 @@ export const TermsOfServicePage = () => {
       title: 'Account Suspension & Termination',
       body: (
         <>
-          <ul className="list-disc pl-5 space-y-1.5">
+          <ul className="list-disc pl-5 space-y-2">
             <li>
               <strong>Voluntary Termination:</strong> Shop owners may cancel or close their workspace at any time and export their
               structured business data and media manifest beforehand.
@@ -192,7 +229,7 @@ export const TermsOfServicePage = () => {
     <LegalDocumentShell
       badgeLabel="Legal Agreement"
       title="Terms of Service"
-      subtitle={`Service terms, SaaS billing via Razorpay, tenant design ownership, storage quota rules, Google Drive permissions, and governing law for ${legalConfig.suiteName}.`}
+      subtitle={`Service terms, SaaS billing via Razorpay (with 18% GST), tenant design ownership, storage quota rules, Google Drive permissions, and governing law for ${legalConfig.suiteName}.`}
       activePage="terms"
       legalConfig={legalConfig}
       sections={sections}

@@ -9,6 +9,10 @@ import {
   saveJewelleryOrder,
 } from '../orders/ordersController.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
+import {
+  buildBulkProcessUsageMap,
+  checkProcessMasterUsageBreakdown,
+} from '../../utils/masterReferentialGuard.js';
 import { checkLocationScope } from '../../config/modulePermissionsConfig.js';
 import { deriveTargetReadyDate, formatDateIso, getStageDueStatus, normalizeStageSchedule, resolveStageDueDate } from '../../utils/productionScheduleUtils.js';
 
@@ -564,10 +568,21 @@ export const getProductionOverview = async (req, res) => {
       });
     }
 
+    const procUsageMap = await buildBulkProcessUsageMap(shopId, procRes.rows || []);
+    const enrichedProcesses = (procRes.rows || []).map((p) => {
+      const usage = procUsageMap.get(p.id);
+      return {
+        ...p,
+        usage_count: usage ? usage.totalCount : 0,
+        usage_breakdown: usage ? usage.breakdown : [],
+        usage_summary: usage ? usage.summary : '',
+      };
+    });
+
     res.json({
       success: true,
       can_view_names: canSeeNames,
-      processes: procRes.rows || [],
+      processes: enrichedProcesses,
       workers: Array.from(workerMap.values()),
       expense_accounts: expenseAccounts,
       boms: (bomRes.rows || []).map((b) => maskClientNameForRole(b, canSeeNames)),
@@ -696,14 +711,17 @@ export const deleteProcess = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Process not found for this shop.' });
     }
     const code = existing.rows[0].code;
-    const stageRef = await query(
-      `SELECT COUNT(*)::int AS cnt FROM production_job_stages WHERE shop_id = $1 AND UPPER(process_code) = UPPER($2)`,
-      [shopId, code]
-    ).catch(() => ({ rows: [{ cnt: 0 }] }));
-    if (Number(stageRef.rows[0]?.cnt || 0) > 0) {
+    const name = existing.rows[0].name;
+    // Hard referential-integrity guard: NEVER allow deletion if referenced (even for ADMIN / SHOP_ADMIN; no force bypass)
+    const usage = await checkProcessMasterUsageBreakdown({ shopId, code, name });
+    if (usage.inUse) {
       return res.status(409).json({
         success: false,
-        message: `Cannot delete ${code}: referenced by existing job cards. Mark Inactive instead.`,
+        in_use: true,
+        usage_count: usage.totalCount,
+        usage_breakdown: usage.breakdown,
+        usage_summary: usage.summary,
+        message: usage.message,
       });
     }
     await query(`DELETE FROM production_processes WHERE id = $1 AND shop_id = $2`, [id, shopId]);

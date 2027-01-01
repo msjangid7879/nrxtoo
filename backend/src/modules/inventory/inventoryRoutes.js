@@ -24,6 +24,7 @@ import {
 } from './inventoryOpsController.js';
 import {
   listShopSkuBoms,
+  getShopSkuBomById,
   saveShopSkuBom,
   backfillShopSkuBoms,
   listShopClientCodes,
@@ -112,6 +113,16 @@ router.get(
     { moduleKey: 'production', tabKey: 'orders', action: 'read' },
   ]),
   listShopSkuBoms
+);
+router.get(
+  '/sku-boms/:id',
+  requireAnyTabPermission([
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'Jewellery', action: 'read' },
+    { moduleKey: 'production', tabKey: 'bom', action: 'read' },
+    { moduleKey: 'production', tabKey: 'orders', action: 'read' },
+  ]),
+  getShopSkuBomById
 );
 router.get(
   '/client-codes',

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   CheckSquare,
   Download,
   Edit3,
@@ -112,6 +113,14 @@ export const ProcessMasterPanel = ({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const [conflictProcess, setConflictProcess] = useState(null);
+
+  const selectedProcess = useMemo(
+    () => (processes || []).find((p) => p.id === selectedId) || null,
+    [processes, selectedId]
+  );
+  const selectedUsageCount = Number(selectedProcess?.usage_count || 0);
+  const selectedUsageSummary = selectedProcess?.usage_summary || '';
 
   // Import CSV modal state
   const [importOpen, setImportOpen] = useState(false);
@@ -218,9 +227,10 @@ export const ProcessMasterPanel = ({
   };
 
   const handleDelete = async () => {
-    if (!form.id || !canDelete) return;
+    if (!form.id || !canDelete || selectedUsageCount > 0) return;
     if (!window.confirm(`Delete process ${form.code} (${form.name})?`)) return;
     setDeleting(true);
+    setConflictProcess(null);
     try {
       const res = await apiRequest(`/production/processes/${form.id}`, { method: 'DELETE' });
       if (res?.success) {
@@ -230,9 +240,36 @@ export const ProcessMasterPanel = ({
         await onChanged?.();
       }
     } catch (err) {
-      notify(err.message || 'Failed to delete process.', 'error');
+      const msg = err.message || 'Failed to delete process.';
+      if (msg.toLowerCase().includes('in use') || msg.toLowerCase().includes('referenced')) {
+        setConflictProcess(selectedProcess || form);
+      }
+      notify(msg, 'error');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleMarkProcessInactive = async (targetProc) => {
+    if (!targetProc?.id || !canUpdate) return;
+    setSaving(true);
+    try {
+      const res = await apiRequest('/production/processes', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...targetProc,
+          is_active: false,
+        }),
+      });
+      if (res?.success) {
+        setConflictProcess(null);
+        notify(`Marked process ${targetProc.code} as Inactive.`);
+        await onChanged?.();
+      }
+    } catch (err) {
+      notify(err.message || 'Failed to archive process.', 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -449,6 +486,14 @@ export const ProcessMasterPanel = ({
                           QC
                         </span>
                       )}
+                      {Number(p.usage_count || 0) > 0 && (
+                        <span
+                          title={`In use by: ${p.usage_summary || `${p.usage_count} record(s)`}`}
+                          className="px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono font-semibold"
+                        >
+                          {p.usage_count} used
+                        </span>
+                      )}
                       {p.is_active === false && (
                         <span className="px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
                           Inactive
@@ -527,10 +572,26 @@ export const ProcessMasterPanel = ({
               <button
                 type="button"
                 onClick={handleDelete}
-                disabled={deleting}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-medium cursor-pointer"
+                disabled={deleting || selectedUsageCount > 0}
+                title={
+                  selectedUsageCount > 0
+                    ? `Cannot delete ${form.code}: in use by ${selectedUsageSummary || `${selectedUsageCount} record(s)`}. Mark Inactive instead.`
+                    : `Delete process ${form.code}`
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Trash2 className="w-3.5 h-3.5" /> Delete
+              </button>
+            )}
+            {canUpdate && form.id && mode === 'VIEW' && form.is_active !== false && selectedUsageCount > 0 && (
+              <button
+                type="button"
+                onClick={() => handleMarkProcessInactive(selectedProcess || form)}
+                disabled={saving}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 font-medium cursor-pointer"
+                title="Safely archive / mark process Inactive without breaking history"
+              >
+                <Archive className="w-3.5 h-3.5" /> Mark Inactive
               </button>
             )}
             {canCreate && (
@@ -556,16 +617,27 @@ export const ProcessMasterPanel = ({
 
         {feedback && (
           <div
-            className={`px-3.5 py-2 rounded-xl text-xs border flex items-center justify-between ${
+            className={`px-3.5 py-2 rounded-xl text-xs border flex flex-wrap items-center justify-between gap-2 ${
               feedback.type === 'error'
                 ? 'bg-rose-50 border-rose-200 text-rose-800'
                 : 'bg-emerald-50 border-emerald-200 text-emerald-800'
             }`}
           >
             <span>{feedback.text}</span>
-            <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-2">
+              {conflictProcess && canUpdate && conflictProcess.is_active !== false && (
+                <button
+                  type="button"
+                  onClick={() => handleMarkProcessInactive(conflictProcess)}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 font-semibold hover:bg-rose-100 cursor-pointer"
+                >
+                  Mark Inactive Instead
+                </button>
+              )}
+              <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         )}
 

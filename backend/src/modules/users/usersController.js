@@ -775,9 +775,14 @@ const ensureDashboardLayoutTable = async () => {
       user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       pinned_shortcuts JSONB NOT NULL DEFAULT '[]'::jsonb,
       is_customized BOOLEAN NOT NULL DEFAULT FALSE,
+      show_sidebar BOOLEAN NOT NULL DEFAULT TRUE,
       updated_at TIMESTAMP DEFAULT NOW(),
       PRIMARY KEY (shop_id, user_id)
     )
+  `);
+  await query(`
+    ALTER TABLE user_dashboard_layouts
+    ADD COLUMN IF NOT EXISTS show_sidebar BOOLEAN NOT NULL DEFAULT TRUE
   `);
   dashboardLayoutTableEnsured = true;
 };
@@ -807,7 +812,7 @@ export const getMyDashboardLayout = async (req, res) => {
     }
 
     const resRow = await query(
-      `SELECT pinned_shortcuts, is_customized, updated_at
+      `SELECT pinned_shortcuts, is_customized, COALESCE(show_sidebar, TRUE) AS show_sidebar, updated_at
        FROM user_dashboard_layouts
        WHERE shop_id = $1 AND user_id = $2
        LIMIT 1`,
@@ -820,6 +825,7 @@ export const getMyDashboardLayout = async (req, res) => {
         layout: {
           pinned_shortcuts: [],
           is_customized: false,
+          show_sidebar: true,
           updated_at: null,
         },
       });
@@ -830,6 +836,7 @@ export const getMyDashboardLayout = async (req, res) => {
       layout: {
         pinned_shortcuts: sanitizeShortcutIds(resRow.rows[0].pinned_shortcuts),
         is_customized: Boolean(resRow.rows[0].is_customized),
+        show_sidebar: resRow.rows[0].show_sidebar !== false,
         updated_at: resRow.rows[0].updated_at,
       },
     });
@@ -848,26 +855,47 @@ export const saveMyDashboardLayout = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Authenticated shop user required.' });
     }
 
-    const isCustomized = req.body?.is_customized !== undefined ? Boolean(req.body.is_customized) : true;
-    const pinnedShortcuts = isCustomized ? sanitizeShortcutIds(req.body?.pinned_shortcuts) : [];
+    const hasShowSidebar = req.body?.show_sidebar !== undefined;
+    const showSidebarVal = hasShowSidebar ? Boolean(req.body.show_sidebar) : null;
+    const hasLayoutFields =
+      req.body?.pinned_shortcuts !== undefined || req.body?.is_customized !== undefined;
 
-    const saved = await query(
-      `INSERT INTO user_dashboard_layouts (shop_id, user_id, pinned_shortcuts, is_customized, updated_at)
-       VALUES ($1, $2, $3::jsonb, $4, NOW())
-       ON CONFLICT (shop_id, user_id)
-       DO UPDATE SET
-         pinned_shortcuts = EXCLUDED.pinned_shortcuts,
-         is_customized = EXCLUDED.is_customized,
-         updated_at = NOW()
-       RETURNING pinned_shortcuts, is_customized, updated_at`,
-      [shopId, userId, JSON.stringify(pinnedShortcuts), isCustomized]
-    );
+    let saved;
+    if (!hasLayoutFields && hasShowSidebar) {
+      saved = await query(
+        `INSERT INTO user_dashboard_layouts (shop_id, user_id, pinned_shortcuts, is_customized, show_sidebar, updated_at)
+         VALUES ($1, $2, '[]'::jsonb, FALSE, $3, NOW())
+         ON CONFLICT (shop_id, user_id)
+         DO UPDATE SET
+           show_sidebar = EXCLUDED.show_sidebar,
+           updated_at = NOW()
+         RETURNING pinned_shortcuts, is_customized, COALESCE(show_sidebar, TRUE) AS show_sidebar, updated_at`,
+        [shopId, userId, Boolean(showSidebarVal)]
+      );
+    } else {
+      const isCustomized = req.body?.is_customized !== undefined ? Boolean(req.body.is_customized) : true;
+      const pinnedShortcuts = isCustomized ? sanitizeShortcutIds(req.body?.pinned_shortcuts) : [];
+
+      saved = await query(
+        `INSERT INTO user_dashboard_layouts (shop_id, user_id, pinned_shortcuts, is_customized, show_sidebar, updated_at)
+         VALUES ($1, $2, $3::jsonb, $4, COALESCE($5, TRUE), NOW())
+         ON CONFLICT (shop_id, user_id)
+         DO UPDATE SET
+           pinned_shortcuts = EXCLUDED.pinned_shortcuts,
+           is_customized = EXCLUDED.is_customized,
+           show_sidebar = COALESCE($5, user_dashboard_layouts.show_sidebar, TRUE),
+           updated_at = NOW()
+         RETURNING pinned_shortcuts, is_customized, COALESCE(show_sidebar, TRUE) AS show_sidebar, updated_at`,
+        [shopId, userId, JSON.stringify(pinnedShortcuts), isCustomized, showSidebarVal]
+      );
+    }
 
     res.json({
       success: true,
       layout: {
         pinned_shortcuts: sanitizeShortcutIds(saved.rows[0].pinned_shortcuts),
         is_customized: Boolean(saved.rows[0].is_customized),
+        show_sidebar: saved.rows[0].show_sidebar !== false,
         updated_at: saved.rows[0].updated_at,
       },
     });

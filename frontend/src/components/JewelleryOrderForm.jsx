@@ -31,7 +31,15 @@ import { SkuBomModal } from './SkuBomModal.jsx';
 import { ScaleReadButton } from './ScaleReadButton.jsx';
 import { WORKSPACE_ALERTS_REFRESH_EVENT } from './NotificationBellMenu.jsx';
 import { MasterSelect } from './MasterSelect.jsx';
-import { computeOrderLineCalculations, computeOrderTotals, round2, round3 } from '../utils/orderCalculations.js';
+import {
+  computeComponentLineAmt,
+  computeOrderLabourLineAmt,
+  computeOrderLineCalculations,
+  computeOrderTotals,
+  round2,
+  round3,
+} from '../utils/orderCalculations.js';
+import { COMPONENT_RATE_IN_OPTIONS, LABOUR_BASIS_OPTIONS } from '../utils/skuBomUtils.js';
 import { printJewelleryOrder, printOrderTagList } from '../utils/printDocument.js';
 import { AuditBadge } from './AuditBadge.jsx';
 
@@ -314,6 +322,7 @@ export const JewelleryOrderForm = ({
         net_wt: Number(b.net_wt || 0),
         metal_rate: Number(b.metal_rate_per_g || 0),
         labour_rate: Number(b.labour_rate || 0),
+        labour_bom: Array.isArray(b.labour_bom) ? b.labour_bom : [],
         stone_bom: Array.isArray(b.stone_bom) ? b.stone_bom : [],
         component_bom: Array.isArray(b.component_bom) ? b.component_bom : [],
         images: Array.isArray(b.images) ? b.images : [],
@@ -377,16 +386,36 @@ export const JewelleryOrderForm = ({
       setting_rate: Number(st.setting_rate || 0),
       remarks: st.remarks || '',
     }));
-    const compRows = (Array.isArray(entry.component_bom) ? entry.component_bom : []).map((cp) => ({
-      comp_sku: cp.comp_sku || '',
-      name: cp.name || cp.comp_sku || 'Component',
-      form: cp.form || '',
-      metal: cp.metal || entry.metal || 'Gold',
-      qty: Number(cp.qty || 1),
-      wt: Number(cp.wt || 0),
-      rate: Number(cp.rate || 0),
-      remarks: cp.remarks || '',
-    }));
+    const compRows = (Array.isArray(entry.component_bom) ? entry.component_bom : []).map((cp) => {
+      const qty = Number(cp.qty ?? cp.pcs ?? 1);
+      const unitOrRowWt = Number(cp.wt !== undefined ? cp.wt : Number(cp.weight || 0) * qty);
+      return {
+        comp_sku: cp.comp_sku || '',
+        name: cp.name || cp.comp_sku || 'Component',
+        form: cp.form || '',
+        metal: cp.metal || entry.metal || 'Gold',
+        qty,
+        wt: round3(unitOrRowWt),
+        loss_pct: Number(cp.loss_pct || 0),
+        apply_loss_to_amt: Boolean(cp.apply_loss_to_amt ?? cp.loss_on_amt),
+        rate_in: cp.rate_in || (Number(cp.weight ?? cp.wt ?? 0) > 0 || cp.metal ? 'WEIGHT_G' : 'PER_PC'),
+        rate: Number(cp.rate || 0),
+        remarks: cp.remarks || '',
+      };
+    });
+    const firstMould = Array.isArray(entry.mould_details)
+      ? entry.mould_details[0]
+      : entry.mould_details && typeof entry.mould_details === 'object'
+        ? entry.mould_details
+        : null;
+
+    const clonedLabourLines = Array.isArray(entry.labour_bom)
+      ? entry.labour_bom.map((l) => ({
+          labour_type: String(l?.labour_type || 'LABOUR').trim(),
+          basis: String(l?.basis || 'FIXED').toUpperCase().trim(),
+          rate: Number(l?.rate || 0),
+        }))
+      : [];
 
     return computeOrderLineCalculations({
       ...base,
@@ -411,7 +440,19 @@ export const JewelleryOrderForm = ({
         ...base.labour_details,
         rate_type: Number(entry.labour_rate || 0) > 0 ? 'FIXED' : base.labour_details?.rate_type || 'PER_GRAM',
         rate: Number(entry.labour_rate || 0) > 0 ? String(entry.labour_rate) : base.labour_details?.rate || '',
+        labour_lines: clonedLabourLines,
       },
+      ...(firstMould
+        ? {
+            mould_details: {
+              ...base.mould_details,
+              mould_no: firstMould.mould_no || base.mould_details?.mould_no || '',
+              wax_wt: firstMould.wax_wt ?? base.mould_details?.wax_wt ?? '',
+              cavity_qty: String(firstMould.pcs || base.mould_details?.cavity_qty || '1'),
+              notes: firstMould.notes || base.mould_details?.notes || '',
+            },
+          }
+        : {}),
       del_date: base.del_date || header.del_date || '',
     });
   };
@@ -1564,7 +1605,7 @@ export const JewelleryOrderForm = ({
                       ...r,
                       component_bom: [
                         ...(r.component_bom || []),
-                        { comp_sku: '', name: '', form: 'Finding/Clasp', metal: r.metal || 'Gold', qty: 1, wt: 0, rate: 0, remarks: '' },
+                        { comp_sku: '', name: '', form: 'Finding/Clasp', metal: r.metal || 'Gold', qty: 1, wt: 0, loss_pct: 0, apply_loss_to_amt: false, rate_in: 'WEIGHT_G', rate: 0, remarks: '' },
                       ],
                     }))
                   }
@@ -1586,7 +1627,10 @@ export const JewelleryOrderForm = ({
                         <th className="py-2 px-2">Metal</th>
                         <th className="py-2 px-2 text-right w-20">Qty</th>
                         <th className="py-2 px-2 text-right w-24">Wt (g)</th>
-                        <th className="py-2 px-2 text-right w-24">Rate / Unit</th>
+                        <th className="py-2 px-2 text-right w-16">Loss %</th>
+                        <th className="py-2 px-2 text-center w-16">Loss Amt</th>
+                        <th className="py-2 px-2 w-28">Rate In</th>
+                        <th className="py-2 px-2 text-right w-24">Rate</th>
                         <th className="py-2 px-2 text-right w-24">Amount</th>
                         <th className="py-2 px-2">Remarks</th>
                         <th className="py-2 px-2 w-8"></th>
@@ -1599,6 +1643,8 @@ export const JewelleryOrderForm = ({
                             ...r,
                             component_bom: r.component_bom.map((x, j) => (j === cIdx ? { ...x, ...fields } : x)),
                           }));
+                        const rowRateIn = cp.rate_in || 'PER_PC';
+                        const rowAmt = computeComponentLineAmt({ ...cp, rate_in: rowRateIn });
                         return (
                           <tr key={cIdx}>
                             <td className="py-1.5 px-2">
@@ -1620,10 +1666,33 @@ export const JewelleryOrderForm = ({
                               <input type="number" step="0.001" min="0" value={cp.wt ?? 0} onChange={(e) => patchComp({ wt: Number(e.target.value) })} className="w-20 px-1.5 py-1 border border-neutral-200 rounded-lg text-right font-mono" />
                             </td>
                             <td className="py-1.5 px-2">
+                              <input type="number" step="0.01" min="0" value={cp.loss_pct ?? 0} onChange={(e) => patchComp({ loss_pct: Number(e.target.value) })} className="w-16 px-1.5 py-1 border border-neutral-200 rounded-lg text-right font-mono" />
+                            </td>
+                            <td className="py-1.5 px-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(cp.apply_loss_to_amt ?? cp.loss_on_amt)}
+                                onChange={(e) => patchComp({ apply_loss_to_amt: e.target.checked })}
+                                title="Apply Loss % to component Amount"
+                                className="w-4 h-4 accent-amber-700 cursor-pointer"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <select
+                                value={rowRateIn}
+                                onChange={(e) => patchComp({ rate_in: e.target.value })}
+                                className="w-full px-1.5 py-1 border border-neutral-200 rounded-lg bg-white text-[11px]"
+                              >
+                                {COMPONENT_RATE_IN_OPTIONS.map((o) => (
+                                  <option key={o.value} value={o.value}>{o.label}</option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-1.5 px-2">
                               <input type="number" step="0.01" min="0" value={cp.rate ?? 0} onChange={(e) => patchComp({ rate: Number(e.target.value) })} className="w-20 px-1.5 py-1 border border-neutral-200 rounded-lg text-right font-mono" />
                             </td>
                             <td className="py-1.5 px-2 text-right font-mono font-semibold">
-                              {currencySym}{round2(Number(cp.qty || 0) * Number(cp.rate || 0)).toLocaleString('en-IN')}
+                              {currencySym}{rowAmt.toLocaleString('en-IN')}
                             </td>
                             <td className="py-1.5 px-2">
                               <input type="text" value={cp.remarks || ''} onChange={(e) => patchComp({ remarks: e.target.value })} placeholder="Notes" className="w-full px-2 py-1 border border-neutral-200 rounded-lg" />
@@ -2004,97 +2073,241 @@ export const JewelleryOrderForm = ({
 
           {/* 3.7 LABOUR */}
           {detailTab === 'labour' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-              <div>
-                <label className="block text-[11px] font-medium text-neutral-600 mb-1">Rate Basis</label>
-                <select
-                  value={activeRow.labour_details?.rate_type || 'PER_GRAM'}
-                  onChange={(e) =>
-                    updateRowAt(selectedRowIdx, (r) => ({
-                      ...r,
-                      labour_details: { ...r.labour_details, rate_type: e.target.value },
-                    }))
-                  }
-                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl bg-white"
-                >
-                  <option value="PER_GRAM">Per Gram (Net Wt)</option>
-                  <option value="PER_PC">Per Piece</option>
-                  <option value="FIXED">Fixed Total</option>
-                  <option value="PERCENT_METAL">% of Metal Amt</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-neutral-600 mb-1">Labour Rate</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={activeRow.labour_details?.rate ?? ''}
-                  onChange={(e) =>
-                    updateRowAt(selectedRowIdx, (r) => ({
-                      ...r,
-                      labour_details: { ...r.labour_details, rate: e.target.value },
-                    }))
-                  }
-                  placeholder="0.00"
-                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-neutral-600 mb-1">Extra Charges ({currencySym})</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={activeRow.labour_details?.extra_charges ?? ''}
-                  onChange={(e) =>
-                    updateRowAt(selectedRowIdx, (r) => ({
-                      ...r,
-                      labour_details: { ...r.labour_details, extra_charges: e.target.value },
-                    }))
-                  }
-                  placeholder="0.00"
-                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-neutral-600 mb-1">Computed Labour</label>
-                <input
-                  type="text"
-                  readOnly
-                  value={`${currencySym}${Number(activeRow.labour_amt || 0).toLocaleString('en-IN')}`}
-                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono font-semibold"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-neutral-600 mb-1">Karigar / Bench</label>
-                <input
-                  type="text"
-                  value={activeRow.labour_details?.karigar_hint || ''}
-                  onChange={(e) =>
-                    updateRowAt(selectedRowIdx, (r) => ({
-                      ...r,
-                      labour_details: { ...r.labour_details, karigar_hint: e.target.value },
-                    }))
-                  }
-                  placeholder="Suggested bench"
-                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-neutral-600 mb-1">Bench Instructions</label>
-                <input
-                  type="text"
-                  value={activeRow.labour_details?.notes || ''}
-                  onChange={(e) =>
-                    updateRowAt(selectedRowIdx, (r) => ({
-                      ...r,
-                      labour_details: { ...r.labour_details, notes: e.target.value },
-                    }))
-                  }
-                  placeholder="Finishing / polish notes"
-                  className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl"
-                />
+            <div className="space-y-3">
+              {Array.isArray(activeRow.labour_details?.labour_lines) && activeRow.labour_details.labour_lines.length > 0 ? (
+                <div className="border border-neutral-200 rounded-xl overflow-hidden bg-white">
+                  <div className="px-3 py-2 bg-neutral-50 border-b border-neutral-200 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-neutral-700">
+                      Order Labour Breakdown (Order-level override — does not mutate SKU Master)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateRowAt(selectedRowIdx, (r) => ({
+                          ...r,
+                          labour_details: {
+                            ...r.labour_details,
+                            labour_lines: [
+                              ...(r.labour_details?.labour_lines || []),
+                              { labour_type: '', basis: 'FIXED', rate: 0 },
+                            ],
+                          },
+                        }))
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-neutral-900 hover:bg-neutral-800 text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" /> Add Labour Line
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap">
+                      <thead className="bg-neutral-50 border-b border-neutral-200 text-neutral-600 font-semibold">
+                        <tr>
+                          <th className="py-1.5 px-2 min-w-[180px]">Labour Type</th>
+                          <th className="py-1.5 px-2 min-w-[150px]">Basis</th>
+                          <th className="py-1.5 px-2 w-28 text-right">Rate</th>
+                          <th className="py-1.5 px-2 text-right">Amount ({currencySym})</th>
+                          <th className="py-1.5 px-2 w-10 text-center">Del</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-100">
+                        {activeRow.labour_details.labour_lines.map((lb, lIdx) => {
+                          const totalStoneCt = (activeRow.stone_bom || []).reduce(
+                            (s, st) => s + Number(st.total_ct || Number(st.pcs || 0) * Number(st.wt_per_pcs || 0)),
+                            0
+                          );
+                          const amt = computeOrderLabourLineAmt(lb, {
+                            net_wt: activeRow.net_wt,
+                            gross_wt: activeRow.gross_wt,
+                            fine_wt: activeRow.fine_wt,
+                            stone_ct: totalStoneCt,
+                            pcs: activeRow.pcs,
+                            metal_amt: activeRow.metal_amt,
+                          });
+                          return (
+                            <tr key={lIdx}>
+                              <td className="py-1 px-2">
+                                <input
+                                  type="text"
+                                  value={lb.labour_type || ''}
+                                  onChange={(e) =>
+                                    updateRowAt(selectedRowIdx, (r) => ({
+                                      ...r,
+                                      labour_details: {
+                                        ...r.labour_details,
+                                        labour_lines: r.labour_details.labour_lines.map((x, j) =>
+                                          j === lIdx ? { ...x, labour_type: e.target.value } : x
+                                        ),
+                                      },
+                                    }))
+                                  }
+                                  placeholder="Labour Type"
+                                  className="w-full h-[30px] px-2 border border-neutral-200 rounded-lg"
+                                />
+                              </td>
+                              <td className="py-1 px-2">
+                                <select
+                                  value={lb.basis || 'FIXED'}
+                                  onChange={(e) =>
+                                    updateRowAt(selectedRowIdx, (r) => ({
+                                      ...r,
+                                      labour_details: {
+                                        ...r.labour_details,
+                                        labour_lines: r.labour_details.labour_lines.map((x, j) =>
+                                          j === lIdx ? { ...x, basis: e.target.value } : x
+                                        ),
+                                      },
+                                    }))
+                                  }
+                                  className="w-full h-[30px] px-2 border border-neutral-200 rounded-lg bg-white"
+                                >
+                                  {LABOUR_BASIS_OPTIONS.map((o) => (
+                                    <option key={o.value} value={o.value}>{o.label}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="py-1 px-2">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={lb.rate ?? 0}
+                                  onChange={(e) =>
+                                    updateRowAt(selectedRowIdx, (r) => ({
+                                      ...r,
+                                      labour_details: {
+                                        ...r.labour_details,
+                                        labour_lines: r.labour_details.labour_lines.map((x, j) =>
+                                          j === lIdx ? { ...x, rate: Number(e.target.value || 0) } : x
+                                        ),
+                                      },
+                                    }))
+                                  }
+                                  className="w-28 h-[30px] px-2 border border-neutral-200 rounded-lg text-right font-mono"
+                                />
+                              </td>
+                              <td className="py-1 px-2 text-right font-mono font-semibold">
+                                {currencySym}{amt.toLocaleString('en-IN')}
+                              </td>
+                              <td className="py-1 px-2 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateRowAt(selectedRowIdx, (r) => ({
+                                      ...r,
+                                      labour_details: {
+                                        ...r.labour_details,
+                                        labour_lines: r.labour_details.labour_lines.filter((_, j) => j !== lIdx),
+                                      },
+                                    }))
+                                  }
+                                  className="p-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Rate Basis</label>
+                  <select
+                    disabled={Array.isArray(activeRow.labour_details?.labour_lines) && activeRow.labour_details.labour_lines.length > 0}
+                    value={activeRow.labour_details?.rate_type || 'PER_GRAM'}
+                    onChange={(e) =>
+                      updateRowAt(selectedRowIdx, (r) => ({
+                        ...r,
+                        labour_details: { ...r.labour_details, rate_type: e.target.value },
+                      }))
+                    }
+                    className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl bg-white disabled:bg-neutral-50"
+                  >
+                    <option value="PER_GRAM">Per Gram (Net Wt)</option>
+                    <option value="PER_PC">Per Piece</option>
+                    <option value="FIXED">Fixed Total</option>
+                    <option value="PERCENT_METAL">% of Metal Amt</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Flat Fallback Rate</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    disabled={Array.isArray(activeRow.labour_details?.labour_lines) && activeRow.labour_details.labour_lines.length > 0}
+                    value={activeRow.labour_details?.rate ?? ''}
+                    onChange={(e) =>
+                      updateRowAt(selectedRowIdx, (r) => ({
+                        ...r,
+                        labour_details: { ...r.labour_details, rate: e.target.value },
+                      }))
+                    }
+                    placeholder="0.00"
+                    className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl font-mono disabled:bg-neutral-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Extra Charges ({currencySym})</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={activeRow.labour_details?.extra_charges ?? ''}
+                    onChange={(e) =>
+                      updateRowAt(selectedRowIdx, (r) => ({
+                        ...r,
+                        labour_details: { ...r.labour_details, extra_charges: e.target.value },
+                      }))
+                    }
+                    placeholder="0.00"
+                    className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Computed Labour</label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={`${currencySym}${Number(activeRow.labour_amt || 0).toLocaleString('en-IN')}`}
+                    className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl bg-neutral-50 font-mono font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Karigar / Bench</label>
+                  <input
+                    type="text"
+                    value={activeRow.labour_details?.karigar_hint || ''}
+                    onChange={(e) =>
+                      updateRowAt(selectedRowIdx, (r) => ({
+                        ...r,
+                        labour_details: { ...r.labour_details, karigar_hint: e.target.value },
+                      }))
+                    }
+                    placeholder="Suggested bench"
+                    className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-neutral-600 mb-1">Bench Instructions</label>
+                  <input
+                    type="text"
+                    value={activeRow.labour_details?.notes || ''}
+                    onChange={(e) =>
+                      updateRowAt(selectedRowIdx, (r) => ({
+                        ...r,
+                        labour_details: { ...r.labour_details, notes: e.target.value },
+                      }))
+                    }
+                    placeholder="Finishing / polish notes"
+                    className="w-full px-2.5 py-2 border border-neutral-200 rounded-xl"
+                  />
+                </div>
               </div>
             </div>
           )}

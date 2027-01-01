@@ -330,6 +330,24 @@ export const emitFmsDomainEvent = async ({
           ]
         );
         notificationsCreated += 1;
+        try {
+          const { insertSystemTasksForAssignment } = await import('../dashboard/myWorkController.js');
+          await insertSystemTasksForAssignment({
+            exec,
+            shopId,
+            systemRefType: 'FMS_GATE',
+            systemRefId: assignRes.rows[0].id,
+            title: `Assigned (${slaHours}h SLA): ${title}`,
+            description: `${summary} (Rule: ${rule.name})`,
+            deepLink,
+            assignOwnerId: ownerId,
+            assignRole,
+            slaDueAt: assignRes.rows[0].sla_due_at,
+            actor: { id: 'SYSTEM', name: 'NRXTOO System' },
+          });
+        } catch (mwErr) {
+          console.warn('[MyWork ASSIGN_OWNER sync warning]:', mwErr.message);
+        }
       }
     }
 
@@ -392,6 +410,24 @@ export const emitFmsDomainEvent = async ({
           ]
         );
         notificationsCreated += 1;
+        try {
+          const { insertSystemTasksForAssignment } = await import('../dashboard/myWorkController.js');
+          await insertSystemTasksForAssignment({
+            exec,
+            shopId,
+            systemRefType: 'FMS_GATE',
+            systemRefId: assignRes.rows[0].id,
+            title: `Assigned (${slaHours}h SLA): ${title}`,
+            description: `${summary} (Rule: ${rule.name})`,
+            deepLink,
+            assignOwnerId: ownerId,
+            assignRole,
+            slaDueAt: assignRes.rows[0].sla_due_at,
+            actor: { id: 'SYSTEM', name: 'NRXTOO System' },
+          });
+        } catch (mwErr) {
+          console.warn('[MyWork ASSIGN_OWNER sync warning]:', mwErr.message);
+        }
       }
     }
   }

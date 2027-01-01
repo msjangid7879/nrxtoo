@@ -26,6 +26,32 @@ import {
   extractSkuImageList,
 } from '../../utils/productionJobStatusUtils.js';
 
+const MATRIX_COL_WIDTHS = [
+  '52px',  // P.SNo
+  '66px',  // JobNo
+  '88px',  // Process
+  '96px',  // P-Date (Due)
+  '110px', // Worker
+  '80px',  // Iss Date
+  '62px',  // Iss Time
+  '46px',  // Iss Pcs
+  '76px',  // Iss Gross Wt
+  '72px',  // Iss Net Wt
+  '72px',  // Iss Stone Ct
+  '80px',  // Ret Date
+  '46px',  // Ret Pcs
+  '76px',  // Ret Gross Wt
+  '64px',  // Scrap
+  '64px',  // Dust
+  '68px',  // Loss Wt
+  '62px',  // Loss %
+  '62px',  // Allow %
+  '58px',  // Rate
+  '84px',  // Labour
+];
+
+const MATRIX_MIN_WIDTH = `${MATRIX_COL_WIDTHS.reduce((sum, w) => sum + parseInt(w, 10), 0)}px`;
+
 export const JobStatusPanel = ({
   jobs = [],
   selectedJob,
@@ -61,12 +87,10 @@ export const JobStatusPanel = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isNotFoundQuery, setIsNotFoundQuery] = useState(false);
-  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [zoomImage, setZoomImage] = useState(null);
   const comboRef = useRef(null);
 
   useEffect(() => {
-    setActivePhotoIdx(0);
     setZoomImage(null);
   }, [selectedJob?.id]);
 
@@ -144,7 +168,7 @@ export const JobStatusPanel = ({
     () => (activeJob ? extractSkuImageList(activeJob, boms) : []),
     [activeJob, boms]
   );
-  const activeSkuPhoto = skuImages[activePhotoIdx] || skuImages[0] || null;
+  const primarySkuPhoto = skuImages[0] || null;
 
   // Build side-by-side process matrix rows strictly from defined processes
   const matrixRows = useMemo(() => {
@@ -378,26 +402,8 @@ export const JobStatusPanel = ({
     <div className="space-y-4">
       {/* 1. Searchable Typeahead Job Selector & Header Strip */}
       <div className="bg-white border border-neutral-200 rounded-2xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 flex-1 min-w-[260px]">
-            {activeSkuPhoto ? (
-              <button
-                type="button"
-                onClick={() => setZoomImage(resolveMediaUrl(activeSkuPhoto.rawUrl))}
-                className="relative w-12 h-12 rounded-xl overflow-hidden border border-neutral-200 bg-neutral-50 shrink-0 group cursor-pointer"
-                title="Click to inspect SKU image"
-              >
-                <img src={resolveMediaUrl(activeSkuPhoto.rawUrl)} alt={activeSkuPhoto.label} className="w-full h-full object-contain p-0.5" />
-                <span className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white">
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </span>
-              </button>
-            ) : (
-              <div className="w-12 h-12 rounded-xl bg-neutral-100 border border-neutral-200 flex items-center justify-center text-neutral-400 shrink-0">
-                <Gem className="w-5 h-5" />
-              </div>
-            )}
-            <div ref={comboRef} className="relative flex-1 max-w-md">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div ref={comboRef} className="relative flex-1 min-w-[240px] max-w-md">
               <label className="block text-[10px] font-semibold uppercase text-neutral-400">
                 Job Card Search (Job #, SKU, Order, Client)
               </label>
@@ -483,9 +489,8 @@ export const JobStatusPanel = ({
                 </div>
               )}
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
             {onBackToRegisters && (
               <button
                 type="button"
@@ -554,6 +559,27 @@ export const JobStatusPanel = ({
                 </button>
               </>
             )}
+            {primarySkuPhoto ? (
+              <button
+                type="button"
+                onClick={() => setZoomImage(resolveMediaUrl(primarySkuPhoto.rawUrl))}
+                className="relative w-14 h-14 rounded-xl overflow-hidden border border-neutral-200 bg-neutral-50 shrink-0 group cursor-pointer ml-1"
+                title="Click to inspect SKU image"
+              >
+                <img
+                  src={resolveMediaUrl(primarySkuPhoto.rawUrl)}
+                  alt={primarySkuPhoto.label}
+                  className="w-full h-full object-contain p-0.5"
+                />
+                <span className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white">
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </span>
+              </button>
+            ) : (
+              <div className="w-14 h-14 rounded-xl bg-neutral-100 border border-neutral-200 flex items-center justify-center text-neutral-400 shrink-0 ml-1">
+                <Gem className="w-5 h-5" />
+              </div>
+            )}
           </div>
         </div>
 
@@ -597,32 +623,6 @@ export const JobStatusPanel = ({
               )}
             </div>
 
-            {skuImages.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
-                  SKU Images ({skuImages.length}):
-                </span>
-                {skuImages.map((img, i) => (
-                  <button
-                    key={img.rawUrl}
-                    type="button"
-                    onClick={() => {
-                      setActivePhotoIdx(i);
-                      setZoomImage(resolveMediaUrl(img.rawUrl));
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-mono cursor-pointer ${
-                      i === activePhotoIdx
-                        ? 'border-amber-600 bg-amber-50 text-amber-900 font-semibold'
-                        : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'
-                    }`}
-                  >
-                    <img src={resolveMediaUrl(img.rawUrl)} alt={img.label} className="w-5 h-5 rounded object-cover" />
-                    <span>{img.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-
             <AuditBadge variant="inline" record={activeJob} />
           </div>
         )}
@@ -641,35 +641,41 @@ export const JobStatusPanel = ({
       {/* 2. Side-by-Side Process Matrix Table */}
       <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-[11px] whitespace-nowrap">
+          <div className="w-full" style={{ minWidth: MATRIX_MIN_WIDTH }}>
+            <table className="w-full table-fixed text-left border-collapse text-[11px] whitespace-nowrap">
+            <colgroup>
+              {MATRIX_COL_WIDTHS.map((w, i) => (
+                <col key={i} style={{ width: w }} />
+              ))}
+            </colgroup>
             <thead>
               <tr className="bg-neutral-100 border-b border-neutral-200 text-[10px] font-semibold uppercase text-neutral-600">
-                <th colSpan={5} className="py-1.5 px-3 border-r border-neutral-200">Stage</th>
-                <th colSpan={6} className="py-1.5 px-3 border-r border-neutral-200 bg-amber-50/50 text-amber-900">Issue</th>
-                <th colSpan={10} className="py-1.5 px-3 bg-emerald-50/40 text-emerald-900">Receipt / Variance</th>
+                <th colSpan={5} className="py-1.5 px-2 border-r border-neutral-200">Stage</th>
+                <th colSpan={6} className="py-1.5 px-2 border-r border-neutral-200 bg-amber-50/50 text-amber-900">Issue</th>
+                <th colSpan={10} className="py-1.5 px-2 bg-emerald-50/40 text-emerald-900">Receipt / Variance</th>
               </tr>
               <tr className="bg-neutral-50 border-b border-neutral-200 text-[10px] font-semibold text-neutral-500 uppercase">
-                <th className="py-2 px-2.5">P.SNo</th>
-                <th className="py-2 px-2.5">JobNo</th>
-                <th className="py-2 px-2.5">Process</th>
-                <th className="py-2 px-2.5">P-Date (Due)</th>
-                <th className="py-2 px-2.5 border-r border-neutral-200">Worker</th>
-                <th className="py-2 px-2.5">Date</th>
-                <th className="py-2 px-2.5">Time</th>
-                <th className="py-2 px-2.5 text-right">Pcs</th>
-                <th className="py-2 px-2.5 text-right">Gross Wt</th>
-                <th className="py-2 px-2.5 text-right">Net Wt</th>
-                <th className="py-2 px-2.5 text-right border-r border-neutral-200">Stone Ct</th>
-                <th className="py-2 px-2.5">Date</th>
-                <th className="py-2 px-2.5 text-right">Pcs</th>
-                <th className="py-2 px-2.5 text-right">Gross Wt</th>
-                <th className="py-2 px-2.5 text-right">Scrap</th>
-                <th className="py-2 px-2.5 text-right">Dust</th>
-                <th className="py-2 px-2.5 text-right">Loss Wt</th>
-                <th className="py-2 px-2.5 text-right">Loss %</th>
-                <th className="py-2 px-2.5 text-right">Allow %</th>
-                <th className="py-2 px-2.5 text-right">Rate</th>
-                <th className="py-2 px-2.5 text-right">Labour</th>
+                <th className="py-1.5 px-2">P.SNo</th>
+                <th className="py-1.5 px-2">JobNo</th>
+                <th className="py-1.5 px-2">Process</th>
+                <th className="py-1.5 px-2">P-Date (Due)</th>
+                <th className="py-1.5 px-2 border-r border-neutral-200">Worker</th>
+                <th className="py-1.5 px-2">Date</th>
+                <th className="py-1.5 px-2">Time</th>
+                <th className="py-1.5 px-2 text-right">Pcs</th>
+                <th className="py-1.5 px-2 text-right">Gross Wt</th>
+                <th className="py-1.5 px-2 text-right">Net Wt</th>
+                <th className="py-1.5 px-2 text-right border-r border-neutral-200">Stone Ct</th>
+                <th className="py-1.5 px-2">Date</th>
+                <th className="py-1.5 px-2 text-right">Pcs</th>
+                <th className="py-1.5 px-2 text-right">Gross Wt</th>
+                <th className="py-1.5 px-2 text-right">Scrap</th>
+                <th className="py-1.5 px-2 text-right">Dust</th>
+                <th className="py-1.5 px-2 text-right">Loss Wt</th>
+                <th className="py-1.5 px-2 text-right">Loss %</th>
+                <th className="py-1.5 px-2 text-right">Allow %</th>
+                <th className="py-1.5 px-2 text-right">Rate</th>
+                <th className="py-1.5 px-2 text-right">Labour</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100">
@@ -680,81 +686,115 @@ export const JobStatusPanel = ({
                   </td>
                 </tr>
               ) : (
-                matrixRows.map((r) => (
-                  <tr
-                    key={r.sno}
-                    className={
-                      r.lossExceeded || r.isOverdue
-                        ? 'bg-red-50/55'
-                        : 'hover:bg-neutral-50/70'
-                    }
-                  >
-                    <td className="py-2 px-2.5 font-mono">{r.sno}</td>
-                    <td className="py-2 px-2.5 font-mono font-medium">{formatJobNo(activeJob.job_no)}</td>
-                    <td className="py-2 px-2.5">
-                      <div className="font-mono font-semibold text-amber-800">{r.code}</div>
-                      {r.stageRemark && (
-                        <div className="text-[10px] text-neutral-500 max-w-[140px] truncate" title={r.stageRemark}>
-                          {r.stageRemark}
+                matrixRows.map((r) => {
+                  const hasIssued = r.issDate !== '—' || r.issPcs > 0 || r.issGross > 0 || r.issNet > 0 || r.issStone > 0;
+                  const hasReceived = r.retDate !== '—' || r.retPcs > 0 || r.retGross > 0 || r.scrap > 0 || r.dust > 0 || r.labourAmt > 0;
+                  const isPendingStage = !hasIssued && !hasReceived;
+                  const workerDisplay = hasIssued || hasReceived ? (r.worker === '—' ? '' : r.worker) : '';
+                  return (
+                    <tr
+                      key={r.sno}
+                      className={
+                        hasReceived && r.lossExceeded
+                          ? 'bg-red-50/55'
+                          : isPendingStage
+                            ? 'hover:bg-neutral-50/60 text-neutral-600'
+                            : r.isOverdue
+                              ? 'bg-rose-50/30 hover:bg-rose-50/50'
+                              : 'hover:bg-neutral-50/70'
+                      }
+                    >
+                      <td className="py-1.5 px-2 font-mono text-neutral-500">{r.sno}</td>
+                      <td className="py-1.5 px-2 font-mono font-medium text-neutral-800">{formatJobNo(activeJob.job_no)}</td>
+                      <td className="py-1.5 px-2 truncate">
+                        <div className={`font-mono font-semibold ${isPendingStage ? 'text-neutral-700' : 'text-amber-800'}`}>
+                          {r.code}
                         </div>
-                      )}
-                    </td>
-                    <td className="py-2 px-2.5">
-                      {r.stageDueDate ? (
-                        <span
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] ${
-                            r.isOverdue
-                              ? 'bg-rose-100 text-rose-800 border border-rose-200 font-semibold'
-                              : r.isDueToday
-                                ? 'bg-amber-100 text-amber-900 border border-amber-200 font-semibold'
-                                : 'bg-neutral-100 text-neutral-700'
-                          }`}
-                        >
-                          {r.stageDueDate}
-                          {r.isOverdue && <span>OVERDUE</span>}
-                        </span>
-                      ) : (
-                        <span className="text-neutral-300">—</span>
-                      )}
-                    </td>
-                    <td className="py-2 px-2.5 border-r border-neutral-200">{r.worker}</td>
-                    <td className="py-2 px-2.5">{r.issDate}</td>
-                    <td className="py-2 px-2.5">{r.issTime}</td>
-                    <td className="py-2 px-2.5 text-right">{r.issPcs}</td>
-                    <td className="py-2 px-2.5 text-right font-mono">{r.issGross.toFixed(3)}</td>
-                    <td className="py-2 px-2.5 text-right font-mono">{r.issNet.toFixed(3)}</td>
-                    <td className="py-2 px-2.5 text-right font-mono border-r border-neutral-200">{r.issStone.toFixed(3)}</td>
-                    <td className="py-2 px-2.5">{r.retDate}</td>
-                    <td className="py-2 px-2.5 text-right">{r.retPcs}</td>
-                    <td className="py-2 px-2.5 text-right font-mono">{r.retGross.toFixed(3)}</td>
-                    <td className="py-2 px-2.5 text-right font-mono">{r.scrap.toFixed(3)}</td>
-                    <td className="py-2 px-2.5 text-right font-mono">{r.dust.toFixed(3)}</td>
-                    <td className="py-2 px-2.5 text-right font-mono">{r.lossWt.toFixed(3)}</td>
-                    <td className={`py-2 px-2.5 text-right font-mono font-semibold ${r.lossExceeded ? 'text-red-700' : ''}`}>
-                      {r.lossExceeded && <AlertTriangle className="w-3 h-3 inline mr-0.5" />}
-                      {r.lossPct}%
-                    </td>
-                    <td className="py-2 px-2.5 text-right font-mono text-neutral-500">{r.allowLossPct}%</td>
-                    <td className="py-2 px-2.5 text-right font-mono">{r.labourRate}</td>
-                    <td className="py-2 px-2.5 text-right font-mono font-semibold">{currency}{r.labourAmt.toLocaleString()}</td>
-                  </tr>
-                ))
+                        {r.stageRemark && (
+                          <div className="text-[10px] text-neutral-500 truncate" title={r.stageRemark}>
+                            {r.stageRemark}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono text-[10px]">
+                        {r.stageDueDate ? (
+                          <span
+                            className={
+                              r.isOverdue
+                                ? isPendingStage
+                                  ? 'text-rose-700 font-medium'
+                                  : 'text-rose-700 font-semibold'
+                                : r.isDueToday
+                                  ? 'text-amber-800 font-semibold'
+                                  : 'text-neutral-600'
+                            }
+                            title={r.stageDueLabel || r.stageDueDate}
+                          >
+                            {r.stageDueDate}
+                          </span>
+                        ) : (
+                          ''
+                        )}
+                      </td>
+                      <td className="py-1.5 px-2 border-r border-neutral-200 truncate" title={workerDisplay}>{workerDisplay}</td>
+                      <td className="py-1.5 px-2 font-mono">{hasIssued ? r.issDate : ''}</td>
+                      <td className="py-1.5 px-2 font-mono">{hasIssued ? r.issTime : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono">{hasIssued ? r.issPcs : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono">{hasIssued ? r.issGross.toFixed(3) : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono">{hasIssued ? r.issNet.toFixed(3) : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono border-r border-neutral-200">{hasIssued ? r.issStone.toFixed(3) : ''}</td>
+                      <td className="py-1.5 px-2 font-mono">{hasReceived ? r.retDate : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono">{hasReceived ? r.retPcs : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono">{hasReceived ? r.retGross.toFixed(3) : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono">{hasReceived ? r.scrap.toFixed(3) : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono">{hasReceived ? r.dust.toFixed(3) : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono">{hasReceived ? r.lossWt.toFixed(3) : ''}</td>
+                      <td className={`py-1.5 px-2 text-right font-mono font-semibold ${hasReceived && r.lossExceeded ? 'text-red-700' : ''}`}>
+                        {hasReceived ? (
+                          <>
+                            {r.lossExceeded && <AlertTriangle className="w-3 h-3 inline mr-0.5" />}
+                            {r.lossPct}%
+                          </>
+                        ) : (
+                          ''
+                        )}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono text-neutral-500">{hasReceived ? `${r.allowLossPct}%` : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono">{hasReceived ? r.labourRate : ''}</td>
+                      <td className="py-1.5 px-2 text-right font-mono font-semibold">{hasReceived ? `${currency}${r.labourAmt.toLocaleString()}` : ''}</td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
-            <tfoot>
-              <tr className="bg-neutral-100 border-t border-neutral-200 font-semibold text-neutral-900">
-                <td colSpan={8} className="py-2 px-2.5 text-right">Totals:</td>
-                <td className="py-2 px-2.5 text-right font-mono">{totals.issGross.toFixed(3)}</td>
-                <td colSpan={4}></td>
-                <td className="py-2 px-2.5 text-right font-mono">{totals.retGross.toFixed(3)}</td>
-                <td className="py-2 px-2.5 text-right font-mono">{totals.scrap.toFixed(3)}</td>
-                <td className="py-2 px-2.5 text-right font-mono">{totals.dust.toFixed(3)}</td>
-                <td className="py-2 px-2.5 text-right font-mono">{totals.lossWt.toFixed(3)}</td>
-                <td colSpan={3}></td>
-                <td className="py-2 px-2.5 text-right font-mono">{currency}{totals.labourAmt.toLocaleString()}</td>
-              </tr>
-            </tfoot>
           </table>
+
+          {/* Compact Bottom Summary Bar Aligned with Numeric Columns */}
+          <div className="border-t-2 border-neutral-200 bg-neutral-100/90">
+            <table className="w-full table-fixed text-left border-collapse text-[11px] whitespace-nowrap">
+              <colgroup>
+                {MATRIX_COL_WIDTHS.map((w, i) => (
+                  <col key={i} style={{ width: w }} />
+                ))}
+              </colgroup>
+              <tbody>
+                <tr className="font-semibold text-neutral-900">
+                  <td colSpan={8} className="py-1.5 px-2 text-right text-[10px] uppercase tracking-wider text-neutral-500">
+                    Totals
+                  </td>
+                  <td className="py-1.5 px-2 text-right font-mono">{totals.issGross.toFixed(3)}</td>
+                  <td colSpan={4}></td>
+                  <td className="py-1.5 px-2 text-right font-mono">{totals.retGross.toFixed(3)}</td>
+                  <td className="py-1.5 px-2 text-right font-mono">{totals.scrap.toFixed(3)}</td>
+                  <td className="py-1.5 px-2 text-right font-mono">{totals.dust.toFixed(3)}</td>
+                  <td className="py-1.5 px-2 text-right font-mono">{totals.lossWt.toFixed(3)}</td>
+                  <td colSpan={3}></td>
+                  <td className="py-1.5 px-2 text-right font-mono">{currency}{totals.labourAmt.toLocaleString()}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          </div>
         </div>
       </div>
 

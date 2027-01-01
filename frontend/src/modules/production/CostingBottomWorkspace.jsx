@@ -9,11 +9,15 @@ import {
   round2,
   round3,
 } from '../../utils/costingCalculations.js';
+import { computeComponentLineAmt } from '../../utils/orderCalculations.js';
+import { COMPONENT_RATE_IN_OPTIONS } from '../../utils/skuBomUtils.js';
 
 const LABOUR_BASIS_OPTIONS = [
   { value: 'MWt', label: 'MWt (Net)' },
   { value: 'GWt', label: 'GWt (Gross)' },
   { value: 'Pcs', label: 'Pcs' },
+  { value: 'PerCt', label: 'Per Ct' },
+  { value: 'FineWt', label: 'Fine Wt' },
   { value: 'Fixed', label: 'Fixed' },
   { value: 'Per', label: 'Per (%)' },
 ];
@@ -46,6 +50,8 @@ export const CostingBottomWorkspace = ({
   const labourEval = computeCostingLabourLines(rawLabourLines, {
     net_wt: rowCalc.net_wt,
     gross_wt: rowCalc.gross_wt,
+    fine_wt: rowCalc.fine_wt,
+    stone_ct: rowCalc.stone_ct,
     pcs: rowCalc.pcs,
     metal_amt: rowCalc.metal_amt,
   });
@@ -514,6 +520,9 @@ export const CostingBottomWorkspace = ({
                     <th className="py-2 px-2">Metal</th>
                     <th className="py-2 px-2 text-right">Qty</th>
                     <th className="py-2 px-2 text-right">Wt (g)</th>
+                    <th className="py-2 px-2 text-right">Loss %</th>
+                    <th className="py-2 px-2 text-center">Loss Amt</th>
+                    <th className="py-2 px-2">Rate In</th>
                     <th className="py-2 px-2 text-right">Rate</th>
                     <th className="py-2 px-2 text-right">Amount</th>
                     <th className="py-2 px-2 w-8"></th>
@@ -521,7 +530,8 @@ export const CostingBottomWorkspace = ({
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
                   {compBom.map((cp, idx) => {
-                    const amt = round2(Number(cp.qty || 0) * Number(cp.rate || 0));
+                    const activeRateIn = cp.rate_in || 'PER_PC';
+                    const amt = computeComponentLineAmt({ ...cp, rate_in: activeRateIn });
                     return (
                       <tr key={idx}>
                         <td className="py-1.5 px-2 font-mono text-neutral-500">{idx + 1}</td>
@@ -572,6 +582,39 @@ export const CostingBottomWorkspace = ({
                             step="0.01"
                             min="0"
                             disabled={!canEditRow}
+                            value={cp.loss_pct ?? 0}
+                            onChange={(e) => patchComponentRow(idx, { loss_pct: Number(e.target.value) })}
+                            className="w-16 px-1.5 py-1 border border-neutral-200 rounded-lg text-right font-mono"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-center">
+                          <input
+                            type="checkbox"
+                            disabled={!canEditRow}
+                            checked={Boolean(cp.apply_loss_to_amt ?? cp.loss_on_amt)}
+                            onChange={(e) => patchComponentRow(idx, { apply_loss_to_amt: e.target.checked })}
+                            title="Apply Loss % to component Amount"
+                            className="w-4 h-4 accent-amber-700 cursor-pointer"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <select
+                            disabled={!canEditRow}
+                            value={activeRateIn}
+                            onChange={(e) => patchComponentRow(idx, { rate_in: e.target.value })}
+                            className="px-1.5 py-1 border border-neutral-200 rounded-lg bg-white text-[11px]"
+                          >
+                            {COMPONENT_RATE_IN_OPTIONS.map((o) => (
+                              <option key={o.value} value={o.value}>{o.label}</option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            disabled={!canEditRow}
                             value={cp.rate ?? 0}
                             onChange={(e) => patchComponentRow(idx, { rate: Number(e.target.value) })}
                             className="w-20 px-1.5 py-1 border border-neutral-200 rounded-lg text-right font-mono"
@@ -608,7 +651,7 @@ export const CostingBottomWorkspace = ({
                       {compBom.reduce((s, r) => s + Number(r.qty || 0), 0)}
                     </td>
                     <td className="py-2 px-2 text-right">{rowCalc.comp_wt.toFixed(3)}</td>
-                    <td></td>
+                    <td colSpan={4}></td>
                     <td className="py-2 px-2 text-right">{currency}{rowCalc.comp_amt.toLocaleString('en-IN')}</td>
                     <td></td>
                   </tr>

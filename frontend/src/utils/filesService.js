@@ -36,6 +36,34 @@ export async function uploadShopFile({ file, module = 'general', entityRef = 'mi
   return res.file || res.files?.[0];
 }
 
+export async function uploadTaskProofFiles({ files, entityRef = 'my-work-proof' }) {
+  const token = getAuthToken();
+  const formData = new FormData();
+  formData.append('entityRef', entityRef);
+
+  const list = Array.from(files || []);
+  for (const f of list) {
+    formData.append('files', f);
+  }
+
+  const headers = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const response = await fetch(`${API_BASE_URL}/dashboard/my-work/upload-proof`, {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data?.message || `Proof upload failed (${response.status})`);
+  }
+  return data;
+}
+
 export async function listShopFiles({ module = 'all', ext = 'all', q = '' } = {}) {
   const params = new URLSearchParams();
   if (module && module !== 'all') params.set('module', module);

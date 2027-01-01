@@ -159,9 +159,20 @@ export const computeCostingStoneRollup = (stoneBom = []) => {
   };
 };
 
+export const mapBomLabourBasisToCosting = (basis = 'FIXED') => {
+  const b = String(basis || 'FIXED').toUpperCase().trim();
+  if (b === 'NET_WT' || b === 'MWT') return 'MWt';
+  if (b === 'GROSS_WT' || b === 'GWT') return 'GWt';
+  if (b === 'PCS' || b === 'PER_PC') return 'Pcs';
+  if (b === 'PER_CT' || b === 'PERCT' || b === 'CTS') return 'PerCt';
+  if (b === 'FINE_WT' || b === 'FINEWT') return 'FineWt';
+  if (b === 'PCT' || b === 'PER' || b === 'PERCENT_METAL') return 'Per';
+  return 'Fixed';
+};
+
 export const computeCostingLabourLines = (
   labourLines = [],
-  { net_wt = 0, gross_wt = 0, pcs = 1, metal_amt = 0 } = {}
+  { net_wt = 0, gross_wt = 0, fine_wt = 0, stone_ct = 0, pcs = 1, metal_amt = 0 } = {}
 ) => {
   const list = Array.isArray(labourLines) ? labourLines : [];
   let total = 0;
@@ -174,9 +185,13 @@ export const computeCostingLabourLines = (
       amt = round2(Number(pcs || 1) * rate);
     } else if (upper === 'FIXED') {
       amt = round2(rate);
-    } else if (upper === 'GWT') {
+    } else if (upper === 'GWT' || upper === 'GROSS_WT') {
       amt = round2(Number(gross_wt || 0) * rate);
-    } else if (upper === 'PER' || upper === '%' || upper === 'PERCENT_METAL') {
+    } else if (upper === 'PERCT' || upper === 'PER_CT' || upper === 'CTS') {
+      amt = round2(Number(stone_ct || 0) * rate);
+    } else if (upper === 'FINEWT' || upper === 'FINE_WT') {
+      amt = round2(Number(fine_wt || 0) * rate);
+    } else if (upper === 'PER' || upper === '%' || upper === 'PERCENT_METAL' || upper === 'PCT') {
       amt = round2((Number(metal_amt || 0) * rate) / 100);
     } else {
       // MWt / NWt / PER_GRAM
@@ -209,20 +224,31 @@ export const extractJobCostingLineDefaults = ({
       : Array.isArray(bom?.component_bom)
       ? bom.component_bom
       : [];
-  const labourRate = Number(bom?.labour_rate || orderItem?.labour_details?.rate || 0);
-  const rawBasis = String(orderItem?.labour_details?.rate_type || (labourRate > 0 ? 'FIXED' : 'MWt')).toUpperCase();
-  const mappedBasis =
-    rawBasis === 'PER_PC'
-      ? 'Pcs'
-      : rawBasis === 'FIXED'
-      ? 'Fixed'
-      : rawBasis === 'PERCENT_METAL'
-      ? 'Per'
-      : 'MWt';
-  const labourLines =
-    labourRate > 0
-      ? [{ labour_type: 'LABOUR', rate: labourRate, basis: mappedBasis, amount: 0 }]
-      : [];
+
+  const orderLabourLines = Array.isArray(orderItem?.labour_details?.labour_lines)
+    ? orderItem.labour_details.labour_lines
+    : [];
+  const bomLabourLines = Array.isArray(bom?.labour_bom) ? bom.labour_bom : [];
+  const sourceLines = orderLabourLines.length > 0 ? orderLabourLines : bomLabourLines;
+
+  let labourLines = [];
+  if (sourceLines.length > 0) {
+    labourLines = sourceLines.map((l) => ({
+      labour_type: String(l?.labour_type || 'LABOUR').trim(),
+      rate: Number(l?.rate || 0),
+      basis: mapBomLabourBasisToCosting(l?.basis || 'FIXED'),
+      amount: 0,
+    }));
+  } else {
+    const labourRate = Number(orderItem?.labour_details?.rate || bom?.labour_rate || 0);
+    const rawBasis = String(
+      orderItem?.labour_details?.rate_type || (labourRate > 0 ? 'FIXED' : 'MWt')
+    ).toUpperCase();
+    const mappedBasis = mapBomLabourBasisToCosting(rawBasis);
+    if (labourRate > 0) {
+      labourLines = [{ labour_type: 'LABOUR', rate: labourRate, basis: mappedBasis, amount: 0 }];
+    }
+  }
 
   return {
     ...locked,
@@ -239,7 +265,10 @@ export const extractJobCostingLineDefaults = ({
     metal_rate: Number(orderItem?.metal_rate || bom?.metal_rate_per_g || 0),
     metal_crate: Number(orderItem?.metal_rate || bom?.metal_rate_per_g || 0),
     vault_location: 'MAIN_VAULT',
-    selling_price: Number(bom?.selling_price || 0) > 0 ? Number(bom.selling_price) : '',
+    selling_price:
+      Number(bom?.catalogue_price || bom?.selling_price || 0) > 0
+        ? Number(bom?.catalogue_price || bom?.selling_price)
+        : '',
     stone_bom: stoneBom,
     component_bom: compBom,
     labour_lines: labourLines,
@@ -333,7 +362,14 @@ export const computeReadyCostingTotals = (input = {}) => {
 
   const base_labour_amt =
     rawLabourLines.length > 0
-      ? computeCostingLabourLines(rawLabourLines, { net_wt, gross_wt, pcs, metal_amt }).total
+      ? computeCostingLabourLines(rawLabourLines, {
+          net_wt,
+          gross_wt,
+          fine_wt,
+          stone_ct: stoneRoll.total_ct,
+          pcs,
+          metal_amt,
+        }).total
       : computeLabourAmount({
           net_wt,
           pcs,

@@ -4,24 +4,23 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
-  Building2,
   Check,
-  LayoutGrid,
+  PanelLeft,
+  Pencil,
   Pin,
   PinOff,
   RotateCcw,
-  SlidersHorizontal,
   Sparkles,
-  Store,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { usePermission } from '../../hooks/usePermission.js';
 import { apiRequest } from '../../services/api.js';
 import { TopNavBar } from '../../components/TopNavBar.jsx';
+import { DashboardModuleSidebar } from '../../components/DashboardModuleSidebar.jsx';
+import { MyWorkSection } from '../../components/MyWorkSection.jsx';
 import { ErpThemeScope } from '../../components/ErpThemeScope.jsx';
 import { ShopProfileModal } from '../inventory/ShopProfileModal.jsx';
-import { resolveMediaUrl } from '../../utils/imageUrl.js';
 import {
   buildAllowedShortcuts,
   getDefaultPinnedIds,
@@ -310,28 +309,33 @@ const ClientsWidget = ({ enabled }) => {
 };
 
 export const MasterDashboardPage = () => {
-  const { user, activeShop, enabledModules, hasRole } = useAuth();
+  const { user, activeShop, enabledModules, hasRole, hasPermission } = useAuth();
   const navigate = useNavigate();
 
-  const [savedLayout, setSavedLayout] = useState({ pinned_shortcuts: [], is_customized: false });
+  const [savedLayout, setSavedLayout] = useState({
+    pinned_shortcuts: [],
+    is_customized: false,
+    show_sidebar: true,
+  });
   const [loadingLayout, setLoadingLayout] = useState(true);
   const [isCustomizing, setIsCustomizing] = useState(false);
   const [draftPinnedIds, setDraftPinnedIds] = useState([]);
   const [saving, setSaving] = useState(false);
+  const [savingSidebarToggle, setSavingSidebarToggle] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
-  const [logoError, setLogoError] = useState(false);
 
   const currency = activeShop?.currency_symbol || '₹';
-  const canProduce = hasProductionModuleAccess(user, activeShop, enabledModules);
-
-  useEffect(() => {
-    setLogoError(false);
-  }, [activeShop?.logo_url]);
+  const canProduce = hasProductionModuleAccess({
+    enabledModules,
+    activeShop,
+    user,
+    hasPermission,
+  });
 
   const allowedShortcuts = useMemo(
-    () => buildAllowedShortcuts({ user, activeShop, enabledModules }),
-    [user, activeShop, enabledModules]
+    () => buildAllowedShortcuts({ user, activeShop, enabledModules, hasPermission }),
+    [user, activeShop, enabledModules, hasPermission]
   );
 
   const allowedMap = useMemo(() => {
@@ -348,6 +352,7 @@ export const MasterDashboardPage = () => {
         setSavedLayout({
           pinned_shortcuts: Array.isArray(res.layout.pinned_shortcuts) ? res.layout.pinned_shortcuts : [],
           is_customized: Boolean(res.layout.is_customized),
+          show_sidebar: res.layout.show_sidebar !== false,
         });
       }
     } catch (_err) {
@@ -407,6 +412,37 @@ export const MasterDashboardPage = () => {
     });
   };
 
+  const showSidebar = savedLayout.show_sidebar !== false;
+
+  const handleToggleSidebar = async () => {
+    const nextShow = !showSidebar;
+    setSavingSidebarToggle(true);
+    setSavedLayout((prev) => ({ ...prev, show_sidebar: nextShow }));
+    try {
+      const res = await apiRequest('/users/me/dashboard-layout', {
+        method: 'PUT',
+        body: JSON.stringify({ show_sidebar: nextShow }),
+      });
+      if (res.success && res.layout) {
+        setSavedLayout({
+          pinned_shortcuts: Array.isArray(res.layout.pinned_shortcuts)
+            ? res.layout.pinned_shortcuts
+            : savedLayout.pinned_shortcuts,
+          is_customized:
+            res.layout.is_customized !== undefined
+              ? Boolean(res.layout.is_customized)
+              : savedLayout.is_customized,
+          show_sidebar: res.layout.show_sidebar !== false,
+        });
+      }
+    } catch (err) {
+      setSavedLayout((prev) => ({ ...prev, show_sidebar: !nextShow }));
+      setFeedback(err.message || 'Failed to update sidebar visibility.');
+    } finally {
+      setSavingSidebarToggle(false);
+    }
+  };
+
   const handleSaveLayout = async () => {
     setSaving(true);
     setFeedback('');
@@ -417,13 +453,18 @@ export const MasterDashboardPage = () => {
         body: JSON.stringify({
           pinned_shortcuts: cleaned,
           is_customized: true,
+          show_sidebar: showSidebar,
         }),
       });
       if (res.success && res.layout) {
-        setSavedLayout(res.layout);
+        setSavedLayout({
+          pinned_shortcuts: Array.isArray(res.layout.pinned_shortcuts) ? res.layout.pinned_shortcuts : cleaned,
+          is_customized: Boolean(res.layout.is_customized),
+          show_sidebar: res.layout.show_sidebar !== false,
+        });
       }
       setIsCustomizing(false);
-      setFeedback('Dashboard shortcuts saved for your account.');
+      setFeedback('Dashboard layout saved for your account.');
       setTimeout(() => setFeedback(''), 3000);
     } catch (err) {
       setFeedback(err.message || 'Failed to save dashboard layout.');
@@ -441,10 +482,15 @@ export const MasterDashboardPage = () => {
         body: JSON.stringify({
           pinned_shortcuts: [],
           is_customized: false,
+          show_sidebar: true,
         }),
       });
       if (res.success && res.layout) {
-        setSavedLayout(res.layout);
+        setSavedLayout({
+          pinned_shortcuts: Array.isArray(res.layout.pinned_shortcuts) ? res.layout.pinned_shortcuts : [],
+          is_customized: Boolean(res.layout.is_customized),
+          show_sidebar: res.layout.show_sidebar !== false,
+        });
       }
       setDraftPinnedIds(getDefaultPinnedIds(allowedShortcuts, 8));
       setIsCustomizing(false);
@@ -458,223 +504,295 @@ export const MasterDashboardPage = () => {
   };
 
   return (
-    <ErpThemeScope className="min-h-screen bg-neutral-50 flex flex-col">
+    <ErpThemeScope className="min-h-screen bg-neutral-50 flex flex-col" style={{ '--header-h': '64px' }}>
       <TopNavBar
         currentModuleName="Master Dashboard"
         onOpenShopProfile={hasRole(['ADMIN']) ? () => setIsProfileModalOpen(true) : undefined}
       />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-7">
-        {/* Welcome / Shop Strip */}
-        <section className="bg-white rounded-2xl border border-neutral-200 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-4 min-w-0">
-            {activeShop?.logo_url && !logoError ? (
-              <img
-                src={resolveMediaUrl(activeShop.logo_url)}
-                alt={activeShop?.name || 'Boutique'}
-                onError={() => setLogoError(true)}
-                className="w-14 h-14 rounded-xl object-cover border border-neutral-200 flex-shrink-0"
-              />
-            ) : (
-              <div className="w-14 h-14 rounded-xl bg-neutral-900 text-white flex items-center justify-center flex-shrink-0 font-serif text-lg font-semibold">
-                {activeShop?.name ? activeShop.name.charAt(0).toUpperCase() : <Store className="w-6 h-6" />}
-              </div>
-            )}
+      <div className="flex-1 flex relative items-start min-w-0">
+        {showSidebar && <DashboardModuleSidebar pinnedShortcuts={displayedShortcuts} />}
 
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-xl font-bold text-neutral-900 truncate">
-                  {activeShop?.name || 'Jewellery Workspace'}
-                </h1>
-                <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
-                  Master Dashboard
-                </span>
-              </div>
-              <p className="text-xs text-neutral-500 mt-0.5 truncate">
-                Welcome back, <span className="font-medium text-neutral-800">{user?.full_name || user?.user_id}</span>
-                {activeShop?.tagline ? ` • ${activeShop.tagline}` : ''}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {!isCustomizing ? (
-              <>
-                <button
-                  type="button"
-                  onClick={startCustomize}
-                  className="px-3.5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>Customize Dashboard</span>
-                </button>
-                {hasRole(['ADMIN']) && (
-                  <button
-                    type="button"
-                    onClick={() => setIsProfileModalOpen(true)}
-                    className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Building2 className="w-3.5 h-3.5 text-neutral-500" />
-                    <span>Edit Shop Profile</span>
-                  </button>
-                )}
-                <Link
-                  to="/launcher"
-                  className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium inline-flex items-center gap-1.5"
-                >
-                  <LayoutGrid className="w-3.5 h-3.5 text-neutral-500" />
-                  <span>All Apps</span>
-                </Link>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleSaveLayout}
-                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>{saving ? 'Saving...' : 'Save Layout'}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleResetDefault}
-                  className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset Default</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsCustomizing(false)}
-                  className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-600 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  <span>Cancel</span>
-                </button>
-              </>
-            )}
-          </div>
-        </section>
-
-        {feedback && (
-          <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2">
-            <Check className="w-4 h-4" />
-            <span>{feedback}</span>
-          </div>
-        )}
-
-        {/* Permission-Gated Live Summary Widgets */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <InventoryWidget enabled={enabledModules.includes('inventory')} currency={currency} />
-          <ProductionWidget enabled={canProduce} currency={currency} />
-          <StorefrontWidget enabled={enabledModules.includes('ecommerce')} currency={currency} />
-          <ClientsWidget enabled={enabledModules.includes('clients')} />
-        </section>
-
-        {/* Pinned Shortcuts */}
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-neutral-900 flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-amber-700" />
-                <span>{isCustomizing ? 'Editing Pinned Shortcuts' : 'Your Quick Shortcuts'}</span>
-              </h2>
-              <p className="text-xs text-neutral-500 mt-0.5">
-                {isCustomizing
-                  ? 'Reorder or unpin tiles below, or pin more authorized tabs from the catalog.'
-                  : 'Direct jumps to the tabs you use most, filtered by your permissions.'}
-              </p>
-            </div>
-            <span className="text-xs text-neutral-400">
-              {displayedShortcuts.length} pinned • {allowedShortcuts.length} accessible tabs
-            </span>
-          </div>
-
-          {loadingLayout ? (
-            <div className="bg-white rounded-2xl border border-neutral-200 p-10 text-center text-xs text-neutral-400">
-              Loading your dashboard layout...
-            </div>
-          ) : displayedShortcuts.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-neutral-200 p-10 text-center space-y-3">
-              <p className="text-xs text-neutral-500">
-                {allowedShortcuts.length === 0
-                  ? 'No module tabs are currently assigned to your role. Ask your Admin to grant tab access.'
-                  : 'No shortcuts pinned yet. Click Customize Dashboard to pin your favorite tabs.'}
-              </p>
-              {allowedShortcuts.length > 0 && !isCustomizing && (
-                <button
-                  type="button"
-                  onClick={startCustomize}
-                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
-                >
-                  Pin Shortcuts Now
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {displayedShortcuts.map((sc, idx) => (
-                <PinnedShortcutTile
-                  key={sc.id}
-                  shortcut={sc}
-                  index={idx}
-                  total={displayedShortcuts.length}
-                  isCustomizing={isCustomizing}
-                  onMove={handleMoveShortcut}
-                  onUnpin={handleTogglePin}
-                  onOpen={(path) => navigate(path)}
-                />
-              ))}
+        <main className="flex-1 min-w-0 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 pb-20 space-y-6">
+          {feedback && (
+            <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2">
+              <Check className="w-4 h-4" />
+              <span>{feedback}</span>
             </div>
           )}
-        </section>
 
-        {/* Customize Mode: Pin / Unpin Allowed Tabs Catalog */}
-        {isCustomizing && (
-          <section className="bg-white rounded-2xl border border-amber-200 p-5 sm:p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-neutral-100">
+          {/* My Work Workspace Directly Below Top Header */}
+          <MyWorkSection />
+
+          {/* Permission-Gated Live Summary Widgets */}
+          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <InventoryWidget enabled={enabledModules.includes('inventory')} currency={currency} />
+            <ProductionWidget enabled={canProduce} currency={currency} />
+            <StorefrontWidget enabled={enabledModules.includes('ecommerce')} currency={currency} />
+            <ClientsWidget enabled={enabledModules.includes('clients')} />
+          </section>
+
+          {/* Pinned Shortcuts */}
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-semibold text-neutral-900">
-                  Pin Tabs to Your Dashboard
-                </h3>
-                <p className="text-xs text-neutral-500">
-                  Only tabs where your account holds Read access are listed here.
+                <h2 className="text-base font-semibold text-neutral-900 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-700" />
+                  <span>{isCustomizing ? 'Editing Pinned Shortcuts' : 'Your Quick Shortcuts'}</span>
+                </h2>
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  {isCustomizing
+                    ? 'Reorder, unpin, or customize sidebar visibility from the drawer.'
+                    : 'Direct jumps to the tabs you use most, filtered by your permissions.'}
                 </p>
               </div>
-              <span className="text-xs font-medium text-amber-700">
-                {draftPinnedIds.length} selected
+              <span className="text-xs text-neutral-400">
+                {displayedShortcuts.length} pinned • {allowedShortcuts.length} accessible tabs
               </span>
             </div>
 
-            {groupedCatalog.length === 0 ? (
-              <p className="text-xs text-neutral-400">No selectable tabs available.</p>
+            {loadingLayout ? (
+              <div className="bg-white rounded-2xl border border-neutral-200 p-10 text-center text-xs text-neutral-400">
+                Loading your dashboard layout...
+              </div>
+            ) : displayedShortcuts.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-neutral-200 p-10 text-center space-y-3">
+                <p className="text-xs text-neutral-500">
+                  {allowedShortcuts.length === 0
+                    ? 'No module tabs are currently assigned to your role. Ask your Admin to grant tab access.'
+                    : 'No shortcuts pinned yet. Use the pencil button to customize your dashboard.'}
+                </p>
+                {allowedShortcuts.length > 0 && !isCustomizing && (
+                  <button
+                    type="button"
+                    onClick={startCustomize}
+                    className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
+                  >
+                    Pin Shortcuts Now
+                  </button>
+                )}
+              </div>
             ) : (
-              <div className="space-y-5">
-                {groupedCatalog.map(([modLabel, items]) => (
-                  <div key={modLabel} className="space-y-2">
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
-                      {modLabel}
-                    </h4>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                      {items.map((sc) => (
-                        <CatalogShortcutChip
-                          key={sc.id}
-                          shortcut={sc}
-                          isPinned={draftPinnedIds.includes(sc.id)}
-                          onToggle={handleTogglePin}
-                        />
-                      ))}
-                    </div>
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {displayedShortcuts.map((sc, idx) => (
+                  <PinnedShortcutTile
+                    key={sc.id}
+                    shortcut={sc}
+                    index={idx}
+                    total={displayedShortcuts.length}
+                    isCustomizing={isCustomizing}
+                    onMove={handleMoveShortcut}
+                    onUnpin={handleTogglePin}
+                    onOpen={(path) => navigate(path)}
+                  />
                 ))}
               </div>
             )}
           </section>
-        )}
-      </main>
+        </main>
+      </div>
+
+      {/* Floating Bottom-Right Pencil Customize FAB */}
+      {!isCustomizing && (
+        <button
+          type="button"
+          onClick={startCustomize}
+          title="Customize Dashboard"
+          aria-label="Customize Dashboard"
+          className="group fixed bottom-6 right-6 z-40 h-12 rounded-full bg-amber-700 hover:bg-amber-800 text-white shadow-lg shadow-amber-900/25 px-3.5 inline-flex items-center gap-0 group-hover:gap-2 transition-all cursor-pointer"
+        >
+          <Pencil className="w-4 h-4 shrink-0" />
+          <span className="max-w-0 overflow-hidden whitespace-nowrap group-hover:max-w-[160px] transition-all duration-200 text-xs font-semibold">
+            Customize Dashboard
+          </span>
+        </button>
+      )}
+
+      {/* Customize Dashboard Slide-Over Drawer */}
+      {isCustomizing && (
+        <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-xs flex justify-end">
+          <div className="bg-white w-full max-w-xl h-full flex flex-col border-l border-neutral-200 shadow-2xl">
+            <div className="px-5 py-4 border-b border-neutral-200 flex items-center justify-between bg-neutral-50/70">
+              <div>
+                <h3 className="text-sm font-bold text-neutral-900 flex items-center gap-2">
+                  <Pencil className="w-4 h-4 text-amber-700" />
+                  <span>Customize Dashboard</span>
+                </h3>
+                <p className="text-[11px] text-neutral-500 mt-0.5">
+                  Configure sidebar visibility and pin/reorder authorized tabs.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCustomizing(false)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-6">
+              {/* Show Dashboard Sidebar Toggle */}
+              <div className="rounded-xl border border-neutral-200 bg-neutral-50/80 p-4 flex items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                    <PanelLeft className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold text-neutral-900">
+                      Show Dashboard Sidebar
+                    </div>
+                    <p className="text-[11px] text-neutral-500 mt-0.5">
+                      Display the left module navigation rail with hover sub-menu flyouts on Desktop.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showSidebar}
+                  disabled={savingSidebarToggle}
+                  onClick={handleToggleSidebar}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none disabled:opacity-50 ${
+                    showSidebar ? 'bg-amber-700' : 'bg-neutral-300'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      showSidebar ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Selected Order List */}
+              {displayedShortcuts.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
+                      Pinned Order ({displayedShortcuts.length})
+                    </h4>
+                  </div>
+                  <div className="space-y-1.5">
+                    {displayedShortcuts.map((sc, idx) => (
+                      <div
+                        key={`ord-${sc.id}`}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-amber-200 bg-amber-50/40"
+                      >
+                        <div className="min-w-0">
+                          <span className="text-xs font-semibold text-neutral-900 block truncate">
+                            {sc.tabLabel}
+                          </span>
+                          <span className="text-[10px] text-neutral-500">{sc.moduleLabel}</span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveShortcut(idx, -1)}
+                            className="p-1 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-600 disabled:opacity-35 cursor-pointer"
+                            title="Move up"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx >= displayedShortcuts.length - 1}
+                            onClick={() => handleMoveShortcut(idx, 1)}
+                            className="p-1 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-600 disabled:opacity-35 cursor-pointer"
+                            title="Move down"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePin(sc.id)}
+                            className="p-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                            title="Unpin"
+                          >
+                            <PinOff className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Catalog Selection */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between border-b border-neutral-100 pb-2">
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
+                      Available Tabs Catalog
+                    </h4>
+                    <p className="text-[11px] text-neutral-400">
+                      Filtered by your active RBAC Read permissions.
+                    </p>
+                  </div>
+                  <span className="text-xs font-semibold text-amber-700">
+                    {draftPinnedIds.length} pinned
+                  </span>
+                </div>
+
+                {groupedCatalog.length === 0 ? (
+                  <p className="text-xs text-neutral-400">No selectable tabs available.</p>
+                ) : (
+                  <div className="space-y-4">
+                    {groupedCatalog.map(([modLabel, items]) => (
+                      <div key={modLabel} className="space-y-2">
+                        <h5 className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">
+                          {modLabel}
+                        </h5>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {items.map((sc) => (
+                            <CatalogShortcutChip
+                              key={sc.id}
+                              shortcut={sc}
+                              isPinned={draftPinnedIds.includes(sc.id)}
+                              onToggle={handleTogglePin}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-neutral-200 bg-neutral-50/70 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleResetDefault}
+                className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Default</span>
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCustomizing(false)}
+                  className="px-3.5 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-600 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleSaveLayout}
+                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{saving ? 'Saving...' : 'Save Layout'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ShopProfileModal
         isOpen={isProfileModalOpen}

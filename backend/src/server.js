@@ -45,6 +45,7 @@ import mastersRoutes from './modules/masters/mastersRoutes.js';
 import accountsRoutes from './modules/accounts/accountsRoutes.js';
 import dataMigrationRoutes from './modules/dataMigration/dataMigrationRoutes.js';
 import clientsRoutes from './modules/clients/clientsRoutes.js';
+import dashboardRoutes from './modules/dashboard/dashboardRoutes.js';
 import { ensureCanonicalAccountsSchema } from './modules/accounts/accountsSchema.js';
 import { getPublicSharedCatalogue } from './modules/inventory/designCatalogueController.js';
 import { backfillAllShopsJewellerySkus } from './modules/inventory/skuBomController.js';
@@ -130,6 +131,7 @@ app.use('/api/accounting', accountingRoutes);
 app.use('/api/masters', mastersRoutes);
 app.use('/api/accounts', accountsRoutes);
 app.use('/api/clients', clientsRoutes);
+app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/data-migration', dataMigrationRoutes);
 app.get('/api/module-pricing', getModulePricing);
 app.get('/api/public/platform-legal', (_req, res) => {

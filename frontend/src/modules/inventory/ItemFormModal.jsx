@@ -166,7 +166,12 @@ export const ItemFormModal = ({
     const totalBomCost =
       matched.cost_breakdown_snapshot?.total_cost !== undefined
         ? String(matched.cost_breakdown_snapshot.total_cost)
-        : '';
+        : matched.totalCost !== undefined && matched.totalCost !== null
+          ? String(matched.totalCost)
+          : '';
+    const bomCataloguePrice = Number(
+      matched.catalogue_price || matched.cataloguePrice || matched.selling_price || 0
+    );
     setSkuSearchTerm(matched.sku || '');
     setSelectedBomSnapshot(matched.cost_breakdown_snapshot || null);
     setFormData((prev) => ({
@@ -180,7 +185,7 @@ export const ItemFormModal = ({
       net_weight: matched.net_wt !== undefined && matched.net_wt !== null && Number(matched.net_wt) > 0 ? String(matched.net_wt) : prev.net_weight,
       making_charges: matched.labour_rate && Number(matched.labour_rate) > 0 ? String(matched.labour_rate) : prev.making_charges,
       cost_price: totalBomCost || prev.cost_price,
-      selling_price: matched.selling_price && Number(matched.selling_price) > 0 && !prev.selling_price ? String(matched.selling_price) : prev.selling_price,
+      selling_price: bomCataloguePrice > 0 ? String(bomCataloguePrice) : prev.selling_price,
       image_url: imgs[0] || prev.image_url || '',
       image_url_2: imgs[1] || prev.image_url_2 || '',
       image_url_3: imgs[2] || prev.image_url_3 || '',
