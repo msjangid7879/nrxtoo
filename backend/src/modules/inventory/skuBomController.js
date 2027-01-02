@@ -65,6 +65,8 @@ export const ensureSkuBomTables = async () => {
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS mould_details JSONB DEFAULT '[]'::jsonb`);
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS labour_bom JSONB DEFAULT '[]'::jsonb`);
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS source_design_request_id VARCHAR(36)`);
+  await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(36) REFERENCES shops(id) ON DELETE CASCADE`);
+  await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS npd_request_id VARCHAR(36)`);
   await query(`ALTER TABLE production_sku_boms ADD COLUMN IF NOT EXISTS weight_verified BOOLEAN DEFAULT FALSE`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS sku_bom_id VARCHAR(36)`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS cost_breakdown_snapshot JSONB`);
@@ -74,20 +76,34 @@ export const ensureSkuBomTables = async () => {
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS assigned_client_code VARCHAR(40)`);
   await query(`ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS assigned_client_name VARCHAR(180)`);
   try {
-    await query(
-      `UPDATE production_sku_boms b
-       SET assigned_client_code = sc.client_code
-       FROM shop_accounts sc
-       WHERE b.assigned_client_id = sc.client_id AND b.shop_id = sc.shop_id
-         AND sc.client_code IS NOT NULL AND COALESCE(b.assigned_client_code, '') = ''`
+    const needsBomBackfill = await query(
+      `SELECT 1 FROM production_sku_boms
+       WHERE assigned_client_id IS NOT NULL AND COALESCE(assigned_client_code, '') = ''
+       LIMIT 1`
     );
-    await query(
-      `UPDATE inventory_items i
-       SET assigned_client_code = sc.client_code
-       FROM shop_accounts sc
-       WHERE i.assigned_client_id = sc.client_id AND i.shop_id = sc.shop_id
-         AND sc.client_code IS NOT NULL AND COALESCE(i.assigned_client_code, '') = ''`
+    if (needsBomBackfill.rowCount > 0) {
+      await query(
+        `UPDATE production_sku_boms b
+         SET assigned_client_code = sc.client_code
+         FROM shop_accounts sc
+         WHERE b.assigned_client_id = sc.client_id AND b.shop_id = sc.shop_id
+           AND sc.client_code IS NOT NULL AND COALESCE(b.assigned_client_code, '') = ''`
+      );
+    }
+    const needsInvBackfill = await query(
+      `SELECT 1 FROM inventory_items
+       WHERE assigned_client_id IS NOT NULL AND COALESCE(assigned_client_code, '') = ''
+       LIMIT 1`
     );
+    if (needsInvBackfill.rowCount > 0) {
+      await query(
+        `UPDATE inventory_items i
+         SET assigned_client_code = sc.client_code
+         FROM shop_accounts sc
+         WHERE i.assigned_client_id = sc.client_id AND i.shop_id = sc.shop_id
+           AND sc.client_code IS NOT NULL AND COALESCE(i.assigned_client_code, '') = ''`
+      );
+    }
   } catch {
     // shop_accounts client columns may not exist yet during earliest init
   }
@@ -536,6 +552,7 @@ export const upsertSharedSkuBomRecord = async ({ shopId, id: targetId = null, bo
     images = [],
     cad_files = [],
     source_design_request_id = null,
+    npd_request_id = null,
     cost_breakdown_snapshot = null,
     is_active = true,
     is_public = true,
@@ -619,6 +636,20 @@ export const upsertSharedSkuBomRecord = async ({ shopId, id: targetId = null, bo
   const cleanImages = dedupeImages(images).slice(0, MAX_SKU_IMAGES);
   const cleanCadFiles = Array.isArray(cad_files) ? cad_files.filter(Boolean) : [];
   const cleanSourceDesignReqId = source_design_request_id ? String(source_design_request_id).trim() : null;
+  let cleanNpdRequestId = npd_request_id ? String(npd_request_id).trim() : null;
+  if (!cleanNpdRequestId && cleanSourceDesignReqId) {
+    try {
+      const drNpdRes = await query(
+        `SELECT npd_request_id FROM design_requests WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+        [cleanSourceDesignReqId, shopId]
+      );
+      if (drNpdRes.rows[0]?.npd_request_id) {
+        cleanNpdRequestId = String(drNpdRes.rows[0].npd_request_id).trim();
+      }
+    } catch {
+      // design_requests may not exist during earliest setup
+    }
+  }
   const resolvedPublic = is_public === undefined ? true : Boolean(is_public);
   let resolvedClientId = assigned_client_id ? Number(assigned_client_id) : null;
   let resolvedClientCode = assigned_client_code ? String(assigned_client_code).toUpperCase().trim() : null;
@@ -695,6 +726,8 @@ export const upsertSharedSkuBomRecord = async ({ shopId, id: targetId = null, bo
              images = $25::jsonb,
              cad_files = CASE WHEN jsonb_array_length(COALESCE($26::jsonb, '[]'::jsonb)) > 0 THEN $26::jsonb ELSE production_sku_boms.cad_files END,
              source_design_request_id = COALESCE($27, production_sku_boms.source_design_request_id),
+             npd_request_id = COALESCE($42, production_sku_boms.npd_request_id),
+             tenant_id = COALESCE(production_sku_boms.tenant_id, $2),
              cost_breakdown_snapshot = $28::jsonb,
              is_active = $29,
              is_public = $30,
@@ -749,6 +782,7 @@ export const upsertSharedSkuBomRecord = async ({ shopId, id: targetId = null, bo
           resolvedMarginAmount,
           resolvedCataloguePrice,
           resolvedPriceOverride,
+          cleanNpdRequestId,
         ]
       );
     }
@@ -757,16 +791,17 @@ export const upsertSharedSkuBomRecord = async ({ shopId, id: targetId = null, bo
   if (!saved) {
     saved = await query(
       `INSERT INTO production_sku_boms (
-         id, shop_id, sku, item_name, design_no, collection, category, metal, fineness, color, size,
+         id, shop_id, tenant_id, sku, item_name, design_no, collection, category, metal, fineness, color, size,
          gross_wt, net_wt, comp_wt, fine_wt, wastage_pct, labour_rate, metal_rate_per_g, selling_price,
          margin_percent, margin_amount, catalogue_price, price_override,
-         default_process_ids, stone_bom, component_bom, mould_details, labour_bom, images, cad_files, source_design_request_id,
+         default_process_ids, stone_bom, component_bom, mould_details, labour_bom, images, cad_files, source_design_request_id, npd_request_id,
          cost_breakdown_snapshot, is_active,
          is_public, assigned_client_id, assigned_client_code, assigned_client_name,
          created_by_id, created_by_name, weight_verified, updated_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$38,$39,$40,$41,$20::jsonb,$21::jsonb,$22::jsonb,$23::jsonb,$24::jsonb,$25::jsonb,$26::jsonb,$27,$28::jsonb,$29,$30,$31,$32,$33,$34,$35,$36,NOW())
+       ) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$38,$39,$40,$41,$20::jsonb,$21::jsonb,$22::jsonb,$23::jsonb,$24::jsonb,$25::jsonb,$26::jsonb,$27,$42,$28::jsonb,$29,$30,$31,$32,$33,$34,$35,$36,NOW())
        ON CONFLICT (shop_id, sku)
        DO UPDATE SET item_name = EXCLUDED.item_name, design_no = EXCLUDED.design_no, collection = EXCLUDED.collection,
+                     tenant_id = COALESCE(production_sku_boms.tenant_id, EXCLUDED.tenant_id),
                      category = EXCLUDED.category, metal = EXCLUDED.metal, fineness = EXCLUDED.fineness, color = EXCLUDED.color, size = EXCLUDED.size,
                      gross_wt = EXCLUDED.gross_wt, net_wt = EXCLUDED.net_wt, comp_wt = EXCLUDED.comp_wt,
                      fine_wt = EXCLUDED.fine_wt, wastage_pct = EXCLUDED.wastage_pct, labour_rate = EXCLUDED.labour_rate,
@@ -783,6 +818,7 @@ export const upsertSharedSkuBomRecord = async ({ shopId, id: targetId = null, bo
                      images = EXCLUDED.images,
                      cad_files = CASE WHEN jsonb_array_length(COALESCE(EXCLUDED.cad_files, '[]'::jsonb)) > 0 THEN EXCLUDED.cad_files ELSE production_sku_boms.cad_files END,
                      source_design_request_id = COALESCE(EXCLUDED.source_design_request_id, production_sku_boms.source_design_request_id),
+                     npd_request_id = COALESCE(EXCLUDED.npd_request_id, production_sku_boms.npd_request_id),
                      cost_breakdown_snapshot = EXCLUDED.cost_breakdown_snapshot,
                      is_active = EXCLUDED.is_active,
                      is_public = EXCLUDED.is_public,
@@ -836,6 +872,7 @@ export const upsertSharedSkuBomRecord = async ({ shopId, id: targetId = null, bo
         resolvedMarginAmount,
         resolvedCataloguePrice,
         resolvedPriceOverride,
+        cleanNpdRequestId,
       ]
     );
   }
@@ -930,20 +967,50 @@ export const upsertSharedSkuBomRecord = async ({ shopId, id: targetId = null, bo
     bom.inventory_item_id = linkedInventoryId;
   }
 
+  if (bom?.npd_request_id || cleanNpdRequestId) {
+    const linkedNpdId = bom.npd_request_id || cleanNpdRequestId;
+    await query(
+      `UPDATE npd_requests
+       SET linked_sku_id = COALESCE(linked_sku_id, $1), updated_by_id = $2, updated_by_name = $3, updated_at = NOW()
+       WHERE id = $4 AND tenant_id = $5`,
+      [bom.id, actor.id, actor.name, linkedNpdId, shopId]
+    ).catch(() => {});
+  }
+
   if (cleanSourceDesignReqId) {
     try {
       const drUpd = await query(
         `UPDATE design_requests
          SET resulting_sku_id = $1,
              resulting_sku = $2,
+             lifecycle_status = CASE
+               WHEN linked_order_id IS NOT NULL OR linked_order_no IS NOT NULL THEN 'DONE'
+               WHEN current_stage = 'APPROVED' THEN 'ORDER_PENDING'
+               ELSE lifecycle_status
+             END,
              updated_by_id = $3,
              updated_by_name = $4,
              updated_at = NOW()
          WHERE id = $5 AND shop_id = $6
-         RETURNING id, current_stage, rework_count`,
+         RETURNING id, current_stage, rework_count, npd_request_id`,
         [bom.id, bom.sku, actor.id, actor.name, cleanSourceDesignReqId, shopId]
       );
       if (drUpd.rowCount > 0) {
+        if (drUpd.rows[0].npd_request_id) {
+          await query(
+            `UPDATE production_sku_boms
+             SET npd_request_id = COALESCE(npd_request_id, $1)
+             WHERE id = $2 AND shop_id = $3`,
+            [drUpd.rows[0].npd_request_id, bom.id, shopId]
+          ).catch(() => {});
+          bom.npd_request_id = bom.npd_request_id || drUpd.rows[0].npd_request_id;
+          await query(
+            `UPDATE npd_requests
+             SET linked_sku_id = $1, updated_by_id = $2, updated_by_name = $3, updated_at = NOW()
+             WHERE id = $4 AND tenant_id = $5`,
+            [bom.id, actor.id, actor.name, drUpd.rows[0].npd_request_id, shopId]
+          ).catch(() => {});
+        }
         await query(
           `INSERT INTO design_request_history (
              id, shop_id, request_id, action_type, from_stage, to_stage, rework_cycle, remarks,
@@ -955,7 +1022,7 @@ export const upsertSharedSkuBomRecord = async ({ shopId, id: targetId = null, bo
             cleanSourceDesignReqId,
             drUpd.rows[0].current_stage,
             Number(drUpd.rows[0].rework_count || 0),
-            `Created shared SKU & BOM: ${bom.sku}`,
+            `Created shared SKU & BOM: ${bom.sku} (Lifecycle -> ORDER_PENDING)`,
             actor.id,
             actor.name,
           ]
@@ -973,8 +1040,12 @@ export const queryEnrichedShopSkuBoms = async (shopId, { includeClientNames = tr
   await ensureSkuBomTables();
   await backfillShopJewellerySkus(shopId);
 
-  const drExistsRes = await query(`SELECT to_regclass('design_requests') AS tbl`);
+  const [drExistsRes, npdExistsRes] = await Promise.all([
+    query(`SELECT to_regclass('design_requests') AS tbl`),
+    query(`SELECT to_regclass('npd_requests') AS tbl`),
+  ]);
   const hasDesignRequests = Boolean(drExistsRes.rows?.[0]?.tbl);
+  const hasNpdRequests = Boolean(npdExistsRes.rows?.[0]?.tbl);
 
   const params = bomId ? [shopId, bomId] : [shopId];
   const resRows = await query(
@@ -998,6 +1069,14 @@ export const queryEnrichedShopSkuBoms = async (shopId, { includeClientNames = tr
             dr.approved_at AS dr_approved_at,
             dr.approved_by_name AS dr_approved_by_name`
                 : ''
+            }${
+              hasNpdRequests
+                ? `,
+            nr.id AS resolved_npd_request_id,
+            nr.request_code AS npd_request_code,
+            nr.title AS npd_request_title,
+            nr.status AS npd_status`
+                : ''
             }
      FROM production_sku_boms b
      LEFT JOIN shop_accounts sc
@@ -1013,7 +1092,7 @@ export const queryEnrichedShopSkuBoms = async (shopId, { includeClientNames = tr
        hasDesignRequests
          ? `
      LEFT JOIN LATERAL (
-       SELECT dr.id, dr.request_no, dr.current_stage, dr.status, dr.approved_at, dr.approved_by_name
+       SELECT dr.id, dr.request_no, dr.current_stage, dr.status, dr.approved_at, dr.approved_by_name, dr.npd_request_id
        FROM design_requests dr
        WHERE dr.shop_id = b.shop_id
          AND (
@@ -1027,6 +1106,17 @@ export const queryEnrichedShopSkuBoms = async (shopId, { includeClientNames = tr
          dr.updated_at DESC
        LIMIT 1
      ) dr ON TRUE`
+         : ''
+     }${
+       hasNpdRequests
+         ? `
+     LEFT JOIN npd_requests nr
+       ON nr.tenant_id = COALESCE(b.tenant_id, b.shop_id)
+      AND (
+        nr.id = b.npd_request_id
+        OR nr.linked_sku_id = b.id
+        ${hasDesignRequests ? 'OR nr.id = dr.npd_request_id' : ''}
+      )`
          : ''
      }
      WHERE b.shop_id = $1${bomId ? ` AND b.id = $2` : ''}

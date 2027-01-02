@@ -9,7 +9,11 @@ import {
   isWeightVerified,
   parseFiniteNumber,
 } from './designMasterHelpers.js';
-import { formatWeight as reexportedFormatWeight } from './designPipelineHelpers.js';
+import {
+  computeDesignLifecycleStatus,
+  ensureStoneCadStages,
+  formatWeight as reexportedFormatWeight,
+} from './designPipelineHelpers.js';
 
 describe('parseFiniteNumber', () => {
   it('returns null for nullish, non-numeric, empty, boolean, and non-finite inputs', () => {
@@ -129,5 +133,41 @@ describe('isDesignApproved and getDesignCatalogueCounts', () => {
     assert.equal(counts.selectedCount, 1);
     assert.equal(counts.approvedCount, 1);
     assert.equal(counts.totalApprovedCount, 2);
+  });
+});
+
+describe('Design Pipeline Lifecycle & Stone <-> CAD Loop Helpers', () => {
+  it('computes auto lifecycle statuses SKU_BOM_PENDING -> ORDER_PENDING -> DONE', () => {
+    assert.equal(computeDesignLifecycleStatus({ current_stage: 'CAD_DEPT', status: 'IN_PROGRESS' }), 'IN_PROGRESS');
+    assert.equal(computeDesignLifecycleStatus({ current_stage: 'CAD_DEPT', status: 'REWORK' }), 'REWORK');
+    assert.equal(computeDesignLifecycleStatus({ current_stage: 'APPROVED', status: 'APPROVED' }), 'SKU_BOM_PENDING');
+    assert.equal(
+      computeDesignLifecycleStatus({ current_stage: 'APPROVED', status: 'APPROVED', resulting_sku: 'JWL-REQ-001' }),
+      'ORDER_PENDING'
+    );
+    assert.equal(
+      computeDesignLifecycleStatus({
+        current_stage: 'APPROVED',
+        status: 'APPROVED',
+        resulting_sku: 'JWL-REQ-001',
+        linked_order_id: 'ord-1',
+        linked_order_no: 105,
+      }),
+      'DONE'
+    );
+  });
+
+  it('inserts STONE_DEPT cleanly before CAD_DEPT for Stone <-> CAD two-way loop', () => {
+    assert.deepEqual(ensureStoneCadStages(['CAD_DEPT', 'APPROVAL'], true), [
+      'STONE_DEPT',
+      'CAD_DEPT',
+      'APPROVAL',
+    ]);
+    assert.deepEqual(ensureStoneCadStages(['DESIGNER', 'STONE_DEPT', 'CAD_DEPT', 'APPROVAL'], true), [
+      'DESIGNER',
+      'STONE_DEPT',
+      'CAD_DEPT',
+      'APPROVAL',
+    ]);
   });
 });

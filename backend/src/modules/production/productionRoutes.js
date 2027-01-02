@@ -48,6 +48,22 @@ import {
   getStageVoucherBootstrap,
   saveStageVoucher,
 } from './stageVoucherController.js';
+import {
+  acceptJobStage,
+  acceptMaterialTransfer,
+  approveJobStage,
+  assignJobStageWorker,
+  completeJobStage,
+  createMaterialTransfer,
+  createWorkshopJobCard,
+  getJobCardCostingDetail,
+  getLocationBalances,
+  getWorkshopBootstrap,
+  openOrderToWorkshop,
+  postJobCardCosting,
+  rejectMaterialTransfer,
+  upsertProcessLocation,
+} from './workshopController.js';
 
 const router = Router();
 
@@ -175,5 +191,59 @@ router.post('/costings', requireTabPermission('production', 'costing', 'create')
 router.put('/costings/:id', requireTabPermission('production', 'costing', 'update'), requireNotHiddenCosting(), requireVoucherPermission('READY_JEWELLERY_COSTING', 'update'), saveOrPostCosting);
 router.post('/costings/:id/post', requireTabPermission('production', 'costing', 'update'), requireNotHiddenCosting(), requireVoucherPermission('READY_JEWELLERY_COSTING', 'approve'), saveOrPostCosting);
 router.delete('/costings/:id', requireTabPermission('production', 'costing', 'delete'), requireNotHiddenCosting(), requireVoucherPermission('READY_JEWELLERY_COSTING', 'delete'), deleteCosting);
+
+// PART B: Workshop Control, Job Card Handshake & Location Ledger
+const WORKSHOP_READ_PERMS = [
+  { moduleKey: 'production', tabKey: 'handshake', action: 'read' },
+  { moduleKey: 'production', tabKey: 'location_ledger', action: 'read' },
+  { moduleKey: 'production', tabKey: 'floor', action: 'read' },
+  { moduleKey: 'production', tabKey: 'costing', action: 'read' },
+];
+const HANDSHAKE_UPDATE_PERMS = [
+  { moduleKey: 'production', tabKey: 'handshake', action: 'update' },
+  { moduleKey: 'production', tabKey: 'floor', action: 'update' },
+];
+const LEDGER_CREATE_PERMS = [
+  { moduleKey: 'production', tabKey: 'location_ledger', action: 'create' },
+  { moduleKey: 'production', tabKey: 'handshake', action: 'create' },
+  { moduleKey: 'production', tabKey: 'floor', action: 'create' },
+];
+const LEDGER_UPDATE_PERMS = [
+  { moduleKey: 'production', tabKey: 'location_ledger', action: 'update' },
+  { moduleKey: 'production', tabKey: 'handshake', action: 'update' },
+  { moduleKey: 'production', tabKey: 'floor', action: 'update' },
+];
+
+router.get('/workshop/bootstrap', requireAnyTabPermission(WORKSHOP_READ_PERMS), getWorkshopBootstrap);
+router.post('/workshop/process-locations', requireTabPermission('production', 'processes', 'create'), upsertProcessLocation);
+router.put('/workshop/process-locations/:id', requireTabPermission('production', 'processes', 'update'), upsertProcessLocation);
+router.post(
+  '/workshop/orders/:orderId/open',
+  requireAnyTabPermission([
+    { moduleKey: 'production', tabKey: 'orders', action: 'create' },
+    { moduleKey: 'production', tabKey: 'handshake', action: 'create' },
+    { moduleKey: 'production', tabKey: 'jobs', action: 'create' },
+  ]),
+  openOrderToWorkshop
+);
+router.post(
+  '/workshop/job-cards',
+  requireAnyTabPermission([
+    { moduleKey: 'production', tabKey: 'handshake', action: 'create' },
+    { moduleKey: 'production', tabKey: 'jobs', action: 'create' },
+    { moduleKey: 'production', tabKey: 'floor', action: 'create' },
+  ]),
+  createWorkshopJobCard
+);
+router.post('/workshop/stages/:stageId/accept', requireAnyTabPermission(HANDSHAKE_UPDATE_PERMS), acceptJobStage);
+router.post('/workshop/stages/:stageId/assign', requireAnyTabPermission(HANDSHAKE_UPDATE_PERMS), assignJobStageWorker);
+router.post('/workshop/stages/:stageId/complete', requireAnyTabPermission(HANDSHAKE_UPDATE_PERMS), completeJobStage);
+router.post('/workshop/stages/:stageId/approve', requireAnyTabPermission(HANDSHAKE_UPDATE_PERMS), approveJobStage);
+router.post('/workshop/transfers', requireAnyTabPermission(LEDGER_CREATE_PERMS), createMaterialTransfer);
+router.post('/workshop/transfers/:id/accept', requireAnyTabPermission(LEDGER_UPDATE_PERMS), acceptMaterialTransfer);
+router.post('/workshop/transfers/:id/reject', requireAnyTabPermission(LEDGER_UPDATE_PERMS), rejectMaterialTransfer);
+router.get('/workshop/balances', requireAnyTabPermission(WORKSHOP_READ_PERMS), getLocationBalances);
+router.get('/workshop/costings/:jobCardId', requireTabPermission('production', 'costing', 'read'), requireNotHiddenCosting(), getJobCardCostingDetail);
+router.post('/workshop/costings/:jobCardId/post', requireTabPermission('production', 'costing', 'update'), requireNotHiddenCosting(), postJobCardCosting);
 
 export default router;

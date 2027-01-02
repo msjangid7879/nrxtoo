@@ -2,46 +2,66 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   CheckCircle2,
+  ClipboardCheck,
   ClipboardList,
   Clock,
   Download,
   FileCode2,
   FileText,
   FolderOpen,
+  GitBranch,
   Hammer,
   History,
   Image as ImageIcon,
   Layers,
+  Lock,
+  PauseCircle,
+  PlayCircle,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
+  ShieldCheck,
+  SkipForward,
   Sparkles,
   Trash2,
   Upload,
   UserCheck,
   Users,
   X,
+  XCircle,
+  Ban,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext.jsx';
 import { apiRequest } from '../../services/api.js';
 import { uploadShopFiles } from '../../utils/filesService.js';
 import { resolveMediaUrl } from '../../utils/imageUrl.js';
 import { FilePickerModal } from '../../components/FilePickerModal.jsx';
+import { ImageLightboxModal } from '../../components/ImageLightboxModal.jsx';
 import { AuditBadge } from '../../components/AuditBadge.jsx';
 import { DesignImageInspector } from '../../components/DesignImageInspector.jsx';
 import { MasterSelect } from '../../components/MasterSelect.jsx';
+import { NpdApprovalMatrixPanel } from '../admin/NpdApprovalMatrixPanel.jsx';
 import { StoneJobCardModal } from './StoneJobCardModal.jsx';
 import {
+  DESIGN_LIFECYCLE_META,
   DESIGN_REQUEST_TYPES,
   DESIGN_STAGE_META,
   MAX_REFERENCE_IMAGES,
   buildBomDraftFromDesignRequest,
+  computeDesignLifecycleStatus,
   computeDesignPipelineStages,
   getNextDesignStage,
 } from '../../utils/designPipelineHelpers.js';
+import {
+  getNpdFieldPolicy,
+  hasExplicitNpdCostingRbac,
+  normalizeNpdRole,
+} from '../../utils/npdFieldPolicy.js';
 
 const CAD_EXTS = new Set(['3dm', 'stl', 'obj', 'pdf']);
 const PIPELINE_FAILURE_COOLDOWN_MS = 30000;
@@ -55,8 +75,50 @@ const STAGE_FILTER_TABS = [
   { id: 'CAD_DEPT', label: 'CAD Dept' },
   { id: 'APPROVAL', label: 'Approval' },
   { id: 'REWORK', label: 'Re-work' },
-  { id: 'APPROVED', label: 'Approved' },
+  { id: 'HOLD', label: 'On Hold' },
+  { id: 'CANCELLED', label: 'Cancelled' },
+  { id: 'SKU_BOM_PENDING', label: 'SKU BOM Pending' },
+  { id: 'ORDER_PENDING', label: 'Order Pending' },
+  { id: 'DONE', label: 'Done' },
 ];
+
+const LIFECYCLE_BADGE_CLASSES = {
+  SKU_BOM_PENDING: 'bg-sky-50 text-sky-800 border-sky-200',
+  ORDER_PENDING: 'bg-purple-50 text-purple-800 border-purple-200',
+  DONE: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  REWORK: 'bg-rose-50 text-rose-700 border-rose-200',
+  HOLD: 'bg-amber-50 text-amber-900 border-amber-300',
+  CANCELLED: 'bg-neutral-200 text-neutral-700 border-neutral-300',
+  REJECTED: 'bg-rose-50 text-rose-800 border-rose-300',
+  IN_PROGRESS: 'bg-amber-50 text-amber-800 border-amber-200',
+};
+
+const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i;
+
+const collectRequestGalleryImages = (row = {}) => {
+  const out = [];
+  const seen = new Set();
+  const pushItem = (url, label, kind) => {
+    const clean = String(url || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push({ url: clean, label, kind });
+  };
+  (Array.isArray(row.render_images) ? row.render_images : []).forEach((u, i) =>
+    pushItem(u, `Render ${i + 1}`, 'RENDER')
+  );
+  (Array.isArray(row.reference_images) ? row.reference_images : []).forEach((u, i) =>
+    pushItem(u, `Reference ${i + 1}`, 'REFERENCE')
+  );
+  (Array.isArray(row.cad_files) ? row.cad_files : []).forEach((cf, i) => {
+    const url = typeof cf === 'string' ? cf : cf?.url;
+    const ext = typeof cf === 'object' ? String(cf?.file_ext || '').toLowerCase() : '';
+    if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext) || IMAGE_EXT_REGEX.test(String(url || ''))) {
+      pushItem(url, cf?.file_name || `CAD Image ${i + 1}`, 'CAD');
+    }
+  });
+  return out;
+};
 
 const getReqTypeLabel = (type) =>
   DESIGN_REQUEST_TYPES.find((t) => t.key === type)?.label || type;
@@ -64,6 +126,7 @@ const getReqTypeLabel = (type) =>
 export const DesignPipelinePanel = ({
   designs = [],
   stoneItems = [],
+  isAdmin = false,
   canCreate = false,
   canEdit = false,
   canStoneIssue = false,
@@ -73,8 +136,12 @@ export const DesignPipelinePanel = ({
   onOpenCreateSkuBom,
   onRefreshParent,
 }) => {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const effectiveRole = useMemo(() => normalizeNpdRole(user), [user]);
+  const isSpecializedRestrictedRole = ['PRODUCTION_MANAGER', 'APPROVER'].includes(effectiveRole);
+  const canViewCostingRbac = useMemo(() => hasExplicitNpdCostingRbac(user), [user]);
 
   const [requests, setRequests] = useState([]);
   const [team, setTeam] = useState([]);
@@ -126,8 +193,25 @@ export const DesignPipelinePanel = ({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailReq, setDetailReq] = useState(null);
   const [detailHistory, setDetailHistory] = useState([]);
+  const [detailNpdActions, setDetailNpdActions] = useState([]);
+  const [detailMatrix, setDetailMatrix] = useState({ design_rules: [], cad_rules: [] });
+  const [detailPolicy, setDetailPolicy] = useState(null);
   const [detailError, setDetailError] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
+  const [matrixModalOpen, setMatrixModalOpen] = useState(false);
+  const [loopRemarks, setLoopRemarks] = useState('');
+  const [draftRawCost, setDraftRawCost] = useState('');
+  const [draftTargetMargin, setDraftTargetMargin] = useState('');
+  const [lightboxState, setLightboxState] = useState({ open: false, images: [], initialIndex: 0, title: '' });
+  const [statusActionModal, setStatusActionModal] = useState({
+    open: false,
+    action: 'HOLD',
+    request: null,
+    reason: '',
+    requestedBy: 'CLIENT',
+    busy: false,
+    error: '',
+  });
 
   // Editable stage controls inside Drawer
   const [draftBrief, setDraftBrief] = useState('');
@@ -275,7 +359,13 @@ export const DesignPipelinePanel = ({
       }
       if (res.success && res.request) {
         lastFailedReqIdRef.current = '';
-        hydrateDetailState(res.request, res.history || []);
+        hydrateDetailState(
+          res.request,
+          res.history || [],
+          res.npd_actions || [],
+          res.approval_matrix || { design_rules: [], cad_rules: [] },
+          res.policy || null
+        );
       } else {
         lastFailedReqIdRef.current = String(reqId);
         setDetailError('Design request record not found.');
@@ -289,9 +379,25 @@ export const DesignPipelinePanel = ({
     }
   };
 
-  const hydrateDetailState = (r, hist = []) => {
+  const hydrateDetailState = (
+    r,
+    hist = [],
+    npdActs = [],
+    matrixObj = { design_rules: [], cad_rules: [] },
+    pol = null
+  ) => {
     setDetailReq(r);
     setDetailHistory(hist);
+    setDetailNpdActions(npdActs);
+    setDetailMatrix(matrixObj);
+    setDetailPolicy(pol);
+    setDraftRawCost(
+      r.raw_cost_estimate !== null && r.raw_cost_estimate !== undefined ? String(r.raw_cost_estimate) : ''
+    );
+    setDraftTargetMargin(
+      r.target_margin_pct !== null && r.target_margin_pct !== undefined ? String(r.target_margin_pct) : ''
+    );
+    setLoopRemarks('');
     setDraftBrief(r.design_brief || '');
     setDraftMetal(r.metal || 'Gold');
     setDraftFineness(r.fineness || '22K (916)');
@@ -782,10 +888,10 @@ export const DesignPipelinePanel = ({
     }
   };
 
-  const handleApprovalDecision = async (decision) => {
+  const handleApprovalDecision = async (decision, skipOptional = false) => {
     if (!detailReq) return;
-    if (decision === 'REWORK' && !reworkRemarks.trim()) {
-      setDetailError('Rejection / Re-work remarks are mandatory when routing back to CAD Dept.');
+    if (!skipOptional && (decision === 'REWORK' || decision === 'REJECTED') && !reworkRemarks.trim()) {
+      setDetailError('Rejection / Re-work / Feasibility remarks are mandatory.');
       return;
     }
     setActionBusy(true);
@@ -793,17 +899,27 @@ export const DesignPipelinePanel = ({
     try {
       const res = await apiRequest(`/inventory/design-requests/${detailReq.id}/decision`, {
         method: 'POST',
-        body: JSON.stringify({ decision, remarks: reworkRemarks }),
+        body: JSON.stringify({
+          decision,
+          remarks: reworkRemarks,
+          feasibility_notes: reworkRemarks,
+          skip_optional: Boolean(skipOptional),
+        }),
       });
       if (res.success) {
         await Promise.all([
           openDetailDrawer(detailReq.id, { manual: true }),
           loadPipelineData({ manual: true }),
         ]);
+        const nextLife = res.request?.lifecycle_status;
         notify(
-          decision === 'APPROVE'
-            ? `${detailReq.request_no} approved — ready for 1-click SKU & BOM creation.`
-            : `${detailReq.request_no} sent back to CAD Dept (Re-work #${res.request?.rework_count}).`
+          skipOptional
+            ? `${detailReq.request_no || detailReq.npd_request_code}: skipped optional review step.`
+            : decision === 'APPROVE'
+            ? nextLife === 'SKU_BOM_PENDING'
+              ? `${detailReq.request_no} approved (${nextLife}) — ready for 1-click SKU & BOM creation.`
+              : `${detailReq.request_no} review step approved.`
+            : `${detailReq.request_no} returned for changes / re-work (#${res.request?.rework_count || 0}).`
         );
       }
     } catch (err) {
@@ -813,11 +929,122 @@ export const DesignPipelinePanel = ({
     }
   };
 
+  const handleRouteStage = async (targetStage, defaultRemark = '') => {
+    if (!detailReq) return;
+    setActionBusy(true);
+    setDetailError('');
+    try {
+      const res = await apiRequest(`/inventory/design-requests/${detailReq.id}/route-stage`, {
+        method: 'POST',
+        body: JSON.stringify({
+          target_stage: targetStage,
+          remarks: loopRemarks.trim() || defaultRemark,
+        }),
+      });
+      if (res.success) {
+        setLoopRemarks('');
+        await Promise.all([
+          openDetailDrawer(detailReq.id, { manual: true }),
+          loadPipelineData({ manual: true }),
+        ]);
+        notify(
+          `${detailReq.request_no} routed to ${DESIGN_STAGE_META[targetStage]?.label || targetStage} (Stone <-> CAD Loop).`
+        );
+      }
+    } catch (err) {
+      setDetailError(err.message || 'Failed to route between Stone Dept and CAD Dept.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const openRequestLightbox = (row, initialIndex = 0) => {
+    const imgs = collectRequestGalleryImages(row);
+    if (imgs.length === 0) return;
+    setLightboxState({
+      open: true,
+      images: imgs,
+      initialIndex,
+      title: `${row.npd_request_code || row.request_no || 'Design'} — ${row.title || ''}`.trim(),
+    });
+  };
+
+  const openStatusActionModal = (request, action) => {
+    setStatusActionModal({
+      open: true,
+      action,
+      request,
+      reason: '',
+      requestedBy: 'CLIENT',
+      busy: false,
+      error: '',
+    });
+  };
+
+  const handleStatusActionSubmit = async (e) => {
+    e?.preventDefault?.();
+    const { action, request, reason, requestedBy } = statusActionModal;
+    if (!request) return;
+    if ((action === 'HOLD' || action === 'CANCEL') && !reason.trim()) {
+      setStatusActionModal((p) => ({
+        ...p,
+        error: `Please provide a reason / remarks to ${action === 'HOLD' ? 'put on hold' : 'cancel'} this request.`,
+      }));
+      return;
+    }
+    setStatusActionModal((p) => ({ ...p, busy: true, error: '' }));
+    try {
+      const res = await apiRequest(`/inventory/design-requests/${request.id}/hold-cancel`, {
+        method: 'POST',
+        body: JSON.stringify({
+          action,
+          reason: reason.trim(),
+          requested_by: requestedBy,
+        }),
+      });
+      if (res.success) {
+        setStatusActionModal({
+          open: false,
+          action: 'HOLD',
+          request: null,
+          reason: '',
+          requestedBy: 'CLIENT',
+          busy: false,
+          error: '',
+        });
+        await loadPipelineData({ manual: true });
+        if (detailOpen && detailReq?.id === request.id) {
+          await openDetailDrawer(request.id, { manual: true });
+        }
+        notify(
+          action === 'HOLD'
+            ? `${request.request_no || request.npd_request_code} placed On Hold.`
+            : action === 'CANCEL'
+            ? `${request.request_no || request.npd_request_code} Cancelled.`
+            : action === 'RESUME'
+            ? `${request.request_no || request.npd_request_code} Resumed to active stage.`
+            : `${request.request_no || request.npd_request_code} Re-opened.`
+        );
+      }
+    } catch (err) {
+      setStatusActionModal((p) => ({
+        ...p,
+        busy: false,
+        error: err.message || 'Failed to update status.',
+      }));
+    }
+  };
+
+  const activeLifecycle = (row) => row?.lifecycle_status || computeDesignLifecycleStatus(row);
+
   const filteredRequests = useMemo(() => {
     const q = search.trim().toLowerCase();
     return requests.filter((r) => {
+      const life = activeLifecycle(r);
       if (stageFilter === 'REWORK') {
-        if (r.status !== 'REWORK') return false;
+        if (r.status !== 'REWORK' && life !== 'REWORK') return false;
+      } else if (['SKU_BOM_PENDING', 'ORDER_PENDING', 'DONE', 'HOLD', 'CANCELLED'].includes(stageFilter)) {
+        if (life !== stageFilter) return false;
       } else if (stageFilter !== 'ALL' && r.current_stage !== stageFilter) {
         return false;
       }
@@ -825,6 +1052,7 @@ export const DesignPipelinePanel = ({
       if (!q) return true;
       return [
         r.request_no,
+        r.npd_request_code,
         r.title,
         r.base_sku,
         r.resulting_sku,
@@ -832,6 +1060,7 @@ export const DesignPipelinePanel = ({
         canShowNames ? r.client_name : '',
         r.cad_assignee_name,
         r.metal,
+        life,
       ]
         .filter(Boolean)
         .join(' ')
@@ -858,7 +1087,9 @@ export const DesignPipelinePanel = ({
               tab.id === 'ALL'
                 ? requests.length
                 : tab.id === 'REWORK'
-                ? requests.filter((r) => r.status === 'REWORK').length
+                ? requests.filter((r) => r.status === 'REWORK' || activeLifecycle(r) === 'REWORK').length
+                : ['SKU_BOM_PENDING', 'ORDER_PENDING', 'DONE', 'HOLD', 'CANCELLED'].includes(tab.id)
+                ? requests.filter((r) => activeLifecycle(r) === tab.id).length
                 : requests.filter((r) => r.current_stage === tab.id).length;
             return (
               <button
@@ -889,7 +1120,7 @@ export const DesignPipelinePanel = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search DR#, SKU, client..."
+              placeholder="Search REQ#, DR#, SKU, client..."
               className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-neutral-200 bg-neutral-50 focus:outline-none focus:border-amber-700"
             />
           </div>
@@ -911,7 +1142,18 @@ export const DesignPipelinePanel = ({
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
-          {canCreate && (
+          {(isAdmin || user?.tab_permissions?.admin?.tabs?.npd_approval_matrix?.read) && (
+            <button
+              type="button"
+              onClick={() => setMatrixModalOpen(true)}
+              className="px-3 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              title="Configure Design & CAD Stage Approval Chains & Feasibility Check"
+            >
+              <GitBranch className="w-3.5 h-3.5 text-amber-700" />
+              <span>Approval Matrix</span>
+            </button>
+          )}
+          {canCreate && !isSpecializedRestrictedRole && (
             <button
               type="button"
               onClick={() => {
@@ -976,6 +1218,7 @@ export const DesignPipelinePanel = ({
               <thead>
                 <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500 uppercase tracking-wider">
                   <th className="py-3 px-4">Req # / Design</th>
+                  <th className="py-3 px-3 text-center w-[76px]">Image</th>
                   <th className="py-3 px-4">Type &amp; Route</th>
                   <th className="py-3 px-4">Base SKU / Client</th>
                   <th className="py-3 px-4">Stage &amp; CAD SLA</th>
@@ -987,27 +1230,26 @@ export const DesignPipelinePanel = ({
               <tbody className="divide-y divide-neutral-100">
                 {filteredRequests.map((r) => {
                   const stageLabel = DESIGN_STAGE_META[r.current_stage]?.label || r.current_stage;
+                  const galleryImages = collectRequestGalleryImages(r);
+                  const primaryThumb = galleryImages[0]?.url || '';
+                  const rowLife = activeLifecycle(r);
                   const isOverdue =
                     r.cad_target_at &&
                     r.current_stage === 'CAD_DEPT' &&
+                    rowLife !== 'HOLD' &&
+                    rowLife !== 'CANCELLED' &&
                     new Date(r.cad_target_at).getTime() < Date.now();
                   return (
                     <tr key={r.id} className="hover:bg-neutral-50/70">
                       <td className="py-3 px-4 align-top">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono font-semibold text-amber-800">{r.request_no}</span>
                           {r.npd_request_code && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                navigate(`/manufacturing/npd/${r.npd_request_id}`);
-                              }}
-                              title="Open in Manufacturing & NPD Workspace"
-                              className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[10px] hover:bg-amber-100 cursor-pointer"
-                            >
+                            <span className="px-1.5 py-0.5 rounded bg-neutral-900 text-white font-mono text-[10px] font-semibold">
                               {r.npd_request_code}
-                            </button>
+                            </span>
+                          )}
+                          {r.request_no && r.request_no !== r.npd_request_code && (
+                            <span className="font-mono font-semibold text-amber-800">{r.request_no}</span>
                           )}
                           {r.resulting_sku && (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono text-[10px]">
@@ -1021,6 +1263,37 @@ export const DesignPipelinePanel = ({
                             .filter(Boolean)
                             .join(' • ')}
                         </div>
+                      </td>
+                      <td className="py-3 px-3 align-top text-center">
+                        {primaryThumb ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openRequestLightbox(r, 0);
+                            }}
+                            title="Open Image Lightbox (Zoom / Full Screen)"
+                            className="relative w-12 h-12 rounded-xl border border-neutral-200 bg-white overflow-hidden inline-flex items-center justify-center hover:border-amber-600 hover:shadow-xs cursor-pointer transition-all"
+                          >
+                            <img
+                              src={resolveMediaUrl(primaryThumb)}
+                              alt={r.title || 'Design Preview'}
+                              className="w-full h-full object-cover"
+                            />
+                            {galleryImages.length > 1 && (
+                              <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-neutral-900/80 text-white text-[9px] font-mono leading-tight">
+                                +{galleryImages.length - 1}
+                              </span>
+                            )}
+                          </button>
+                        ) : (
+                          <div
+                            className="w-12 h-12 rounded-xl border border-dashed border-neutral-200 bg-neutral-50 inline-flex items-center justify-center text-neutral-300"
+                            title="No image uploaded"
+                          >
+                            <ImageIcon className="w-4 h-4" />
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 align-top">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1051,19 +1324,56 @@ export const DesignPipelinePanel = ({
                         </div>
                       </td>
                       <td className="py-3 px-4 align-top">
-                        <span
-                          className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${
-                            r.current_stage === 'APPROVED'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : r.status === 'REWORK'
-                              ? 'bg-rose-50 text-rose-700 border-rose-200'
-                              : r.current_stage === 'APPROVAL'
-                              ? 'bg-blue-50 text-blue-700 border-blue-200'
-                              : 'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}
-                        >
-                          {r.status === 'REWORK' ? 'CAD Re-work' : stageLabel}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${
+                              r.current_stage === 'APPROVED'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : r.status === 'REWORK'
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : r.npd_status === 'PENDING_DESIGN'
+                                ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                : r.current_stage === 'APPROVAL'
+                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {r.status === 'REWORK'
+                              ? 'CAD Re-work'
+                              : r.npd_status === 'PENDING_DESIGN'
+                              ? 'Design Review Pending'
+                              : stageLabel}
+                          </span>
+                          {['SKU_BOM_PENDING', 'ORDER_PENDING', 'DONE', 'HOLD', 'CANCELLED', 'REJECTED'].includes(rowLife) && (
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${
+                                LIFECYCLE_BADGE_CLASSES[rowLife] || 'bg-neutral-100 text-neutral-700 border-neutral-200'
+                              }`}
+                            >
+                              {DESIGN_LIFECYCLE_META[rowLife]?.label || rowLife}
+                            </span>
+                          )}
+                        </div>
+                        {rowLife === 'HOLD' && r.hold_reason && (
+                          <div className="text-[10px] text-amber-800 mt-0.5 truncate max-w-[200px]" title={r.hold_reason}>
+                            Hold: {r.hold_reason}
+                          </div>
+                        )}
+                        {rowLife === 'CANCELLED' && r.cancel_reason && (
+                          <div className="text-[10px] text-neutral-500 mt-0.5 truncate max-w-[200px]" title={r.cancel_reason}>
+                            Cancel: {r.cancel_reason}
+                          </div>
+                        )}
+                        {r.current_step_name && (
+                          <div className="text-[10px] text-teal-800 mt-0.5 font-medium">
+                            Step: {r.current_step_name}
+                          </div>
+                        )}
+                        {r.linked_order_no && (
+                          <div className="text-[10px] font-mono text-emerald-700 mt-0.5">
+                            Order #{r.linked_order_no}
+                          </div>
+                        )}
                         {r.cad_assignee_name && (
                           <div className="text-[11px] text-neutral-700 mt-1">
                             CAD: <strong>{r.cad_assignee_name}</strong>
@@ -1123,13 +1433,57 @@ export const DesignPipelinePanel = ({
                         <AuditBadge variant="table" record={r} />
                       </td>
                       <td className="py-3 px-4 align-top text-right">
-                        <button
-                          type="button"
-                          onClick={() => openDetailDrawer(r.id)}
-                          className="px-3 py-1.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 font-medium cursor-pointer"
-                        >
-                          Open Workflow
-                        </button>
+                        <div className="flex flex-col items-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openDetailDrawer(r.id)}
+                            className="px-3 py-1.5 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 font-medium cursor-pointer"
+                          >
+                            Open Workflow
+                          </button>
+                          {canEdit && rowLife === 'HOLD' && (
+                            <button
+                              type="button"
+                              onClick={() => openStatusActionModal(r, 'RESUME')}
+                              className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <PlayCircle className="w-3 h-3" />
+                              <span>Resume</span>
+                            </button>
+                          )}
+                          {isAdmin && rowLife === 'CANCELLED' && (
+                            <button
+                              type="button"
+                              onClick={() => openStatusActionModal(r, 'REOPEN')}
+                              className="px-2.5 py-1 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Re-open</span>
+                            </button>
+                          )}
+                          {canEdit && !['HOLD', 'CANCELLED', 'DONE'].includes(rowLife) && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openStatusActionModal(r, 'HOLD')}
+                                title="Put on Hold"
+                                className="px-2 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <PauseCircle className="w-3 h-3" />
+                                <span>Hold</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openStatusActionModal(r, 'CANCEL')}
+                                title="Cancel Design"
+                                className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Ban className="w-3 h-3" />
+                                <span>Cancel</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1505,8 +1859,22 @@ export const DesignPipelinePanel = ({
                 {detailReq ? (
                   <>
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
-                        {detailReq.request_no}
+                      {detailReq.npd_request_code && (
+                        <span className="px-2 py-0.5 rounded bg-neutral-900 text-white font-mono text-xs font-semibold">
+                          {detailReq.npd_request_code}
+                        </span>
+                      )}
+                      {detailReq.request_no && detailReq.request_no !== detailReq.npd_request_code && (
+                        <span className="font-mono text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                          {detailReq.request_no}
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${
+                          LIFECYCLE_BADGE_CLASSES[activeLifecycle(detailReq)] || 'bg-neutral-100 text-neutral-700 border-neutral-200'
+                        }`}
+                      >
+                        {DESIGN_LIFECYCLE_META[activeLifecycle(detailReq)]?.label || activeLifecycle(detailReq)}
                       </span>
                       <span className="px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-700 text-[10px] font-semibold">
                         {getReqTypeLabel(detailReq.request_type)}
@@ -1521,10 +1889,16 @@ export const DesignPipelinePanel = ({
                           Re-work #{detailReq.rework_count}
                         </span>
                       )}
+                      <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-medium inline-flex items-center gap-1">
+                        <ShieldCheck className="w-3 h-3" />
+                        <span>Scope: {detailPolicy?.effectiveRole || effectiveRole}</span>
+                      </span>
                     </div>
                     <h3 className="text-base font-semibold text-neutral-900 mt-1">{detailReq.title}</h3>
                     <div className="flex flex-wrap items-center gap-3 text-[11px] text-neutral-500 mt-0.5">
                       {detailReq.base_sku && <span className="font-mono">Base SKU: {detailReq.base_sku}</span>}
+                      {detailReq.resulting_sku && <span className="font-mono text-emerald-700">SKU: {detailReq.resulting_sku}</span>}
+                      {detailReq.linked_order_no && <span className="font-mono text-emerald-700">Order #{detailReq.linked_order_no}</span>}
                       {detailReq.client_code && <span className="font-mono">Client: {formatClientLabel(detailReq)}</span>}
                     </div>
                     <AuditBadge variant="inline" record={detailReq} className="mt-1.5" />
@@ -1576,6 +1950,64 @@ export const DesignPipelinePanel = ({
                     <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700">{detailError}</div>
                   )}
 
+                  {/* HOLD / CANCELLED BANNER */}
+                  {detailReq && ['HOLD', 'CANCELLED'].includes(activeLifecycle(detailReq)) && (
+                    <div
+                      className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                        activeLifecycle(detailReq) === 'HOLD'
+                          ? 'bg-amber-50 border-amber-300 text-amber-950'
+                          : 'bg-neutral-100 border-neutral-300 text-neutral-800'
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-semibold flex items-center gap-1.5">
+                          {activeLifecycle(detailReq) === 'HOLD' ? (
+                            <PauseCircle className="w-4 h-4 text-amber-700" />
+                          ) : (
+                            <Ban className="w-4 h-4 text-neutral-600" />
+                          )}
+                          <span>
+                            {activeLifecycle(detailReq) === 'HOLD' ? 'Design On Hold' : 'Design Cancelled'}
+                            {detailReq.status_requested_by ? ` (${detailReq.status_requested_by})` : ''}
+                          </span>
+                        </div>
+                        <p className="text-[11px]">
+                          {activeLifecycle(detailReq) === 'HOLD' ? detailReq.hold_reason : detailReq.cancel_reason}
+                        </p>
+                        {detailReq.status_changed_by && (
+                          <div className="text-[10px] opacity-75">
+                            By {detailReq.status_changed_by}
+                            {detailReq.status_changed_at
+                              ? ` • ${new Date(detailReq.status_changed_at).toLocaleString('en-IN')}`
+                              : ''}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {canEdit && activeLifecycle(detailReq) === 'HOLD' && (
+                          <button
+                            type="button"
+                            onClick={() => openStatusActionModal(detailReq, 'RESUME')}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <PlayCircle className="w-3.5 h-3.5" />
+                            <span>Resume Design</span>
+                          </button>
+                        )}
+                        {isAdmin && activeLifecycle(detailReq) === 'CANCELLED' && (
+                          <button
+                            type="button"
+                            onClick={() => openStatusActionModal(detailReq, 'REOPEN')}
+                            className="px-3 py-1.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Re-open (Admin)</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Stage Progress Bar (Compact) */}
                   <div className="p-2.5 rounded-xl bg-neutral-50 border border-neutral-200 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1589,14 +2021,30 @@ export const DesignPipelinePanel = ({
                           Client: <strong>{formatClientLabel(detailReq)}</strong>
                         </span>
                       </div>
-                      {detailReq.npd_request_code && detailReq.npd_request_id && (
-                        <button
-                          type="button"
-                          onClick={() => navigate(`/manufacturing/npd/${detailReq.npd_request_id}`)}
-                          className="px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 font-mono text-[11px] font-semibold cursor-pointer"
-                        >
-                          Open NPD {detailReq.npd_request_code}
-                        </button>
+                      {canEdit && !['HOLD', 'CANCELLED', 'DONE'].includes(activeLifecycle(detailReq)) && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openStatusActionModal(detailReq, 'HOLD')}
+                            className="px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <PauseCircle className="w-3.5 h-3.5" />
+                            <span>Put on Hold</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openStatusActionModal(detailReq, 'CANCEL')}
+                            className="px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>Cancel Design</span>
+                          </button>
+                        </div>
+                      )}
+                      {detailReq.npd_request_code && (
+                        <span className="px-2.5 py-0.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 font-mono text-[11px] font-semibold">
+                          NPD Track: {detailReq.npd_request_code} ({detailReq.npd_cad_flow_mode || (detailReq.is_stone_based ? 'STONE_FIRST' : 'CAD_FIRST')})
+                        </span>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1646,7 +2094,7 @@ export const DesignPipelinePanel = ({
                           Reference Images ({draftRefImages.length}/{MAX_REFERENCE_IMAGES}) &amp; Visual Inspector
                         </span>
                       </h4>
-                      {canEdit && detailReq.current_stage !== 'APPROVED' && (
+                      {canEdit && !isSpecializedRestrictedRole && detailReq.current_stage !== 'APPROVED' && (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <label className="px-2.5 py-1 rounded-lg border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-800 font-medium inline-flex items-center gap-1 cursor-pointer text-[11px]">
                             <Upload className="w-3 h-3 text-amber-700" />
@@ -1702,7 +2150,7 @@ export const DesignPipelinePanel = ({
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         {[0, 1, 2].map((slotIdx) => {
                           const url = draftRefImages[slotIdx] || '';
-                          const editable = canEdit && detailReq.current_stage !== 'APPROVED';
+                          const editable = canEdit && !isSpecializedRestrictedRole && detailReq.current_stage !== 'APPROVED';
                           return (
                             <div
                               key={slotIdx}
@@ -1915,7 +2363,7 @@ export const DesignPipelinePanel = ({
                         )}
                       </div>
 
-                      {canEdit && (
+                      {canEdit && !isSpecializedRestrictedRole && (
                         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                           <div className="sm:col-span-4 flex gap-1.5">
                             <button
@@ -2001,7 +2449,7 @@ export const DesignPipelinePanel = ({
                   <div className="p-4 rounded-2xl border border-neutral-200 bg-white space-y-3">
                     <div className="flex items-center justify-between">
                       <h4 className="font-semibold text-neutral-900">Design Brief &amp; Metal Specs</h4>
-                      {canEdit && detailReq.current_stage === 'DESIGNER' && (
+                      {canEdit && !isSpecializedRestrictedRole && detailReq.current_stage === 'DESIGNER' && detailReq.npd_status !== 'PENDING_DESIGN' && (
                         <button
                           type="button"
                           disabled={actionBusy}
@@ -2009,7 +2457,9 @@ export const DesignPipelinePanel = ({
                           className="px-3.5 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <span>
-                            Hand Off to {DESIGN_STAGE_META[getNextDesignStage(detailReq.workflow_stages, 'DESIGNER')]?.label}
+                            {(detailMatrix.design_rules || []).some((r) => r.is_active !== false) && detailReq.npd_status !== 'DESIGN_APPROVED'
+                              ? 'Submit for Design Review'
+                              : `Hand Off to ${DESIGN_STAGE_META[getNextDesignStage(detailReq.workflow_stages, 'DESIGNER')]?.label}`}
                           </span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>
@@ -2057,7 +2507,7 @@ export const DesignPipelinePanel = ({
                           <span>Stone Dept Specifications</span>
                         </h4>
                         <div className="flex items-center gap-2">
-                          {canEdit && (
+                          {canEdit && !isSpecializedRestrictedRole && (
                             <button
                               type="button"
                               onClick={() =>
@@ -2179,7 +2629,7 @@ export const DesignPipelinePanel = ({
                         <h4 className="font-semibold text-neutral-900">CAD Files (.3dm, .stl, .obj, .pdf) &amp; Render Images</h4>
                         <p className="text-[11px] text-neutral-500">Stored via persistent Files &amp; Media driver</p>
                       </div>
-                      {canEdit && detailReq.current_stage !== 'APPROVED' && (
+                      {canEdit && !isSpecializedRestrictedRole && detailReq.current_stage !== 'APPROVED' && (
                         <div className="flex flex-wrap items-center gap-2">
                           <label className="px-3 py-1.5 rounded-xl border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-800 font-medium inline-flex items-center gap-1.5 cursor-pointer">
                             <Upload className="w-3.5 h-3.5 text-amber-700" />
@@ -2256,7 +2706,7 @@ export const DesignPipelinePanel = ({
                                 >
                                   <Download className="w-3.5 h-3.5" />
                                 </a>
-                                {canEdit && detailReq.current_stage !== 'APPROVED' && (
+                                {canEdit && !isSpecializedRestrictedRole && detailReq.current_stage !== 'APPROVED' && (
                                   <button
                                     type="button"
                                     onClick={() => setDraftCadFiles((p) => p.filter((_, i) => i !== idx))}
@@ -2282,7 +2732,7 @@ export const DesignPipelinePanel = ({
                           {draftRenders.map((url, idx) => (
                             <div key={idx} className="relative w-24 h-24 rounded-xl border border-neutral-200 bg-white p-1.5">
                               <img src={resolveMediaUrl(url)} alt={`Render ${idx + 1}`} className="w-full h-full object-contain" />
-                              {canEdit && detailReq.current_stage !== 'APPROVED' && (
+                              {canEdit && !isSpecializedRestrictedRole && detailReq.current_stage !== 'APPROVED' && (
                                 <button
                                   type="button"
                                   onClick={() => setDraftRenders((p) => p.filter((_, i) => i !== idx))}
@@ -2305,66 +2755,267 @@ export const DesignPipelinePanel = ({
                       className="w-full px-3 py-2 border border-neutral-200 rounded-xl"
                     />
 
-                    {canEdit && detailReq.current_stage !== 'APPROVED' && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-100">
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() => saveAssetsPatch()}
-                          className="px-4 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 font-medium cursor-pointer"
-                        >
-                          Save Stage Draft &amp; Assets
-                        </button>
-                        {detailReq.current_stage === 'CAD_DEPT' && (
-                          <button
-                            type="button"
-                            disabled={actionBusy}
-                            onClick={handleAdvanceStage}
-                            className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            <span>Submit for Approval</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
+                      {canEdit && !isSpecializedRestrictedRole && detailReq.current_stage !== 'APPROVED' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-100">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => saveAssetsPatch()}
+                              className="px-4 py-2 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 font-medium cursor-pointer"
+                            >
+                              Save Stage Draft &amp; Assets
+                            </button>
+                            {detailReq.current_stage === 'CAD_DEPT' && (
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={() =>
+                                  handleRouteStage(
+                                    'STONE_DEPT',
+                                    'CAD Dept requested Stone Dept re-verification (Stone <-> CAD Loop)'
+                                  )
+                                }
+                                className="px-3.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                title="Send back to Stone Dept for stone sizing/layout re-check"
+                              >
+                                <ArrowLeftRight className="w-3.5 h-3.5" />
+                                <span>Return to Stone Dept (Stone &lt;-&gt; CAD Loop)</span>
+                              </button>
+                            )}
+                          </div>
+                          {detailReq.current_stage === 'CAD_DEPT' && (
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={handleAdvanceStage}
+                              className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              <span>Submit for Approval</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                   </div>
 
-                  {/* APPROVAL GATE ACTIONS */}
-                  {detailReq.current_stage === 'APPROVAL' && canEdit && (
+                  {/* CONFIGURABLE DESIGN / CAD APPROVAL MATRIX GATE & FEASIBILITY CHECK */}
+                  {(detailReq.current_stage === 'APPROVAL' || detailReq.npd_status === 'PENDING_DESIGN') && (
                     <div className="p-4 rounded-2xl border-2 border-amber-300 bg-amber-50/50 space-y-3">
-                      <h4 className="font-semibold text-amber-950 text-sm">Design Approval Decision</h4>
-                      <div>
-                        <label className="block text-[11px] font-medium text-neutral-700 mb-1">
-                          Approval / Re-work Remarks <span className="text-rose-600">(Required if Rejecting / Sending for Re-work)</span>
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={reworkRemarks}
-                          onChange={(e) => setReworkRemarks(e.target.value)}
-                          placeholder="Enter approval note or specific CAD/stone re-work instructions..."
-                          className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-white"
-                        />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="font-semibold text-amber-950 text-sm flex items-center gap-2">
+                          <ClipboardCheck className="w-4 h-4 text-teal-700" />
+                          <span>
+                            {detailReq.npd_status === 'PENDING_DESIGN'
+                              ? 'DESIGN Stage Approval Matrix'
+                              : detailReq.current_rule
+                              ? 'CAD Stage Approval Matrix'
+                              : 'Design Approval Decision'}
+                          </span>
+                        </h4>
+                        {detailReq.current_rule && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-semibold">
+                            {detailReq.current_rule.stage} #{detailReq.current_rule.step_order}:{' '}
+                            {detailReq.current_rule.step_name}
+                            {detailReq.current_rule.required === false ? ' (Optional)' : ' (Required)'}
+                          </span>
+                        )}
                       </div>
-                      <div className="flex flex-wrap items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() => handleApprovalDecision('REWORK')}
-                          className="px-4 py-2 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Reject / Send for Re-work</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() => handleApprovalDecision('APPROVE')}
-                          className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Approve Design</span>
-                        </button>
+
+                      {((detailMatrix.design_rules || []).some((r) => r.is_active !== false) ||
+                        (detailMatrix.cad_rules || []).some((r) => r.is_active !== false)) && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {(detailMatrix.design_rules || [])
+                            .filter((r) => r.is_active !== false)
+                            .map((r) => (
+                              <span
+                                key={`dm-${r.step_order}`}
+                                className={`px-2 py-0.5 rounded-lg border font-medium ${
+                                  detailReq.npd_status === 'PENDING_DESIGN' &&
+                                  Number(detailReq.npd_current_step_order) === Number(r.step_order)
+                                    ? 'bg-amber-700 text-white border-amber-700'
+                                    : 'bg-white text-neutral-600 border-neutral-200'
+                                }`}
+                              >
+                                DESIGN #{r.step_order}: {r.step_name || r.approver_role_or_user}
+                              </span>
+                            ))}
+                          {(detailMatrix.cad_rules || [])
+                            .filter((r) => r.is_active !== false)
+                            .map((r) => (
+                              <span
+                                key={`cm-${r.step_order}`}
+                                className={`px-2 py-0.5 rounded-lg border font-medium ${
+                                  detailReq.npd_status === 'PENDING_CAD' &&
+                                  Number(detailReq.npd_current_step_order) === Number(r.step_order)
+                                    ? 'bg-teal-700 text-white border-teal-700'
+                                    : r.step_type === 'FEASIBILITY_CHECK'
+                                    ? 'bg-teal-50 text-teal-900 border-teal-200'
+                                    : 'bg-white text-neutral-600 border-neutral-200'
+                                }`}
+                              >
+                                CAD #{r.step_order}: {r.step_name || r.approver_role_or_user}
+                                {r.required === false ? ' (Opt)' : ''}
+                              </span>
+                            ))}
+                        </div>
+                      )}
+
+                      {detailReq.can_act_on_current_step || (!detailReq.current_rule && canEdit) ? (
+                        <>
+                          <div>
+                            <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                              Feasibility &amp; Review Remarks{' '}
+                              <span className="text-rose-600">(Required if Requesting Changes / Rejecting)</span>
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={reworkRemarks}
+                              onChange={(e) => setReworkRemarks(e.target.value)}
+                              placeholder="Record casting feasibility, wall thickness, stone seat checks, or re-work instructions..."
+                              className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-white"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {detailReq.current_rule?.required === false && (
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={() => handleApprovalDecision('', true)}
+                                className="px-3.5 py-2 rounded-xl border border-neutral-300 bg-white hover:bg-neutral-50 text-neutral-800 font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <SkipForward className="w-3.5 h-3.5" />
+                                <span>Skip Optional Step</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => handleApprovalDecision('REWORK')}
+                              className="px-4 py-2 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Request Changes / Re-work</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => handleApprovalDecision('REJECTED')}
+                              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Reject</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => handleApprovalDecision('APPROVE')}
+                              className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>
+                                {detailReq.current_rule
+                                  ? `Approve Step #${detailReq.current_rule.step_order}`
+                                  : 'Approve Design'}
+                              </span>
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="p-3 rounded-xl bg-white border border-neutral-200 text-neutral-600 flex items-center gap-2">
+                          <Lock className="w-4 h-4 text-neutral-400 shrink-0" />
+                          <span>
+                            Awaiting assigned approver (
+                            <code className="font-mono text-neutral-800">
+                              {detailReq.current_rule?.approver_role_or_user || 'APPROVER'}
+                            </code>
+                            ). Read-only status view for your role ({detailPolicy?.effectiveRole || effectiveRole}).
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {detailReq.feasibility_notes && (
+                    <div className="p-3 rounded-2xl border border-teal-200 bg-teal-50/50 text-xs">
+                      <div className="text-[11px] font-semibold text-teal-900">
+                        Latest Production Feasibility Notes
+                      </div>
+                      <p className="text-neutral-800 mt-1 whitespace-pre-wrap">{detailReq.feasibility_notes}</p>
+                    </div>
+                  )}
+
+                  {/* Raw Costing & Margin Controls: STRICTLY HIDDEN unless explicitly permitted by tenant RBAC */}
+                  {(detailPolicy?.visible?.rawCosting || canViewCostingRbac) && !detailReq.costing_hidden && (
+                    <div className="p-4 rounded-2xl border border-amber-200 bg-white space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-semibold text-neutral-900 text-xs">
+                          Raw Costing &amp; Margin Controls (RBAC Permitted)
+                        </h4>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-900 text-[10px] font-semibold">
+                          Authorized
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[10px] text-neutral-500 mb-1">Raw Cost Estimate</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            disabled={!detailPolicy?.editable?.rawCosting}
+                            value={draftRawCost}
+                            onChange={(e) => setDraftRawCost(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-neutral-50 font-mono disabled:opacity-60"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-neutral-500 mb-1">Target Margin %</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            disabled={!detailPolicy?.editable?.marginControls}
+                            value={draftTargetMargin}
+                            onChange={(e) => setDraftTargetMargin(e.target.value)}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-neutral-50 font-mono disabled:opacity-60"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {detailNpdActions.length > 0 && (
+                    <div className="p-4 rounded-2xl border border-neutral-200 bg-white space-y-2.5">
+                      <h4 className="font-semibold text-neutral-900 flex items-center gap-1.5">
+                        <ClipboardCheck className="w-4 h-4 text-teal-700" />
+                        <span>Approval Matrix Audit Log ({detailNpdActions.length})</span>
+                      </h4>
+                      <div className="divide-y divide-neutral-100">
+                        {detailNpdActions.map((act) => (
+                          <div key={act.id} className="py-2 flex flex-wrap items-start justify-between gap-2 text-[11px]">
+                            <div>
+                              <span className="font-mono font-semibold text-neutral-800">
+                                {act.stage} #{act.step_order}
+                              </span>{' '}
+                              <span
+                                className={`ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                  act.decision === 'APPROVED'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : act.decision === 'REJECTED'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-amber-50 text-amber-800'
+                                }`}
+                              >
+                                {act.decision}
+                              </span>
+                              {act.feasibility_notes && (
+                                <p className="text-neutral-700 mt-1">{act.feasibility_notes}</p>
+                              )}
+                            </div>
+                            <span className="text-neutral-500">
+                              {act.actor_name || act.actor_id} ({act.actor_role})
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}
@@ -2473,6 +3124,166 @@ export const DesignPipelinePanel = ({
             onRefreshParent?.();
           }}
         />
+      )}
+
+      {/* Design Master Approval Matrix Settings Modal */}
+      {matrixModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-neutral-50 rounded-2xl border border-neutral-200 max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 bg-white border-b border-neutral-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-900">Design Master Approval Matrix Settings</h3>
+                <p className="text-[11px] text-neutral-500">
+                  Configure DESIGN &amp; CAD stage chains and Production Manager Feasibility Check
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMatrixModalOpen(false)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              <NpdApprovalMatrixPanel
+                onFeedback={(msg) => {
+                  notify(msg);
+                  loadPipelineData({ manual: true });
+                  if (detailOpen && detailReq?.id) {
+                    openDetailDrawer(detailReq.id, { manual: true });
+                  }
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Image Lightbox Viewer */}
+      <ImageLightboxModal
+        isOpen={lightboxState.open}
+        images={lightboxState.images}
+        initialIndex={lightboxState.initialIndex}
+        title={lightboxState.title}
+        onClose={() => setLightboxState({ open: false, images: [], initialIndex: 0, title: '' })}
+      />
+
+      {/* Hold / Cancel / Resume / Re-open Confirmation Modal */}
+      {statusActionModal.open && statusActionModal.request && (
+        <div className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-neutral-200 max-w-md w-full p-5 space-y-4 text-xs shadow-2xl">
+            <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
+              <h3 className="text-sm font-semibold text-neutral-900">
+                {statusActionModal.action === 'HOLD'
+                  ? 'Put Design on Hold'
+                  : statusActionModal.action === 'CANCEL'
+                  ? 'Cancel Design Request'
+                  : statusActionModal.action === 'RESUME'
+                  ? 'Resume Design from Hold'
+                  : 'Re-open Cancelled Design'}
+              </h3>
+              <button
+                type="button"
+                onClick={() =>
+                  setStatusActionModal((p) => ({ ...p, open: false, error: '' }))
+                }
+                className="p-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleStatusActionSubmit} className="space-y-3">
+              <div className="p-2.5 rounded-xl bg-neutral-50 border border-neutral-200 text-neutral-700">
+                <strong>{statusActionModal.request.npd_request_code || statusActionModal.request.request_no}</strong> —{' '}
+                {statusActionModal.request.title}
+              </div>
+
+              {statusActionModal.error && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700">
+                  {statusActionModal.error}
+                </div>
+              )}
+
+              {(statusActionModal.action === 'HOLD' || statusActionModal.action === 'CANCEL') && (
+                <div>
+                  <label className="block font-medium text-neutral-700 mb-1">Requested By</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {['CLIENT', 'INTERNAL'].map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setStatusActionModal((p) => ({ ...p, requestedBy: opt }))}
+                        className={`py-1.5 px-3 rounded-xl border font-medium cursor-pointer ${
+                          statusActionModal.requestedBy === opt
+                            ? 'bg-amber-50 border-amber-600 text-amber-900'
+                            : 'bg-white border-neutral-200 text-neutral-700'
+                        }`}
+                      >
+                        {opt === 'CLIENT' ? 'Client' : 'Internal'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-medium text-neutral-700 mb-1">
+                  Reason / Remarks{' '}
+                  {['HOLD', 'CANCEL'].includes(statusActionModal.action) && (
+                    <span className="text-rose-600">*</span>
+                  )}
+                </label>
+                <textarea
+                  rows={3}
+                  required={['HOLD', 'CANCEL'].includes(statusActionModal.action)}
+                  value={statusActionModal.reason}
+                  onChange={(e) => setStatusActionModal((p) => ({ ...p, reason: e.target.value }))}
+                  placeholder={
+                    statusActionModal.action === 'HOLD'
+                      ? 'Why is this design being paused?'
+                      : statusActionModal.action === 'CANCEL'
+                      ? 'Reason for cancelling this design request...'
+                      : 'Optional note for resuming / re-opening...'
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50 focus:outline-none focus:border-amber-700"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100">
+                <button
+                  type="button"
+                  onClick={() => setStatusActionModal((p) => ({ ...p, open: false, error: '' }))}
+                  className="px-4 py-2 rounded-xl border border-neutral-200 text-neutral-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={statusActionModal.busy}
+                  className={`px-4 py-2 rounded-xl text-white font-semibold cursor-pointer disabled:opacity-50 ${
+                    statusActionModal.action === 'CANCEL'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : statusActionModal.action === 'HOLD'
+                      ? 'bg-amber-700 hover:bg-amber-800'
+                      : 'bg-emerald-700 hover:bg-emerald-800'
+                  }`}
+                >
+                  {statusActionModal.busy
+                    ? 'Saving...'
+                    : statusActionModal.action === 'HOLD'
+                    ? 'Confirm Hold'
+                    : statusActionModal.action === 'CANCEL'
+                    ? 'Confirm Cancel'
+                    : statusActionModal.action === 'RESUME'
+                    ? 'Resume Design'
+                    : 'Re-open Design'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

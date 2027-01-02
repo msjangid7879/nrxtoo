@@ -145,7 +145,10 @@ export const hasExplicitNpdCostingRbac = (user) => {
     return !Boolean(user.hide_costing);
   }
   if (hideCosting) return false;
-  return Boolean(user.tab_permissions?.production?.flags?.npd_view_raw_costing);
+  return Boolean(
+    user.tab_permissions?.inventory?.flags?.npd_view_raw_costing ||
+      user.tab_permissions?.production?.flags?.npd_view_raw_costing
+  );
 };
 
 /**

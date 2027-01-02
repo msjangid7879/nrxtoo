@@ -259,3 +259,82 @@ export const isCataloguePricingAllowed = (visibilityMode = 'FULL', item = null) 
   if (!item) return true;
   return Number(item.selling_price || 0) > 0;
 };
+
+export const DESIGN_LIFECYCLE_STATUSES = [
+  'IN_PROGRESS',
+  'REWORK',
+  'HOLD',
+  'CANCELLED',
+  'REJECTED',
+  'SKU_BOM_PENDING',
+  'ORDER_PENDING',
+  'DONE',
+];
+
+export const DESIGN_LIFECYCLE_META = {
+  IN_PROGRESS: { key: 'IN_PROGRESS', label: 'In Pipeline' },
+  REWORK: { key: 'REWORK', label: 'Re-work / Changes' },
+  HOLD: { key: 'HOLD', label: 'On Hold' },
+  CANCELLED: { key: 'CANCELLED', label: 'Cancelled' },
+  REJECTED: { key: 'REJECTED', label: 'Rejected' },
+  SKU_BOM_PENDING: { key: 'SKU_BOM_PENDING', label: 'SKU_BOM_PENDING' },
+  ORDER_PENDING: { key: 'ORDER_PENDING', label: 'ORDER_PENDING' },
+  DONE: { key: 'DONE', label: 'DONE' },
+};
+
+/**
+ * Computes auto post-approval lifecycle status across Design Master -> Pipeline:
+ * - Approved without SKU/BOM => SKU_BOM_PENDING
+ * - Approved with SKU/BOM, awaiting Order => ORDER_PENDING
+ * - Approved with SKU/BOM + linked Order => DONE
+ */
+export const computeDesignLifecycleStatus = (row = {}) => {
+  if (!row || typeof row !== 'object') return 'IN_PROGRESS';
+  const curStage = String(row.current_stage || '').trim().toUpperCase();
+  const status = String(row.status || '').trim().toUpperCase();
+  const npdStatus = String(row.npd_status || '').trim().toUpperCase();
+
+  if (status === 'CANCELLED' || npdStatus === 'CANCELLED') {
+    return 'CANCELLED';
+  }
+  if (status === 'HOLD' || npdStatus === 'HOLD') {
+    return 'HOLD';
+  }
+  if (status === 'REJECTED' || npdStatus === 'REJECTED') {
+    return 'REJECTED';
+  }
+  if (curStage === 'APPROVED' || status === 'APPROVED' || npdStatus === 'APPROVED') {
+    const hasOrder = Boolean(row.linked_order_id || row.linked_order_no);
+    if (hasOrder) return 'DONE';
+    const hasSku = Boolean(row.resulting_sku_id || row.resulting_sku);
+    if (hasSku) return 'ORDER_PENDING';
+    return 'SKU_BOM_PENDING';
+  }
+  if (status === 'REWORK' || npdStatus === 'CHANGES_REQUESTED') {
+    return 'REWORK';
+  }
+  return 'IN_PROGRESS';
+};
+
+export const ensureStoneCadStages = (stages = [], includeStone = true) => {
+  const base = Array.isArray(stages) && stages.length > 0 ? [...stages] : ['CAD_DEPT', 'APPROVAL'];
+  if (!includeStone || base.includes('STONE_DEPT')) return base;
+  const cadIdx = base.indexOf('CAD_DEPT');
+  if (cadIdx === -1) return ['STONE_DEPT', ...base];
+  const next = [...base];
+  next.splice(cadIdx, 0, 'STONE_DEPT');
+  return next;
+};
+
+export const computeDesignPipelineStagesWithMatrix = ({
+  request_type = 'NEW_INTERNAL',
+  is_stone_based = false,
+  designRules = [],
+} = {}) => {
+  const base = computeDesignPipelineStages({ request_type, is_stone_based });
+  const hasActiveDesignRules = Array.isArray(designRules) && designRules.some((r) => r && r.is_active !== false);
+  if (hasActiveDesignRules && !base.includes('DESIGNER')) {
+    return ['DESIGNER', ...base];
+  }
+  return base;
+};

@@ -668,6 +668,15 @@ export const MODULE_PERMISSIONS_REGISTRY = [
   {
     key: 'inventory',
     label: 'Shop & Inventory',
+    specialFlags: [
+      {
+        key: 'npd_view_raw_costing',
+        label: 'Can View & Edit Design Master Raw Costing / Margin Controls',
+        description:
+          'When OFF (default), raw costing and margin controls inside Design Master -> Pipeline are hidden across UI and APIs unless explicitly enabled for this account.',
+        defaultValue: false,
+      },
+    ],
     tabs: [
       { key: 'DASHBOARD', label: 'Dashboard' },
       { key: 'Jewellery', label: 'Jewellery' },
@@ -688,19 +697,11 @@ export const MODULE_PERMISSIONS_REGISTRY = [
   {
     key: 'production',
     label: 'Production',
-    specialFlags: [
-      {
-        key: 'npd_view_raw_costing',
-        label: 'Can View & Edit NPD Raw Costing / Margin Controls',
-        description:
-          'When OFF (default), raw costing and margin controls inside /manufacturing/npd are hidden across UI and APIs unless explicitly enabled for this account.',
-        defaultValue: false,
-      },
-    ],
     tabs: [
       { key: 'dashboard', label: 'Dashboard' },
-      { key: 'npd', label: 'Manufacturing & NPD' },
       { key: 'floor', label: 'Jewellery Production' },
+      { key: 'handshake', label: 'Handshake & WIP' },
+      { key: 'location_ledger', label: 'Location Ledger' },
       { key: 'job_status', label: 'Job Status' },
       { key: 'costing', label: 'Costing' },
       { key: 'registers', label: 'Registers' },
@@ -1257,6 +1258,18 @@ export const normalizeMatrixWithRegistry = (rawMatrix, fallbackRole = 'STAFF', f
       if (!srcTab) {
         if (
           mod.key === 'production' &&
+          (t.key === 'handshake' || t.key === 'location_ledger') &&
+          srcMod.tabs?.floor
+        ) {
+          base[mod.key].tabs[t.key] = {
+            read: Boolean(srcMod.tabs.floor.read),
+            create: Boolean(srcMod.tabs.floor.create),
+            update: Boolean(srcMod.tabs.floor.update),
+            delete: Boolean(srcMod.tabs.floor.delete),
+          };
+        }
+        if (
+          mod.key === 'production' &&
           t.key === 'npd' &&
           srcMod.tabs &&
           Object.values(srcMod.tabs).some((entry) => entry && entry.read)
@@ -1461,7 +1474,11 @@ export const checkTabPermission = ({ user, moduleKey, tabKey, action = 'read' })
       ? user.tab_permissions
       : buildRolePresetMatrix(user.role, user.permissions || []);
 
-  const tabEntry = matrix?.[moduleKey]?.tabs?.[tabKey];
+  const tabEntry =
+    matrix?.[moduleKey]?.tabs?.[tabKey] ??
+    (moduleKey === 'production' && (tabKey === 'handshake' || tabKey === 'location_ledger')
+      ? matrix?.production?.tabs?.floor
+      : null);
   if (!tabEntry) return false;
   return Boolean(tabEntry[action]);
 };
@@ -1610,7 +1627,6 @@ export const USER_MASTER_MODULE_TREE = [
     label: 'Production',
     moduleKey: 'production',
     tabs: [
-      { moduleKey: 'production', tabKey: 'npd', label: 'Manufacturing & NPD' },
       { moduleKey: 'production', tabKey: 'floor', label: 'Jewellery Production' },
       { moduleKey: 'production', tabKey: 'job_status', label: 'Job Status Matrix' },
       { moduleKey: 'production', tabKey: 'registers', label: 'Production Registers' },

@@ -59,7 +59,6 @@ export const STATIC_DASHBOARD_SHORTCUTS = [
   { id: 'inventory:METAL_REG', moduleKey: 'inventory', moduleLabel: 'Shop & Inventory', tabKey: 'METAL_REG', label: 'Metal & Comp Register', description: 'Job card metal issue & return ledger', path: '/inventory?tab=METAL_REG', icon: FileSpreadsheet, requiresProduction: true },
 
   // Production
-  { id: 'production:npd', moduleKey: 'production', moduleLabel: 'Production', tabKey: 'npd', label: 'Manufacturing & NPD', description: 'New product requests, versioned media & configurable stage approvals', path: '/manufacturing/npd', icon: Sparkles },
   { id: 'production:floor', moduleKey: 'production', moduleLabel: 'Production', tabKey: 'floor', label: 'Jewellery Production', description: 'Multi-job stage issue & return vouchers across processes', path: '/production?tab=floor', icon: Play, requiresProduction: true },
   { id: 'production:job_status', moduleKey: 'production', moduleLabel: 'Production', tabKey: 'job_status', label: 'Job Status', description: 'Process issue/receipt matrix & stone balances', path: '/production?tab=job_status', icon: Activity, requiresProduction: true },
   { id: 'production:costing', moduleKey: 'production', moduleLabel: 'Production', tabKey: 'costing', label: 'Ready Jewellery Costing', description: 'Costing vouchers, job valuation & automatic Inventory IN', path: '/production?tab=costing', icon: Calculator, requiresProduction: true },
@@ -119,7 +118,6 @@ export const STATIC_DASHBOARD_SHORTCUTS = [
 export const DEFAULT_SHORTCUT_PRIORITY = [
   'inventory:Jewellery',
   'inventory:DESIGN_MASTER',
-  'production:npd',
   'inventory:SALES',
   'production:floor',
   'production:job_status',

@@ -114,7 +114,7 @@ describe('getNpdFieldPolicy(role, stage, status)', () => {
       department: 'Designing',
       hide_costing: false,
       hide_valuation: false,
-      tab_permissions: { production: { flags: { npd_view_raw_costing: true } } },
+      tab_permissions: { inventory: { flags: { npd_view_raw_costing: true } } },
     };
     assert.equal(hasExplicitNpdCostingRbac(costingEnabledDesigner), true);
     const p2 = getNpdFieldPolicy(costingEnabledDesigner, 'DESIGN', 'DRAFT');

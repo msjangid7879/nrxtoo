@@ -19,10 +19,13 @@ export const NotificationBellMenu = () => {
   });
   const [loading, setLoading] = useState(false);
 
-  const loadAlerts = async (silent = true) => {
+  const loadAlerts = async (silent = true, { force = false } = {}) => {
     if (!silent) setLoading(true);
     try {
-      const res = await apiRequest('/fms/workspace-alerts');
+      const res = await apiRequest(
+        '/fms/workspace-alerts',
+        force ? { skipCache: true } : { ttlMs: 15000 }
+      );
       if (res.success) {
         setData({
           notifications: res.notifications || [],
@@ -39,11 +42,19 @@ export const NotificationBellMenu = () => {
   };
 
   useEffect(() => {
+    let active = true;
     loadAlerts(true);
-    const interval = setInterval(() => loadAlerts(true), 30000);
-    const onRefresh = () => loadAlerts(true);
+    const interval = setInterval(() => {
+      if (!active) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadAlerts(true, { force: true });
+    }, 60000);
+    const onRefresh = () => {
+      if (active) loadAlerts(true, { force: true });
+    };
     window.addEventListener(WORKSPACE_ALERTS_REFRESH_EVENT, onRefresh);
     return () => {
+      active = false;
       clearInterval(interval);
       window.removeEventListener(WORKSPACE_ALERTS_REFRESH_EVENT, onRefresh);
     };

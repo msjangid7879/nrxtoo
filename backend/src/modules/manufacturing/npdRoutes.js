@@ -29,14 +29,20 @@ const upload = multer({
 const requireNpdWorkspaceModule = async (req, res, next) => {
   try {
     const modRes = await query(
-      `SELECT is_enabled FROM shop_modules WHERE shop_id = $1 AND module_key = 'production' LIMIT 1`,
+      `SELECT module_key, is_enabled
+       FROM shop_modules
+       WHERE shop_id = $1 AND module_key IN ('inventory', 'production')`,
       [req.shopId]
     );
-    // Allow when production module is enabled (or not explicitly turned off in shop_modules)
-    if (modRes.rowCount > 0 && modRes.rows[0]?.is_enabled === false) {
+    const rows = modRes.rows || [];
+    const invRow = rows.find((r) => r.module_key === 'inventory');
+    const prodRow = rows.find((r) => r.module_key === 'production');
+    const invEnabled = invRow ? invRow.is_enabled !== false : true;
+    const prodEnabled = prodRow ? prodRow.is_enabled !== false : true;
+    if (!invEnabled && !prodEnabled) {
       return res.status(403).json({
         success: false,
-        message: 'Manufacturing & Production module is disabled for this shop.',
+        message: 'Design Master & Production modules are disabled for this shop.',
       });
     }
 
@@ -44,15 +50,15 @@ const requireNpdWorkspaceModule = async (req, res, next) => {
     if (user.role !== 'ADMIN' && user.role !== 'PLATFORM_SUPER_ADMIN') {
       const hasTabMatrix = user.tab_permissions && Object.keys(user.tab_permissions).length > 0;
       const canReadNpd = hasTabMatrix
-        ? checkTabPermission({ user, moduleKey: 'production', tabKey: 'npd', action: 'read' }) ||
-          checkModuleAnyRead({ user, moduleKey: 'production' }) ||
-          checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'read' })
+        ? checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'read' }) ||
+          checkTabPermission({ user, moduleKey: 'production', tabKey: 'npd', action: 'read' }) ||
+          checkModuleAnyRead({ user, moduleKey: 'production' })
         : true;
       if (!canReadNpd) {
         return res.status(403).json({
           success: false,
           code: 'FORBIDDEN_NPD_ACCESS',
-          message: 'Forbidden: Manufacturing & NPD workspace access is not enabled for your role.',
+          message: 'Forbidden: Design Master Pipeline workspace access is not enabled for your role.',
         });
       }
     }
@@ -65,13 +71,13 @@ const requireNpdWorkspaceModule = async (req, res, next) => {
 router.use(authGuard);
 router.use(requireNpdWorkspaceModule);
 
-// Admin RBAC Approval Matrix endpoints
+// Admin RBAC Approval Matrix endpoints (accessible from Admin & Design Master Settings)
 router.get(
   '/approval-matrix',
   requireAnyTabPermission([
     { moduleKey: 'admin', tabKey: 'npd_approval_matrix', action: 'read' },
     { moduleKey: 'admin', tabKey: 'permissions', action: 'read' },
-    { moduleKey: 'production', tabKey: 'npd', action: 'read' },
+    { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'read' },
   ]),
   getApprovalMatrix
 );

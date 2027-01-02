@@ -40,6 +40,7 @@ import chatsRoutes from './modules/chats/chatsRoutes.js';
 import productionRoutes from './modules/production/productionRoutes.js';
 import npdRoutes from './modules/manufacturing/npdRoutes.js';
 import { ensureNpdSchema } from './modules/manufacturing/npdSchema.js';
+import { ensureWorkshopSchema } from './modules/production/workshopSchema.js';
 import ordersRoutes from './modules/orders/ordersRoutes.js';
 import filesRoutes from './modules/files/filesRoutes.js';
 import accountingRoutes from './modules/accounting/accountingRoutes.js';
@@ -162,6 +163,7 @@ app.listen(PORT, async () => {
   ensureCanonicalAccountsSchema()
     .then(() => ensureAllDomainAuditColumns())
     .then(() => ensureNpdSchema())
+    .then(() => ensureWorkshopSchema())
     .catch((err) => console.warn('[Canonical Schema Init Warning]:', err.message));
   backfillAllShopsJewellerySkus().catch((err) =>
     console.warn('[SKU Backfill Warning]:', err.message)

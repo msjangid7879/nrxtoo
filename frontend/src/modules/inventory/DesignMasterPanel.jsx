@@ -180,6 +180,10 @@ export const DesignMasterPanel = ({
     setTimeout(() => setToast(''), 3500);
   };
 
+  const sharesLoadedRef = useRef(false);
+  const clientsLoadedRef = useRef(false);
+  const requestsLoadedRef = useRef(false);
+
   const loadData = useCallback(async ({ manual = false } = {}) => {
     if (dataInFlightRef.current) return;
     if (!manual && Date.now() < cooldownUntilRef.current) {
@@ -191,19 +195,11 @@ export const DesignMasterPanel = ({
     dataInFlightRef.current = true;
     setLoading(true);
     try {
-      const [bomsRes, sharesRes, clientsRes, requestsRes] = await Promise.all([
-        apiRequest('/inventory/sku-boms'),
-        apiRequest('/inventory/catalogue-shares'),
-        apiRequest('/inventory/client-codes').catch(() => ({ success: false, clients: [] })),
-        apiRequest('/inventory/design-requests').catch(() => ({ success: false, requests: [] })),
-      ]);
+      const bomsRes = await apiRequest('/inventory/sku-boms');
       if (bomsRes.success) {
         setDesigns(bomsRes.boms || []);
         setFailedImgUrls(new Set());
       }
-      if (sharesRes.success) setShares(sharesRes.shares || []);
-      if (clientsRes.success) setClientCodes(clientsRes.clients || []);
-      if (requestsRes.success) setDesignRequests(requestsRes.requests || []);
       setLoadError('');
       cooldownUntilRef.current = 0;
     } catch (err) {
@@ -220,6 +216,44 @@ export const DesignMasterPanel = ({
   useEffect(() => {
     loadData({ manual: false });
   }, [loadData]);
+
+  // Lazy-load design-requests only when PIPELINE subtab is active
+  useEffect(() => {
+    if (subTab !== 'PIPELINE' || requestsLoadedRef.current) return;
+    requestsLoadedRef.current = true;
+    apiRequest('/inventory/design-requests')
+      .then((res) => {
+        if (res?.success) setDesignRequests(res.requests || []);
+      })
+      .catch(() => {
+        requestsLoadedRef.current = false;
+      });
+  }, [subTab]);
+
+  // Lazy-load catalogue-shares & cached client-codes only when Share modal opens
+  useEffect(() => {
+    if (!shareModalOpen) return;
+    if (!sharesLoadedRef.current) {
+      sharesLoadedRef.current = true;
+      apiRequest('/inventory/catalogue-shares')
+        .then((res) => {
+          if (res?.success) setShares(res.shares || []);
+        })
+        .catch(() => {
+          sharesLoadedRef.current = false;
+        });
+    }
+    if (!clientsLoadedRef.current) {
+      clientsLoadedRef.current = true;
+      apiRequest('/inventory/client-codes', { ttlMs: 60000 })
+        .then((res) => {
+          if (res?.success) setClientCodes(res.clients || []);
+        })
+        .catch(() => {
+          clientsLoadedRef.current = false;
+        });
+    }
+  }, [shareModalOpen]);
 
   const handleBackfillSync = async () => {
     setSyncing(true);
@@ -593,6 +627,7 @@ export const DesignMasterPanel = ({
         <DesignPipelinePanel
           designs={designs}
           stoneItems={stoneItems}
+          isAdmin={isAdmin}
           canCreate={canCreateBom}
           canEdit={canEditBom}
           canStoneIssue={canStoneIssue}
@@ -1388,8 +1423,8 @@ export const DesignMasterPanel = ({
       {/* Share Filtered Catalogue Modal */}
       {shareModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-neutral-200 max-w-md w-full p-5 space-y-4 text-xs shadow-2xl">
-            <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
+          <div className="bg-white rounded-2xl border border-neutral-200 max-w-4xl w-[92vw] max-h-[85vh] overflow-y-auto p-5 space-y-3.5 text-xs shadow-2xl">
+            <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
               <div className="flex items-center gap-2">
                 <Share2 className="w-4 h-4 text-amber-700" />
                 <h3 className="text-sm font-semibold text-neutral-900">Share Filtered Catalogue</h3>
@@ -1453,181 +1488,191 @@ export const DesignMasterPanel = ({
                 </div>
               </div>
             ) : (
-              <form onSubmit={handleGenerateShare} className="space-y-4">
-                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-900 space-y-1">
+              <form onSubmit={handleGenerateShare} className="space-y-3.5">
+                {/* Top Full-Width Compact Summary Strip */}
+                <div className="px-3.5 py-2.5 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-900 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     Sharing <strong>{shareTargetDesigns.length}</strong>{' '}
                     {filteredSelectedIds.length > 0 ? 'selected' : 'filtered'} public design(s). Private costs and margins are automatically excluded.
                   </div>
                   {excludedPrivateCount > 0 && (
-                    <div className="text-[11px] text-amber-800">
-                      {excludedPrivateCount} private/client-exclusive SKU(s) were automatically omitted from public sharing.
+                    <div className="text-[11px] font-medium text-amber-800">
+                      {excludedPrivateCount} private/client-exclusive SKU(s) omitted from public sharing.
                     </div>
                   )}
                 </div>
 
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1">Catalogue Title</label>
-                  <input
-                    type="text"
-                    required
-                    value={shareForm.title}
-                    onChange={(e) => setShareForm((p) => ({ ...p, title: e.target.value }))}
-                    className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
-                  />
-                </div>
+                {/* Compact 2-Column Body */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  {/* Left Column: Catalogue Title + Access Control + Link Expiry */}
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block font-medium text-neutral-700 mb-1">Catalogue Title</label>
+                      <input
+                        type="text"
+                        required
+                        value={shareForm.title}
+                        onChange={(e) => setShareForm((p) => ({ ...p, title: e.target.value }))}
+                        className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
+                      />
+                    </div>
 
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1.5">Access Control</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShareForm((p) => ({
-                          ...p,
-                          visibilityScope: 'PUBLIC',
-                          clientAccountId: '',
-                          clientId: '',
-                          clientCode: '',
-                        }))
-                      }
-                      className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
-                        shareForm.visibilityScope === 'PUBLIC'
-                          ? 'bg-amber-50 border-amber-600 text-amber-950'
-                          : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
-                      }`}
-                    >
-                      <div className="font-semibold text-xs">Public Link</div>
-                      <div className="text-[10px] opacity-80 mt-0.5">
-                        Open viewing; login required for Bag, Order or Quote.
+                    <div>
+                      <label className="block font-medium text-neutral-700 mb-1.5">Access Control</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShareForm((p) => ({
+                              ...p,
+                              visibilityScope: 'PUBLIC',
+                              clientAccountId: '',
+                              clientId: '',
+                              clientCode: '',
+                            }))
+                          }
+                          className={`p-2 rounded-xl border text-left cursor-pointer transition-colors ${
+                            shareForm.visibilityScope === 'PUBLIC'
+                              ? 'bg-amber-50 border-amber-600 text-amber-950'
+                              : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+                          }`}
+                        >
+                          <div className="font-semibold text-xs">Public Link</div>
+                          <div className="text-[10px] opacity-80 mt-0.5 leading-snug">
+                            Open viewing; login required for Bag, Order or Quote.
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShareForm((p) => ({
+                              ...p,
+                              visibilityScope: 'PRIVATE_CLIENT',
+                            }))
+                          }
+                          className={`p-2 rounded-xl border text-left cursor-pointer transition-colors ${
+                            shareForm.visibilityScope === 'PRIVATE_CLIENT'
+                              ? 'bg-purple-50 border-purple-600 text-purple-950'
+                              : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+                          }`}
+                        >
+                          <div className="font-semibold text-xs">Specific Client (Private)</div>
+                          <div className="text-[10px] opacity-80 mt-0.5 leading-snug">
+                            Requires matching Client Portal sign-in (401/403 enforced).
+                          </div>
+                        </button>
                       </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShareForm((p) => ({
-                          ...p,
-                          visibilityScope: 'PRIVATE_CLIENT',
-                        }))
-                      }
-                      className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
-                        shareForm.visibilityScope === 'PRIVATE_CLIENT'
-                          ? 'bg-purple-50 border-purple-600 text-purple-950'
-                          : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
-                      }`}
-                    >
-                      <div className="font-semibold text-xs">Specific Client (Private)</div>
-                      <div className="text-[10px] opacity-80 mt-0.5">
-                        Requires matching Client Portal sign-in (401/403 enforced).
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-neutral-700 mb-1.5">Link Expiry</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {DURATION_PRESETS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setShareForm((p) => ({ ...p, preset: opt.id }))}
+                            className={`py-1.5 px-3 rounded-xl border text-left font-medium cursor-pointer ${
+                              shareForm.preset === opt.id
+                                ? 'bg-amber-50 border-amber-600 text-amber-900'
+                                : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
                       </div>
-                    </button>
-                  </div>
-                </div>
+                    </div>
 
-                {shareForm.visibilityScope === 'PRIVATE_CLIENT' && (
-                  <div>
-                    <label className="block font-medium text-neutral-700 mb-1">
-                      Select Client (Account Master / Client Code) *
-                    </label>
-                    <select
-                      required
-                      value={shareForm.clientAccountId || shareForm.clientId || ''}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const match = clientCodes.find(
-                          (c) => String(c.account_id || '') === val || String(c.id || c.client_id || '') === val
-                        );
-                        setShareForm((p) => ({
-                          ...p,
-                          clientAccountId: match?.account_id || '',
-                          clientId: match?.id ? String(match.id) : '',
-                          clientCode: match?.client_code || '',
-                        }));
-                      }}
-                      className="w-full px-3 py-2 border border-purple-200 rounded-xl bg-purple-50/40"
-                    >
-                      <option value="">-- Choose Client Account --</option>
-                      {clientCodes.map((c) => {
-                        const valKey = c.account_id || String(c.id || c.client_id);
-                        return (
-                          <option key={valKey} value={valKey}>
-                            {c.client_code} {c.full_name || (c.label && c.label !== c.client_code) ? `— ${c.full_name || c.label}` : ''}
-                          </option>
-                        );
-                      })}
-                    </select>
+                    {shareForm.preset === 'custom' && (
+                      <div>
+                        <label className="block font-medium text-neutral-700 mb-1">Custom Expiry Date &amp; Time *</label>
+                        <input
+                          type="datetime-local"
+                          required
+                          value={shareForm.customExpiresAt}
+                          onChange={(e) => setShareForm((p) => ({ ...p, customExpiresAt: e.target.value }))}
+                          className="w-full px-3 py-1.5 border border-neutral-200 rounded-xl bg-neutral-50"
+                        />
+                      </div>
+                    )}
                   </div>
-                )}
 
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1.5">Shared Catalogue Content Visibility</label>
-                  <div className="space-y-2">
-                    {SHARE_VISIBILITY_MODES.map((mode) => (
+                  {/* Right Column: Content Visibility + Client Selector + Footer Buttons */}
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block font-medium text-neutral-700 mb-1.5">Shared Catalogue Content Visibility</label>
+                      <div className="space-y-1.5">
+                        {SHARE_VISIBILITY_MODES.map((mode) => (
+                          <button
+                            key={mode.key}
+                            type="button"
+                            onClick={() => setShareForm((p) => ({ ...p, visibilityMode: mode.key }))}
+                            className={`w-full px-3 py-2 rounded-xl border text-left cursor-pointer transition-colors ${
+                              shareForm.visibilityMode === mode.key
+                                ? 'bg-amber-50 border-amber-600 text-amber-950'
+                                : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
+                            }`}
+                          >
+                            <div className="font-semibold text-xs">{mode.label}</div>
+                            <div className="text-[11px] opacity-80 mt-0.5 leading-snug">{mode.description}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {shareForm.visibilityScope === 'PRIVATE_CLIENT' && (
+                      <div>
+                        <label className="block font-medium text-neutral-700 mb-1">
+                          Select Client (Account Master / Client Code) *
+                        </label>
+                        <select
+                          required
+                          value={shareForm.clientAccountId || shareForm.clientId || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const match = clientCodes.find(
+                              (c) => String(c.account_id || '') === val || String(c.id || c.client_id || '') === val
+                            );
+                            setShareForm((p) => ({
+                              ...p,
+                              clientAccountId: match?.account_id || '',
+                              clientId: match?.id ? String(match.id) : '',
+                              clientCode: match?.client_code || '',
+                            }));
+                          }}
+                          className="w-full px-3 py-2 border border-purple-200 rounded-xl bg-purple-50/40"
+                        >
+                          <option value="">-- Choose Client Account --</option>
+                          {clientCodes.map((c) => {
+                            const valKey = c.account_id || String(c.id || c.client_id);
+                            return (
+                              <option key={valKey} value={valKey}>
+                                {c.client_code} {c.full_name || (c.label && c.label !== c.client_code) ? `— ${c.full_name || c.label}` : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100">
                       <button
-                        key={mode.key}
                         type="button"
-                        onClick={() => setShareForm((p) => ({ ...p, visibilityMode: mode.key }))}
-                        className={`w-full p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
-                          shareForm.visibilityMode === mode.key
-                            ? 'bg-amber-50 border-amber-600 text-amber-950'
-                            : 'bg-white border-neutral-200 text-neutral-700 hover:bg-neutral-50'
-                        }`}
+                        onClick={() => setShareModalOpen(false)}
+                        className="px-4 py-2 rounded-xl border border-neutral-200 text-neutral-700 cursor-pointer"
                       >
-                        <div className="font-semibold text-xs">{mode.label}</div>
-                        <div className="text-[11px] opacity-80 mt-0.5">{mode.description}</div>
+                        Cancel
                       </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-medium text-neutral-700 mb-1.5">Link Expiry</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {DURATION_PRESETS.map((opt) => (
                       <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setShareForm((p) => ({ ...p, preset: opt.id }))}
-                        className={`py-2 px-3 rounded-xl border text-left font-medium cursor-pointer ${
-                          shareForm.preset === opt.id
-                            ? 'bg-amber-50 border-amber-600 text-amber-900'
-                            : 'bg-white border-neutral-200 text-neutral-700'
-                        }`}
+                        type="submit"
+                        disabled={creatingShare}
+                        className="px-5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer disabled:opacity-50"
                       >
-                        {opt.label}
+                        {creatingShare ? 'Generating...' : 'Generate Expiring URL'}
                       </button>
-                    ))}
+                    </div>
                   </div>
-                </div>
-
-                {shareForm.preset === 'custom' && (
-                  <div>
-                    <label className="block font-medium text-neutral-700 mb-1">Custom Expiry Date &amp; Time *</label>
-                    <input
-                      type="datetime-local"
-                      required
-                      value={shareForm.customExpiresAt}
-                      onChange={(e) => setShareForm((p) => ({ ...p, customExpiresAt: e.target.value }))}
-                      className="w-full px-3 py-2 border border-neutral-200 rounded-xl bg-neutral-50"
-                    />
-                  </div>
-                )}
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShareModalOpen(false)}
-                    className="px-4 py-2 rounded-xl border border-neutral-200 text-neutral-700 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={creatingShare}
-                    className="px-5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-medium cursor-pointer disabled:opacity-50"
-                  >
-                    {creatingShare ? 'Generating...' : 'Generate Expiring URL'}
-                  </button>
                 </div>
               </form>
             )}

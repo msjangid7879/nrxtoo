@@ -18,6 +18,8 @@ export const ensureExtendedOrderTables = async () => {
   await ensureProductionTables();
   await ensureStorefrontCustomerTables();
 
+  await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(36) REFERENCES shops(id) ON DELETE CASCADE`);
+  await query(`UPDATE production_orders SET tenant_id = shop_id WHERE tenant_id IS NULL AND shop_id IS NOT NULL`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS order_seq INTEGER`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS location_vault VARCHAR(80) DEFAULT 'MAIN_VAULT'`);
   await query(`ALTER TABLE production_orders ADD COLUMN IF NOT EXISTS currency VARCHAR(16) DEFAULT 'INR'`);
@@ -62,6 +64,7 @@ export const ensureExtendedOrderTables = async () => {
   await query(`ALTER TABLE production_order_items ADD COLUMN IF NOT EXISTS mould_details JSONB DEFAULT '{}'::jsonb`);
   await query(`ALTER TABLE production_order_items ADD COLUMN IF NOT EXISTS plating_size_details JSONB DEFAULT '{}'::jsonb`);
   await query(`ALTER TABLE production_order_items ADD COLUMN IF NOT EXISTS labour_details JSONB DEFAULT '{}'::jsonb`);
+  await query(`ALTER TABLE production_order_items ADD COLUMN IF NOT EXISTS npd_request_id VARCHAR(36)`);
 
   await query(`CREATE INDEX IF NOT EXISTS idx_prod_orders_shop_date ON production_orders (shop_id, created_at DESC)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_prod_order_items_order ON production_order_items (shop_id, order_id, line_no ASC)`);
@@ -448,14 +451,14 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
     } else {
       const ins = await dbExec(
         `INSERT INTO production_orders (
-           id, shop_id, order_no, order_seq, order_date, del_date, prod_date, order_type,
+           id, shop_id, tenant_id, order_no, order_seq, order_date, del_date, prod_date, order_type,
            client_id, client_code, client_name, location_vault, currency, exchange_rate,
            price_type, associate_name, ref_no, po_no, ship_to, shipping_method, barcode_scan,
            remarks, terms, source_module, catalogue_id, source_catalogue_token, catalogue_title,
            approx_delivery_date, status,
            total_pcs, total_gross_wt, total_net_wt, total_amount, created_by_id, created_by_name
          ) VALUES (
-           $1,$2,$3,$4,COALESCE($5, CURRENT_DATE),$6,$7,$8,
+           $1,$2,$2,$3,$4,COALESCE($5, CURRENT_DATE),$6,$7,$8,
            $9,$10,$11,$12,$13,$14,
            $15,$16,$17,$18,$19,$20,$21,
            $22,$23,$24,$25,$26,$27,
@@ -484,8 +487,35 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
     const retainedIds = new Set();
     const savedItems = [];
 
+    // Resolve npd_request_id for each ordered SKU from BOMs cleanly
+    const skuListForNpd = Array.from(
+      new Set(computed.items.map((x) => String(x?.sku || '').trim().toUpperCase()).filter(Boolean))
+    );
+    const bomNpdBySku = new Map();
+    if (skuListForNpd.length > 0) {
+      const bomNpdRes = await dbExec(
+        `SELECT UPPER(TRIM(b.sku)) AS sku_key,
+                COALESCE(b.npd_request_id, nr.id) AS resolved_npd_id
+         FROM production_sku_boms b
+         LEFT JOIN npd_requests nr
+           ON nr.tenant_id = COALESCE(b.tenant_id, b.shop_id)
+          AND (nr.id = b.npd_request_id OR nr.linked_sku_id = b.id)
+         WHERE b.shop_id = $1 AND UPPER(TRIM(b.sku)) = ANY($2::text[])`,
+        [shopId, skuListForNpd]
+      ).catch(() => ({ rows: [] }));
+      for (const row of bomNpdRes.rows || []) {
+        if (row.sku_key && row.resolved_npd_id) {
+          bomNpdBySku.set(row.sku_key, row.resolved_npd_id);
+        }
+      }
+    }
+
     for (let idx = 0; idx < computed.items.length; idx++) {
       const it = computed.items[idx];
+      const itemNpdRequestId =
+        it.npd_request_id ||
+        bomNpdBySku.get(String(it.sku || '').trim().toUpperCase()) ||
+        null;
       const hasExisting = it.id && existingAssignedMap.has(it.id);
       const itemId = hasExisting ? it.id : crypto.randomUUID();
       const prevAssigned = hasExisting ? existingAssignedMap.get(it.id) : 0;
@@ -505,6 +535,7 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
                labour_amt = $21, net_amt = $22, del_date = $23, order_remarks = $24,
                stone_bom = $25::jsonb, component_bom = $26::jsonb, advance_details = $27::jsonb,
                attachments = $28::jsonb, mould_details = $29::jsonb, plating_size_details = $30::jsonb, labour_details = $31::jsonb,
+               npd_request_id = COALESCE($37, npd_request_id),
                updated_by_id = $35, updated_by_name = $36, updated_at = NOW()
            WHERE id = $32 AND shop_id = $33 AND order_id = $34
            RETURNING *`,
@@ -518,7 +549,7 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
             JSON.stringify(it.advance_details || {}), JSON.stringify(it.attachments || []),
             JSON.stringify(it.mould_details || {}), JSON.stringify(it.plating_size_details || {}),
             JSON.stringify(it.labour_details || {}),
-            itemId, shopId, finalOrderId, actor.id, actor.name,
+            itemId, shopId, finalOrderId, actor.id, actor.name, itemNpdRequestId,
           ]
         );
         savedItems.push(uRes.rows[0]);
@@ -529,12 +560,12 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
              loss_pct, gross_wt, net_wt, fine_wt, comp_wt, stone_wt, pcs, assigned_pcs,
              metal_rate, metal_amt, comp_amt, stone_amt, setting_amt, labour_amt, net_amt,
              del_date, order_remarks, stone_bom, component_bom, advance_details, attachments,
-             mould_details, plating_size_details, labour_details, created_by_id, created_by_name
+             mould_details, plating_size_details, labour_details, npd_request_id, created_by_id, created_by_name
            ) VALUES (
              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
              $12,$13,$14,$15,$16,$17,$18,0,
              $19,$20,$21,$22,$23,$24,$25,
-             $26,$27,$28::jsonb,$29::jsonb,$30::jsonb,$31::jsonb,$32::jsonb,$33::jsonb,$34::jsonb,$35,$36
+             $26,$27,$28::jsonb,$29::jsonb,$30::jsonb,$31::jsonb,$32::jsonb,$33::jsonb,$34::jsonb,$37,$35,$36
            ) RETURNING *`,
           [
             itemId, shopId, finalOrderId, idx + 1, String(it.sku).trim(), String(it.design_no || ''), String(it.item_name || ''),
@@ -545,7 +576,7 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
             JSON.stringify(it.stone_bom || []), JSON.stringify(it.component_bom || []),
             JSON.stringify(it.advance_details || {}), JSON.stringify(it.attachments || []),
             JSON.stringify(it.mould_details || {}), JSON.stringify(it.plating_size_details || {}),
-            JSON.stringify(it.labour_details || {}), actor.id, actor.name,
+            JSON.stringify(it.labour_details || {}), actor.id, actor.name, itemNpdRequestId,
           ]
         );
         savedItems.push(iRes.rows[0]);
@@ -567,6 +598,58 @@ export const saveJewelleryOrder = async ({ shopId, body = {}, orderId = null, us
     }
 
     await client.query('COMMIT');
+
+    // Auto-complete any Design Pipeline / NPD request linked to an ordered SKU -> DONE
+    try {
+      const orderedSkus = Array.from(
+        new Set(savedItems.map((it) => String(it?.sku || '').trim().toUpperCase()).filter(Boolean))
+      );
+      if (orderedSkus.length > 0) {
+        const linkedDrRes = await query(
+          `UPDATE design_requests
+           SET linked_order_id = $1,
+               linked_order_no = $2,
+               lifecycle_status = CASE WHEN current_stage = 'APPROVED' THEN 'DONE' ELSE lifecycle_status END,
+               updated_by_id = $3,
+               updated_by_name = $4,
+               updated_at = NOW()
+           WHERE shop_id = $5
+             AND UPPER(TRIM(COALESCE(resulting_sku, ''))) = ANY($6::text[])
+             AND (linked_order_id IS NULL OR lifecycle_status = 'ORDER_PENDING')
+           RETURNING id, current_stage, rework_count, npd_request_id`,
+          [finalOrderId, finalOrderNo || null, actor.id, actor.name, shopId, orderedSkus]
+        ).catch(() => ({ rowCount: 0, rows: [] }));
+
+        for (const drRow of linkedDrRes.rows || []) {
+          if (drRow.npd_request_id) {
+            await query(
+              `UPDATE npd_requests
+               SET linked_order_id = $1, updated_by_id = $2, updated_by_name = $3, updated_at = NOW()
+               WHERE id = $4 AND tenant_id = $5`,
+              [finalOrderId, actor.id, actor.name, drRow.npd_request_id, shopId]
+            ).catch(() => {});
+          }
+          await query(
+            `INSERT INTO design_request_history (
+               id, shop_id, request_id, action_type, from_stage, to_stage, rework_cycle, remarks,
+               created_by_id, created_by_name, updated_by_id, updated_by_name
+             ) VALUES ($1,$2,$3,'ORDER_CREATED',$4,$4,$5,$6,$7,$8,$7,$8)`,
+            [
+              crypto.randomUUID(),
+              shopId,
+              drRow.id,
+              drRow.current_stage,
+              Number(drRow.rework_count || 0),
+              `Linked Order #${finalOrderNo} created -> Lifecycle DONE`,
+              actor.id,
+              actor.name,
+            ]
+          ).catch(() => {});
+        }
+      }
+    } catch (drHookErr) {
+      console.warn('[saveJewelleryOrder design_requests lifecycle sync]:', drHookErr.message);
+    }
 
     const safeClientTag = resolvedClientCode || (order_type === 'Stock' ? 'STOCK' : 'Client');
     const orderDeepLink =

@@ -864,7 +864,7 @@ export const saveStageVoucher = async (req, res) => {
       await client.query(
         `INSERT INTO job_cards (id, shop_id, flow_run_id, job_card_no, order_no, sku, created_by_id, created_by_name, updated_by_id, updated_by_name)
          VALUES ($1, $2, $3, $4, $5, $6, $7::varchar, $8::varchar, $7::varchar, $8::varchar)
-         ON CONFLICT (shop_id, flow_run_id) DO NOTHING`,
+         ON CONFLICT DO NOTHING`,
         [
           crypto.randomUUID(),
           shopId,

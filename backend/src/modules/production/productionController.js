@@ -15,6 +15,8 @@ import {
 } from '../../utils/masterReferentialGuard.js';
 import { checkLocationScope } from '../../config/modulePermissionsConfig.js';
 import { deriveTargetReadyDate, formatDateIso, getStageDueStatus, normalizeStageSchedule, resolveStageDueDate } from '../../utils/productionScheduleUtils.js';
+import { normalizeLabourMode } from './workshopEngine.js';
+import { createWorkshopJobCardTx } from './workshopController.js';
 
 let productionTablesEnsured = false;
 
@@ -68,6 +70,13 @@ export const ensureProductionTables = async () => {
   await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS metal_loss_rules JSONB DEFAULT '[]'::jsonb`);
   await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS worker_rate_cards JSONB DEFAULT '[]'::jsonb`);
   await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS checklist_items JSONB DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(36)`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS seq_order INTEGER DEFAULT 1`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS allow_metal_issue BOOLEAN DEFAULT TRUE`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS allow_stone_issue BOOLEAN DEFAULT FALSE`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS approval_required BOOLEAN DEFAULT FALSE`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS labour_mode VARCHAR(20) DEFAULT 'PER_PIECE'`);
+  await query(`ALTER TABLE production_processes ADD COLUMN IF NOT EXISTS hod_user_id VARCHAR(36)`);
   await query(`
     CREATE TABLE IF NOT EXISTS production_sku_boms (
       id VARCHAR(36) PRIMARY KEY,
@@ -616,11 +625,17 @@ export const upsertProcess = async (req, res) => {
       name,
       process_group = 'PRODUCTION',
       sequence_order = 1,
+      seq_order,
       allowed_loss_pct = 1.0,
       dust_ratio = 0,
       requires_qc = false,
+      allow_metal_issue = true,
+      allow_stone_issue = false,
+      approval_required,
       default_labour_rate = 0,
       labour_per = 'PCS',
+      labour_mode,
+      hod_user_id = null,
       labour_exp_account = '',
       effective_from = null,
       effective_to = null,
@@ -639,24 +654,43 @@ export const upsertProcess = async (req, res) => {
     const metalJson = JSON.stringify(Array.isArray(metal_loss_rules) ? metal_loss_rules : []);
     const workerJson = JSON.stringify(Array.isArray(worker_rate_cards) ? worker_rate_cards : []);
     const checklistJson = JSON.stringify(Array.isArray(checklist_items) ? checklist_items : []);
+    const resolvedSeq = Number(seq_order ?? sequence_order ?? 1);
+    const resolvedApprovalReq =
+      approval_required !== undefined ? Boolean(approval_required) : Boolean(requires_qc);
+    const resolvedLabourMode = normalizeLabourMode(labour_mode, labour_per);
+    const resolvedLabourPer = String(
+      labour_per ||
+        (resolvedLabourMode === 'NET_WT' ? 'NET_WT' : resolvedLabourMode === 'GROSS_WT' ? 'GROSS_WT' : 'PCS')
+    )
+      .trim()
+      .toUpperCase();
+    const resolvedHodUserId = hod_user_id ? String(hod_user_id).trim() : null;
 
     const saved = await query(
       `INSERT INTO production_processes (
-         id, shop_id, code, name, process_group, sequence_order, allowed_loss_pct, dust_ratio,
-         requires_qc, default_labour_rate, labour_per, labour_exp_account, effective_from, effective_to,
+         id, shop_id, tenant_id, code, name, process_group, sequence_order, seq_order, allowed_loss_pct, dust_ratio,
+         requires_qc, allow_metal_issue, allow_stone_issue, approval_required,
+         default_labour_rate, labour_per, labour_mode, hod_user_id, labour_exp_account, effective_from, effective_to,
          metal_loss_rules, worker_rate_cards, checklist_items, is_active, created_by_id, created_by_name
        )
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16::jsonb,$17::jsonb,$18,$19,$20)
+       VALUES ($1,$2,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21::jsonb,$22::jsonb,$23,$24,$25)
        ON CONFLICT (shop_id, code)
        DO UPDATE SET
+         tenant_id = EXCLUDED.tenant_id,
          name = EXCLUDED.name,
          process_group = EXCLUDED.process_group,
          sequence_order = EXCLUDED.sequence_order,
+         seq_order = EXCLUDED.seq_order,
          allowed_loss_pct = EXCLUDED.allowed_loss_pct,
          dust_ratio = EXCLUDED.dust_ratio,
          requires_qc = EXCLUDED.requires_qc,
+         allow_metal_issue = EXCLUDED.allow_metal_issue,
+         allow_stone_issue = EXCLUDED.allow_stone_issue,
+         approval_required = EXCLUDED.approval_required,
          default_labour_rate = EXCLUDED.default_labour_rate,
          labour_per = EXCLUDED.labour_per,
+         labour_mode = EXCLUDED.labour_mode,
+         hod_user_id = EXCLUDED.hod_user_id,
          labour_exp_account = EXCLUDED.labour_exp_account,
          effective_from = EXCLUDED.effective_from,
          effective_to = EXCLUDED.effective_to,
@@ -674,12 +708,17 @@ export const upsertProcess = async (req, res) => {
         cleanCode,
         String(name).trim(),
         String(process_group || 'PRODUCTION').trim(),
-        Number(sequence_order || 1),
+        resolvedSeq,
         Number(allowed_loss_pct || 0),
         Number(dust_ratio || 0),
-        Boolean(requires_qc),
+        resolvedApprovalReq,
+        allow_metal_issue !== false,
+        Boolean(allow_stone_issue),
+        resolvedApprovalReq,
         Number(default_labour_rate || 0),
-        String(labour_per || 'PCS').trim().toUpperCase(),
+        resolvedLabourPer,
+        resolvedLabourMode,
+        resolvedHodUserId,
         String(labour_exp_account || '').trim(),
         cleanFrom,
         cleanTo,
@@ -752,23 +791,35 @@ export const importProcesses = async (req, res) => {
       const name = String(p?.name || '').trim();
       if (!code || !name) continue;
 
+      const impSeq = Number(p.seq_order ?? p.sequence_order ?? i + 1);
+      const impApproval = p.approval_required !== undefined ? Boolean(p.approval_required) : Boolean(p.requires_qc);
+      const impLabourMode = normalizeLabourMode(p.labour_mode, p.labour_per);
+      const impLabourPer = String(p.labour_per || 'PCS').trim().toUpperCase();
+
       await client.query(
         `INSERT INTO production_processes (
-           id, shop_id, code, name, process_group, sequence_order, allowed_loss_pct, dust_ratio,
-           requires_qc, default_labour_rate, labour_per, labour_exp_account,
+           id, shop_id, tenant_id, code, name, process_group, sequence_order, seq_order, allowed_loss_pct, dust_ratio,
+           requires_qc, allow_metal_issue, allow_stone_issue, approval_required,
+           default_labour_rate, labour_per, labour_mode, labour_exp_account,
            metal_loss_rules, worker_rate_cards, checklist_items, is_active, created_by_id, created_by_name
          )
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::jsonb,$16,$17,$18)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18::jsonb,$19::jsonb,$20,$21,$22)
          ON CONFLICT (shop_id, code)
          DO UPDATE SET
+           tenant_id = EXCLUDED.tenant_id,
            name = EXCLUDED.name,
            process_group = EXCLUDED.process_group,
            sequence_order = EXCLUDED.sequence_order,
+           seq_order = EXCLUDED.seq_order,
            allowed_loss_pct = EXCLUDED.allowed_loss_pct,
            dust_ratio = EXCLUDED.dust_ratio,
            requires_qc = EXCLUDED.requires_qc,
+           allow_metal_issue = EXCLUDED.allow_metal_issue,
+           allow_stone_issue = EXCLUDED.allow_stone_issue,
+           approval_required = EXCLUDED.approval_required,
            default_labour_rate = EXCLUDED.default_labour_rate,
            labour_per = EXCLUDED.labour_per,
+           labour_mode = EXCLUDED.labour_mode,
            labour_exp_account = EXCLUDED.labour_exp_account,
            is_active = EXCLUDED.is_active,
            updated_by_id = EXCLUDED.created_by_id,
@@ -780,12 +831,16 @@ export const importProcesses = async (req, res) => {
           code,
           name,
           String(p.process_group || 'PRODUCTION').trim(),
-          Number(p.sequence_order || i + 1),
+          impSeq,
           Number(p.allowed_loss_pct || 0),
           Number(p.dust_ratio || 0),
-          Boolean(p.requires_qc),
+          impApproval,
+          p.allow_metal_issue !== false,
+          Boolean(p.allow_stone_issue),
+          impApproval,
           Number(p.default_labour_rate || 0),
-          String(p.labour_per || 'PCS').trim().toUpperCase(),
+          impLabourPer,
+          impLabourMode,
           String(p.labour_exp_account || '').trim(),
           JSON.stringify(Array.isArray(p.metal_loss_rules) ? p.metal_loss_rules : []),
           JSON.stringify(Array.isArray(p.worker_rate_cards) ? p.worker_rate_cards : []),
@@ -922,7 +977,7 @@ export const createProductionJob = async (req, res) => {
 
     // Enforce active SKU BOM requirement for the order SKU
     const bomCheck = await client.query(
-      `SELECT id FROM production_sku_boms
+      `SELECT id, npd_request_id FROM production_sku_boms
        WHERE shop_id = $1 AND UPPER(sku) = UPPER($2) AND COALESCE(is_active, true) = true`,
       [shopId, String(oi.sku || '').trim()]
     );
@@ -1008,6 +1063,33 @@ export const createProductionJob = async (req, res) => {
       processDueDates: normSched.processDueDates,
       stageSchedule: normSched.stageSchedule,
       actor,
+    });
+
+    await createWorkshopJobCardTx({
+      dbExec: (sql, params) => client.query(sql, params),
+      tenantId: shopId,
+      actor,
+      orderId: oi.order_id,
+      orderItemId: oi.id,
+      productionJobId: jobId,
+      orderNo: oi.order_no,
+      skuId: bomCheck.rows[0].id,
+      sku: oi.sku,
+      itemName: oi.item_name,
+      npdRequestId: oi.npd_request_id || bomCheck.rows[0].npd_request_id || null,
+      qtyPcs: Number(job_pcs || 1),
+      grossWt: Number(oi.gross_wt || 0),
+      netWt: Number(oi.net_wt || 0),
+      metalType: oi.metal,
+      purityTouch: oi.fineness,
+      clientId: oi.client_id,
+      clientCode: oi.client_code,
+      clientName: oi.client_name,
+      delDate: del_date || oi.del_date,
+      prodDate: prod_date,
+      remarks,
+      requestedJobNo: jobNo,
+      processCodes: normSched.processSequence,
     });
 
     await client.query(

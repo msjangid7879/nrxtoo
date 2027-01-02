@@ -1,8 +1,9 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { PlatformAdminRoute } from './components/PlatformAdminRoute';
+import { RouteErrorBoundary } from './components/RouteErrorBoundary.jsx';
 
 // Public Landing & Product Detail Pages
 import { HomePage } from './modules/public/HomePage';
@@ -16,9 +17,15 @@ import { FamilyPortalPage } from './modules/family/FamilyPortalPage.jsx';
 import { SuperAdminPage } from './modules/superAdmin/SuperAdminPage.jsx';
 import { ChatsModulePage } from './modules/chats/ChatsModulePage.jsx';
 import { ProductionModulePage } from './modules/production/ProductionModulePage.jsx';
-import { NpdListPage } from './modules/manufacturing/NpdListPage.jsx';
-import { NpdWorkspacePage } from './modules/manufacturing/NpdWorkspacePage.jsx';
 import { FilesModulePage } from './modules/files/FilesModulePage.jsx';
+
+const LegacyNpdDetailRedirect = () => {
+  const { id } = useParams();
+  const target = id
+    ? `/inventory?tab=DESIGN_MASTER&subtab=PIPELINE&req=${encodeURIComponent(id)}`
+    : '/inventory?tab=DESIGN_MASTER&subtab=PIPELINE';
+  return <Navigate to={target} replace />;
+};
 
 // Auth Pages
 import { LoginPage } from './modules/auth/LoginPage';
@@ -42,7 +49,8 @@ export const App = () => {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
+        <RouteErrorBoundary>
+          <Routes>
           {/* Public Home / Landing Page */}
           <Route path="/" element={<HomePage />} />
           <Route path="/products" element={<HomePage scrollTo="products" />} />
@@ -200,27 +208,17 @@ export const App = () => {
             }
           />
 
-          {/* Module 9: Manufacturing & NPD */}
+          {/* Legacy Manufacturing & NPD routes redirect to Design Master -> Pipeline */}
           <Route
             path="/manufacturing/npd"
-            element={
-              <ProtectedRoute requiredModule="production">
-                <NpdListPage />
-              </ProtectedRoute>
-            }
+            element={<Navigate to="/inventory?tab=DESIGN_MASTER&subtab=PIPELINE" replace />}
           />
-          <Route
-            path="/manufacturing/npd/:id"
-            element={
-              <ProtectedRoute requiredModule="production">
-                <NpdWorkspacePage />
-              </ProtectedRoute>
-            }
-          />
+          <Route path="/manufacturing/npd/:id" element={<LegacyNpdDetailRedirect />} />
 
           {/* Catch-all redirect to Home */}
           <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+          </Routes>
+        </RouteErrorBoundary>
       </BrowserRouter>
     </AuthProvider>
   );

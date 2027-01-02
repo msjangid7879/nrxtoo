@@ -56,6 +56,9 @@ import { JewelleryProductionPanel } from './JewelleryProductionPanel.jsx';
 import { ProcessMasterPanel } from './ProcessMasterPanel.jsx';
 import { JobStatusPanel } from './JobStatusPanel.jsx';
 import { PndWipRegisterPanel } from './PndWipRegisterPanel.jsx';
+import { WorkshopHandshakePanel } from './WorkshopHandshakePanel.jsx';
+import { WorkshopLocationLedgerPanel } from './WorkshopLocationLedgerPanel.jsx';
+import { CostingDeskPanel } from './CostingDeskPanel.jsx';
 
 export const ProductionModulePage = () => {
   const { user, activeShop, enabledModules, hasPermission } = useAuth();
@@ -91,11 +94,28 @@ export const ProductionModulePage = () => {
     user,
     hasPermission,
   });
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState(() => {
     const raw = searchParams.get('tab');
     const t = raw === 'status' ? 'job_status' : raw === 'jewellery_production' ? 'floor' : raw;
-    if (t && ['dashboard', 'floor', 'job_status', 'costing', 'registers', 'jobs', 'orders', 'bom', 'processes'].includes(t)) {
+    if (
+      t &&
+      [
+        'dashboard',
+        'floor',
+        'handshake',
+        'location_ledger',
+        'job_status',
+        'costing',
+        'registers',
+        'jobs',
+        'orders',
+        'bom',
+        'processes',
+      ].includes(t)
+    ) {
       return t;
     }
     return 'dashboard';
@@ -107,11 +127,26 @@ export const ProductionModulePage = () => {
   useEffect(() => {
     const raw = searchParams.get('tab');
     if (raw === 'npd') {
-      navigate('/manufacturing/npd', { replace: true });
+      navigate('/inventory?tab=DESIGN_MASTER&subtab=PIPELINE', { replace: true });
       return;
     }
     const t = raw === 'status' ? 'job_status' : raw === 'jewellery_production' ? 'floor' : raw;
-    if (t && ['dashboard', 'floor', 'job_status', 'costing', 'registers', 'jobs', 'orders', 'bom', 'processes'].includes(t)) {
+    if (
+      t &&
+      [
+        'dashboard',
+        'floor',
+        'handshake',
+        'location_ledger',
+        'job_status',
+        'costing',
+        'registers',
+        'jobs',
+        'orders',
+        'bom',
+        'processes',
+      ].includes(t)
+    ) {
       setActiveTab(t);
     }
     const skuQ = searchParams.get('sku');
@@ -154,13 +189,19 @@ export const ProductionModulePage = () => {
   const [refineryMsg, setRefineryMsg] = useState('');
   const [inventoryItems, setInventoryItems] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
-  const [search, setSearch] = useState('');
-  const navigate = useNavigate();
   const [editingInlineBom, setEditingInlineBom] = useState(null);
   const [skuBomModal, setSkuBomModal] = useState({ open: false, initialBom: null });
   const [bomRefreshTick, setBomRefreshTick] = useState(0);
   const [tabSyncTick, setTabSyncTick] = useState(0);
   const [eligibleCostingCount, setEligibleCostingCount] = useState(0);
+  const [workshopStats, setWorkshopStats] = useState({
+    pending_accept_count: 0,
+    active_wip_count: 0,
+    costing_pending_count: 0,
+    pending_transfers_count: 0,
+  });
+  const [costingSubView, setCostingSubView] = useState('DESK'); // 'DESK' | 'READY'
+  const [costingDeskJobCardId, setCostingDeskJobCardId] = useState(null);
   const [registerRows, setRegisterRows] = useState([]);
   const [activeProcessCode, setActiveProcessCode] = useState(null);
 
@@ -306,6 +347,14 @@ export const ProductionModulePage = () => {
             })
             .catch(() => {})
         : Promise.resolve(),
+
+      apiRequest('/production/workshop/bootstrap')
+        .then((res) => {
+          if (res?.success && res.stats) {
+            setWorkshopStats(res.stats);
+          }
+        })
+        .catch(() => {}),
     ]);
   };
 
@@ -318,7 +367,6 @@ export const ProductionModulePage = () => {
       loadAll();
       return;
     }
-    loadAll();
     setTabSyncTick((n) => n + 1);
   }, [canAccessProduction, activeTab]);
 
@@ -591,10 +639,6 @@ export const ProductionModulePage = () => {
   };
 
   const handleProductionTabChange = (nextTab) => {
-    if (nextTab === 'npd') {
-      navigate('/manufacturing/npd');
-      return;
-    }
     setActiveTab(nextTab);
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
@@ -732,8 +776,12 @@ export const ProductionModulePage = () => {
   const productionNavItems = MODULE_NAV_CONFIG.production.map((item) => {
     const badges = {
       floor: jobs.length,
+      handshake:
+        Number(workshopStats.pending_accept_count || 0) +
+        Number(workshopStats.active_wip_count || 0),
+      location_ledger: Number(workshopStats.pending_transfers_count || 0),
       job_status: jobs.length,
-      costing: eligibleCostingCount,
+      costing: Math.max(eligibleCostingCount, Number(workshopStats.costing_pending_count || 0)),
       registers: registerRows.length,
       jobs: pendingOrderItems.length,
       orders: orders.length,
@@ -952,6 +1000,32 @@ export const ProductionModulePage = () => {
           </div>
         )}
 
+        {/* TAB 1A-2: WORKSHOP HANDSHAKE & WIP QUEUE */}
+        {activeTab === 'handshake' && (
+          <WorkshopHandshakePanel
+            canCreate={canTab('handshake', 'create') || canTab('floor', 'create') || canCreateJob}
+            canUpdate={canTab('handshake', 'update') || canUpdateFloor}
+            showClientNames={canShowNames}
+            refreshTrigger={bomRefreshTick + tabSyncTick}
+            onWorkshopChanged={loadAll}
+            onOpenCostingDesk={(jcId) => {
+              setCostingDeskJobCardId(jcId);
+              setCostingSubView('DESK');
+              handleProductionTabChange('costing');
+            }}
+          />
+        )}
+
+        {/* TAB 1A-3: LOCATION LEDGER & PURITY STOCK */}
+        {activeTab === 'location_ledger' && (
+          <WorkshopLocationLedgerPanel
+            canCreate={canTab('location_ledger', 'create') || canTab('floor', 'create')}
+            canUpdate={canTab('location_ledger', 'update') || canUpdateFloor}
+            refreshTrigger={bomRefreshTick + tabSyncTick}
+            onWorkshopChanged={loadAll}
+          />
+        )}
+
         {/* TAB 1B: DEDICATED JOB STATUS TAB */}
         {activeTab === 'job_status' && (
           <JobStatusPanel
@@ -983,17 +1057,54 @@ export const ProductionModulePage = () => {
           />
         )}
 
-        {/* TAB 1B-2: READY JEWELLERY COSTING (+ AUTO INVENTORY IN) */}
+        {/* TAB 1B-2: WORKSHOP COSTING DESK + READY JEWELLERY COSTING (+ AUTO INVENTORY IN) */}
         {activeTab === 'costing' && (
-          <ReadyCostingPanel
-            activeShop={activeShop}
-            canRevealNames={canShowNames}
-            canCreate={canTab('costing', 'create')}
-            canUpdate={canTab('costing', 'update')}
-            canDelete={canTab('costing', 'delete')}
-            refreshTrigger={bomRefreshTick + tabSyncTick}
-            onInventoryPosted={loadAll}
-          />
+          <div className="space-y-4">
+            <div className="bg-white border border-neutral-200 rounded-2xl p-2 inline-flex flex-wrap items-center gap-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setCostingSubView('DESK')}
+                className={`px-3.5 py-1.5 rounded-xl font-semibold cursor-pointer ${
+                  costingSubView === 'DESK'
+                    ? 'bg-amber-700 text-white'
+                    : 'text-neutral-600 hover:bg-neutral-50'
+                }`}
+              >
+                Workshop Costing Desk ({workshopStats.costing_pending_count || 0} Pending)
+              </button>
+              <button
+                type="button"
+                onClick={() => setCostingSubView('READY')}
+                className={`px-3.5 py-1.5 rounded-xl font-semibold cursor-pointer ${
+                  costingSubView === 'READY'
+                    ? 'bg-amber-700 text-white'
+                    : 'text-neutral-600 hover:bg-neutral-50'
+                }`}
+              >
+                Ready Jewellery Costing Vouchers ({eligibleCostingCount})
+              </button>
+            </div>
+
+            {costingSubView === 'DESK' ? (
+              <CostingDeskPanel
+                activeShop={activeShop}
+                focusJobCardId={costingDeskJobCardId}
+                canUpdate={canTab('costing', 'update')}
+                refreshTrigger={bomRefreshTick + tabSyncTick}
+                onInventoryPosted={loadAll}
+              />
+            ) : (
+              <ReadyCostingPanel
+                activeShop={activeShop}
+                canRevealNames={canShowNames}
+                canCreate={canTab('costing', 'create')}
+                canUpdate={canTab('costing', 'update')}
+                canDelete={canTab('costing', 'delete')}
+                refreshTrigger={bomRefreshTick + tabSyncTick}
+                onInventoryPosted={loadAll}
+              />
+            )}
+          </div>
         )}
 
         {/* TAB 1C: PRODUCTION REGISTERS (PND / WIP REGISTER + PHOTO STRIP) */}

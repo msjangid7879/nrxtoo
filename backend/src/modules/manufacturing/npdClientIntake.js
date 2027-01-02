@@ -1,6 +1,10 @@
 import crypto from 'crypto';
 import { getClient, query } from '../../database/db.js';
-import { computeDesignPipelineStages, DESIGN_STAGE_META, MAX_REFERENCE_IMAGES } from '../../utils/designPipeline.js';
+import {
+  computeDesignPipelineStagesWithMatrix,
+  DESIGN_STAGE_META,
+  MAX_REFERENCE_IMAGES,
+} from '../../utils/designPipeline.js';
 import { allocateNextNpdRequestCode, ensureNpdSchema } from './npdSchema.js';
 import { sortActiveStageRules } from './npdApprovalEngine.js';
 import { ensureFilesTables, getShopDriverConfig } from '../files/filesController.js';
@@ -289,7 +293,11 @@ export const routeClientPortalDesignToNpdAndPipeline = async ({
 
     if (createDesignPipelineRow) {
       const requestType = baseBom ? 'VARIATION' : 'NEW_CLIENT';
-      const stages = computeDesignPipelineStages({ request_type: requestType, is_stone_based: Boolean(isStoneBased) });
+      const stages = computeDesignPipelineStagesWithMatrix({
+        request_type: requestType,
+        is_stone_based: Boolean(isStoneBased),
+        designRules: sortActiveStageRules(rulesRes.rows || [], 'DESIGN'),
+      });
       const initialStage = stages[0];
 
       const cntRes = await dbExec(`SELECT request_no FROM design_requests WHERE shop_id = $1`, [shopId]);
@@ -306,7 +314,7 @@ export const routeClientPortalDesignToNpdAndPipeline = async ({
            id, shop_id, request_no, title, request_type, base_sku_id, base_sku,
            client_id, client_code, client_name, source_inquiry_id,
            source_channel, npd_request_id, npd_request_code,
-           is_stone_based, workflow_stages, current_stage, status,
+           is_stone_based, workflow_stages, current_stage, status, lifecycle_status,
            category, metal, fineness, color, size, target_gross_wt, target_net_wt,
            design_brief, reference_images, stone_specs,
            created_by_id, created_by_name, updated_by_id, updated_by_name
@@ -314,7 +322,7 @@ export const routeClientPortalDesignToNpdAndPipeline = async ({
            $1,$2,$3,$4,$5,$6,$7,
            $8,$9,$10,$11,
            $12,$13,$14,
-           $15,$16::jsonb,$17,'IN_PROGRESS',
+           $15,$16::jsonb,$17,'IN_PROGRESS','IN_PROGRESS',
            $18,$19,$20,$21,$22,$23,$24,
            $25,$26::jsonb,$27::jsonb,
            $28,$29,$28,$29

@@ -63,15 +63,16 @@ export const ModuleShell = ({
     }
   }, [resolvedModuleKey, user, activeTab, visibleNavItems, onTabChange]);
 
+  const urlTabParam = searchParams.get('tab');
+
   useEffect(() => {
     if (hydratedRef.current || !visibleNavItems.length || !onTabChange) return;
-    const urlTab = searchParams.get('tab');
     hydratedRef.current = true;
-    if (urlTab && urlTab !== activeTab && visibleNavItems.some((item) => item.id === urlTab)) {
-      pendingUrlTabRef.current = urlTab;
-      onTabChange(urlTab);
+    if (urlTabParam && urlTabParam !== activeTab && visibleNavItems.some((item) => item.id === urlTabParam)) {
+      pendingUrlTabRef.current = urlTabParam;
+      onTabChange(urlTabParam);
     }
-  }, [visibleNavItems, activeTab, onTabChange, searchParams]);
+  }, [visibleNavItems, activeTab, onTabChange, urlTabParam]);
 
   useEffect(() => {
     if (!hydratedRef.current || !activeTab) return;
@@ -81,12 +82,12 @@ export const ModuleShell = ({
       }
       return;
     }
-    if (searchParams.get('tab') !== activeTab && visibleNavItems.some((item) => item.id === activeTab)) {
+    if (urlTabParam !== activeTab && visibleNavItems.some((item) => item.id === activeTab)) {
       const next = new URLSearchParams(searchParams);
       next.set('tab', activeTab);
       setSearchParams(next, { replace: true });
     }
-  }, [activeTab, visibleNavItems, searchParams, setSearchParams]);
+  }, [activeTab, visibleNavItems, urlTabParam, setSearchParams]);
 
   const handleTabSelect = (tabId) => {
     pendingUrlTabRef.current = null;

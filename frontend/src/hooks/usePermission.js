@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import {
   checkTabPermission,
@@ -32,102 +33,105 @@ export const usePermission = (moduleKey, tabKey, action = 'read') => {
  */
 export const useModulePermissions = (moduleKey) => {
   const { user, role } = useAuth();
-  const isAdmin = role === 'ADMIN' || role === 'PLATFORM_SUPER_ADMIN';
-  const securityControls = getEffectiveSecurityControls(user);
 
-  const canTab = (tabKey, action = 'read') => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    return checkTabPermission({ user, moduleKey, tabKey, action });
-  };
+  return useMemo(() => {
+    const isAdmin = role === 'ADMIN' || role === 'PLATFORM_SUPER_ADMIN';
+    const securityControls = getEffectiveSecurityControls(user);
 
-  const canAnyTab = (tabKeys = [], action = 'read') => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    return tabKeys.some((tk) => checkTabPermission({ user, moduleKey, tabKey: tk, action }));
-  };
+    const canTab = (tabKey, action = 'read') => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      return checkTabPermission({ user, moduleKey, tabKey, action });
+    };
 
-  const canPrint = (tabKey) => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    return checkTabPrintPermission({ user, moduleKey, tabKey });
-  };
+    const canAnyTab = (tabKeys = [], action = 'read') => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      return tabKeys.some((tk) => checkTabPermission({ user, moduleKey, tabKey: tk, action }));
+    };
 
-  const canReport = (reportKey, action = 'read') => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    return checkReportPermission({ user, reportKey, action });
-  };
+    const canPrint = (tabKey) => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      return checkTabPrintPermission({ user, moduleKey, tabKey });
+    };
 
-  const canExport = (reportKey = null) => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    return checkExportPermission({ user, reportKey });
-  };
+    const canReport = (reportKey, action = 'read') => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      return checkReportPermission({ user, reportKey, action });
+    };
 
-  const canVoucher = (voucherKey, action = 'read') => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    return checkVoucherPermission({ user, voucherKey, action });
-  };
+    const canExport = (reportKey = null) => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      return checkExportPermission({ user, reportKey });
+    };
 
-  const canDepartment = (deptKey, action = 'read') => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    return checkDepartmentPermission({ user, deptKey, action });
-  };
+    const canVoucher = (voucherKey, action = 'read') => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      return checkVoucherPermission({ user, voucherKey, action });
+    };
 
-  const canLocation = (locationCode) => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    return checkLocationScope({ user, location: locationCode });
-  };
+    const canDepartment = (deptKey, action = 'read') => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      return checkDepartmentPermission({ user, deptKey, action });
+    };
 
-  const canModuleRead = () => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    return checkModuleAnyRead({ user, moduleKey });
-  };
+    const canLocation = (locationCode) => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      return checkLocationScope({ user, location: locationCode });
+    };
 
-  const canRevealClientNames = Boolean(user && checkClientNameReveal({ user }));
+    const canModuleRead = () => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      return checkModuleAnyRead({ user, moduleKey });
+    };
 
-  const canMaster = (masterType, action = 'master_read', overrideModuleKey = null) => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    const mk = overrideModuleKey || moduleKey;
-    return checkMasterPermission({ user, moduleKey: mk, masterType, action });
-  };
+    const canRevealClientNames = Boolean(user && checkClientNameReveal({ user }));
 
-  const canAnyMaster = (action = 'master_read', overrideModuleKey = null) => {
-    if (!user) return false;
-    if (isAdmin) return true;
-    const mk = overrideModuleKey || moduleKey;
-    return checkAnyMasterPermission({ user, moduleKey: mk, action });
-  };
+    const canMaster = (masterType, action = 'master_read', overrideModuleKey = null) => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      const mk = overrideModuleKey || moduleKey;
+      return checkMasterPermission({ user, moduleKey: mk, masterType, action });
+    };
 
-  return {
-    isAdmin,
-    canTab,
-    canAnyTab,
-    canPrint,
-    canReport,
-    canExport,
-    canVoucher,
-    canDepartment,
-    canLocation,
-    canModuleRead,
-    canRevealClientNames,
-    canMaster,
-    canAnyMaster,
-    securityControls,
-    hideCosting: Boolean(!isAdmin && securityControls.hide_costing),
-    hideValuation: Boolean(!isAdmin && securityControls.hide_valuation),
-    allowDataExport: Boolean(isAdmin || securityControls.allow_data_export),
-    allowEditDays: securityControls.allow_edit_days,
-    assignedLocations: securityControls.assigned_locations,
-    department: securityControls.department,
-    userGroup: securityControls.user_group,
-  };
+    const canAnyMaster = (action = 'master_read', overrideModuleKey = null) => {
+      if (!user) return false;
+      if (isAdmin) return true;
+      const mk = overrideModuleKey || moduleKey;
+      return checkAnyMasterPermission({ user, moduleKey: mk, action });
+    };
+
+    return {
+      isAdmin,
+      canTab,
+      canAnyTab,
+      canPrint,
+      canReport,
+      canExport,
+      canVoucher,
+      canDepartment,
+      canLocation,
+      canModuleRead,
+      canRevealClientNames,
+      canMaster,
+      canAnyMaster,
+      securityControls,
+      hideCosting: Boolean(!isAdmin && securityControls.hide_costing),
+      hideValuation: Boolean(!isAdmin && securityControls.hide_valuation),
+      allowDataExport: Boolean(isAdmin || securityControls.allow_data_export),
+      allowEditDays: securityControls.allow_edit_days,
+      assignedLocations: securityControls.assigned_locations,
+      department: securityControls.department,
+      userGroup: securityControls.user_group,
+    };
+  }, [user, role, moduleKey]);
 };
 
 export const useMasterPermission = (moduleKey, masterType, action = 'master_read') => {

@@ -6,6 +6,7 @@ import {
   Edit3,
   Layers,
   ListChecks,
+  MapPin,
   Plus,
   Printer,
   RotateCcw,
@@ -33,6 +34,19 @@ const PROCESS_GROUPS = [
 ];
 
 const LABOUR_PER_OPTIONS = ['PCS', 'NET_WT', 'GROSS_WT', 'FINE_WT', 'FIXED', 'HR'];
+const LABOUR_MODE_OPTIONS = [
+  { value: 'PER_PIECE', label: 'PER_PIECE (Per Pcs)', labourPer: 'PCS' },
+  { value: 'GROSS_WT', label: 'GROSS_WT (Gross Weight g)', labourPer: 'GROSS_WT' },
+  { value: 'NET_WT', label: 'NET_WT (Net Metal Weight g)', labourPer: 'NET_WT' },
+];
+const normalizeClientLabourMode = (labourMode, labourPer) => {
+  const m = String(labourMode || '').trim().toUpperCase();
+  if (m === 'PER_PIECE' || m === 'GROSS_WT' || m === 'NET_WT') return m;
+  const lp = String(labourPer || '').trim().toUpperCase();
+  if (lp === 'GROSS_WT' || lp === 'GWT') return 'GROSS_WT';
+  if (lp === 'NET_WT' || lp === 'MWT') return 'NET_WT';
+  return 'PER_PIECE';
+};
 const PROCESS_METAL_OPTIONS = ['Gold', 'Silver', 'Alloy', 'Platinum', 'Others', 'Copper', 'Zinc', 'Tin'];
 const ITEM_CATEGORY_OPTIONS = ['ALL', 'RING', 'PENDANT', 'EARRING', 'BANGLE', 'BRACELET', 'NECKLACE', 'CHAIN', 'SET'];
 
@@ -54,8 +68,13 @@ const buildEmptyProcessForm = (nextSeq = 1) => ({
   default_labour_rate: 0,
   allowed_loss_pct: 1.0,
   labour_per: 'PCS',
+  labour_mode: 'PER_PIECE',
   labour_exp_account: 'Factory / Karigar Labour',
   requires_qc: false,
+  approval_required: false,
+  allow_metal_issue: true,
+  allow_stone_issue: false,
+  hod_user_id: '',
   is_active: true,
   effective_from: '',
   effective_to: '',
@@ -74,8 +93,13 @@ const hydrateProcessForm = (p) => ({
   default_labour_rate: Number(p.default_labour_rate || 0),
   allowed_loss_pct: Number(p.allowed_loss_pct ?? 1.0),
   labour_per: p.labour_per || 'PCS',
+  labour_mode: normalizeClientLabourMode(p.labour_mode, p.labour_per),
   labour_exp_account: p.labour_exp_account || 'Factory / Karigar Labour',
-  requires_qc: Boolean(p.requires_qc),
+  requires_qc: Boolean(p.approval_required ?? p.requires_qc),
+  approval_required: Boolean(p.approval_required ?? p.requires_qc),
+  allow_metal_issue: p.allow_metal_issue !== false,
+  allow_stone_issue: Boolean(p.allow_stone_issue),
+  hod_user_id: p.hod_user_id || '',
   is_active: p.is_active !== false,
   effective_from: p.effective_from ? String(p.effective_from).slice(0, 10) : '',
   effective_to: p.effective_to ? String(p.effective_to).slice(0, 10) : '',
@@ -93,6 +117,7 @@ const hydrateProcessForm = (p) => ({
 export const ProcessMasterPanel = ({
   processes = [],
   workers = [],
+  users = [],
   expenseAccounts = [],
   activeShop = null,
   canCreate = false,
@@ -108,7 +133,84 @@ export const ProcessMasterPanel = ({
   const [selectedId, setSelectedId] = useState(null);
   const [mode, setMode] = useState('VIEW'); // 'VIEW' | 'EDIT' | 'ADD'
   const [form, setForm] = useState(() => buildEmptyProcessForm(processes.length + 1));
-  const [subTab, setSubTab] = useState('METAL_LOSS'); // 'METAL_LOSS' | 'WORKER_RATE' | 'CHECKLIST'
+  const [subTab, setSubTab] = useState('METAL_LOSS'); // 'METAL_LOSS' | 'WORKER_RATE' | 'CHECKLIST' | 'LOCATIONS'
+  const [processLocations, setProcessLocations] = useState([]);
+  const [workshopUsers, setWorkshopUsers] = useState([]);
+  const [newLocForm, setNewLocForm] = useState({ name: '', code: '', hod_user_id: '' });
+  const [savingLoc, setSavingLoc] = useState(false);
+
+  const loadWorkshopLocMeta = async () => {
+    try {
+      const res = await apiRequest('/production/workshop/bootstrap');
+      if (res?.success) {
+        setProcessLocations(res.process_locations || []);
+        setWorkshopUsers(res.users || []);
+      }
+    } catch {
+      // ignore gracefully if workshop bootstrap is restricted
+    }
+  };
+
+  useEffect(() => {
+    loadWorkshopLocMeta();
+  }, []);
+
+  const effectiveUsers = useMemo(
+    () => (Array.isArray(users) && users.length > 0 ? users : workshopUsers),
+    [users, workshopUsers]
+  );
+
+  const selectedProcessLocations = useMemo(
+    () => (processLocations || []).filter((pl) => pl.process_id === form.id),
+    [processLocations, form.id]
+  );
+
+  const handleSaveLocation = async (e) => {
+    e?.preventDefault();
+    if (!form.id || !newLocForm.name.trim()) return;
+    setSavingLoc(true);
+    try {
+      const res = await apiRequest('/production/workshop/process-locations', {
+        method: 'POST',
+        body: JSON.stringify({
+          process_id: form.id,
+          name: newLocForm.name.trim(),
+          code: newLocForm.code.trim(),
+          hod_user_id: newLocForm.hod_user_id || form.hod_user_id || null,
+          is_active: true,
+        }),
+      });
+      if (res?.success) {
+        setNewLocForm({ name: '', code: '', hod_user_id: '' });
+        await loadWorkshopLocMeta();
+        notify(`Saved process location: ${res.location?.name || ''}`);
+      }
+    } catch (err) {
+      notify(err.message || 'Failed to save process location.', 'error');
+    } finally {
+      setSavingLoc(false);
+    }
+  };
+
+  const handleToggleLocationActive = async (loc) => {
+    if (!canUpdate && !canCreate) return;
+    try {
+      await apiRequest(`/production/workshop/process-locations/${loc.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          id: loc.id,
+          process_id: loc.process_id,
+          name: loc.name,
+          code: loc.code || '',
+          hod_user_id: loc.hod_user_id || null,
+          is_active: !loc.is_active,
+        }),
+      });
+      await loadWorkshopLocMeta();
+    } catch (err) {
+      notify(err.message || 'Failed to update location status.', 'error');
+    }
+  };
 
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -736,15 +838,38 @@ export const ProcessMasterPanel = ({
             </div>
 
             <div>
-              <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">Labour Per</label>
+              <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">Labour Mode (Part B)</label>
               <select
                 disabled={!isEditable}
-                value={form.labour_per}
-                onChange={(e) => setForm((p) => ({ ...p, labour_per: e.target.value }))}
+                value={form.labour_mode || 'PER_PIECE'}
+                onChange={(e) => {
+                  const nextMode = e.target.value;
+                  const meta = LABOUR_MODE_OPTIONS.find((o) => o.value === nextMode);
+                  setForm((p) => ({
+                    ...p,
+                    labour_mode: nextMode,
+                    labour_per: meta?.labourPer || p.labour_per,
+                  }));
+                }}
                 className="w-full px-2.5 py-1.5 border border-neutral-200 rounded-lg bg-white disabled:bg-neutral-100"
               >
-                {LABOUR_PER_OPTIONS.map((opt) => (
-                  <option key={opt} value={opt}>{opt}</option>
+                {LABOUR_MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">Department HOD</label>
+              <select
+                disabled={!isEditable}
+                value={form.hod_user_id || ''}
+                onChange={(e) => setForm((p) => ({ ...p, hod_user_id: e.target.value }))}
+                className="w-full px-2.5 py-1.5 border border-neutral-200 rounded-lg bg-white disabled:bg-neutral-100"
+              >
+                <option value="">Any Floor HOD</option>
+                {effectiveUsers.map((u) => (
+                  <option key={u.id} value={u.id}>{u.full_name} ({u.role})</option>
                 ))}
               </select>
             </div>
@@ -794,12 +919,38 @@ export const ProcessMasterPanel = ({
                   <input
                     type="checkbox"
                     disabled={!isEditable}
-                    checked={Boolean(form.requires_qc)}
-                    onChange={(e) => setForm((p) => ({ ...p, requires_qc: e.target.checked }))}
+                    checked={form.allow_metal_issue !== false}
+                    onChange={(e) => setForm((p) => ({ ...p, allow_metal_issue: e.target.checked }))}
                     className="accent-amber-700"
                   />
+                  <span>Allow Metal & Component Issue</span>
+                </label>
+                <label className="inline-flex items-center gap-2 font-medium text-neutral-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!isEditable}
+                    checked={Boolean(form.allow_stone_issue)}
+                    onChange={(e) => setForm((p) => ({ ...p, allow_stone_issue: e.target.checked }))}
+                    className="accent-indigo-700"
+                  />
+                  <span>Allow Stone / Diamond Issue</span>
+                </label>
+                <label className="inline-flex items-center gap-2 font-medium text-neutral-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!isEditable}
+                    checked={Boolean(form.approval_required || form.requires_qc)}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        approval_required: e.target.checked,
+                        requires_qc: e.target.checked,
+                      }))
+                    }
+                    className="accent-sky-700"
+                  />
                   <ShieldCheck className="w-3.5 h-3.5 text-sky-700" />
-                  <span>Requires QC Approval</span>
+                  <span>Approval Required</span>
                 </label>
                 <label className="inline-flex items-center gap-2 font-medium text-neutral-800 cursor-pointer">
                   <input
@@ -816,14 +967,15 @@ export const ProcessMasterPanel = ({
             </div>
           </div>
 
-          {/* 3 Sub-Grids: Metal-Wise Loss | Worker / Rate Card | CheckList */}
+          {/* 4 Sub-Grids: Metal-Wise Loss | Worker / Rate Card | CheckList | Process Locations */}
           <div className="border border-neutral-200 rounded-xl overflow-hidden bg-white">
             <div className="px-3.5 py-2.5 bg-neutral-50 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex bg-white border border-neutral-200 rounded-xl p-0.5 text-[11px] font-medium">
+              <div className="inline-flex flex-wrap bg-white border border-neutral-200 rounded-xl p-0.5 text-[11px] font-medium">
                 {[
                   { id: 'METAL_LOSS', label: 'Metal-Wise Allowed Loss & Variance', icon: Layers, count: form.metal_loss_rules?.length || 0 },
                   { id: 'WORKER_RATE', label: 'Worker / Rate Card', icon: Users, count: form.worker_rate_cards?.length || 0 },
                   { id: 'CHECKLIST', label: 'CheckList', icon: ListChecks, count: form.checklist_items?.length || 0 },
+                  { id: 'LOCATIONS', label: 'Floor Locations', icon: MapPin, count: selectedProcessLocations.length },
                 ].map((t) => (
                   <button
                     key={t.id}
@@ -1302,6 +1454,114 @@ export const ProcessMasterPanel = ({
                     )}
                   </tbody>
                 </table>
+              </div>
+            )}
+
+            {/* Sub-Grid 4: Process Locations */}
+            {subTab === 'LOCATIONS' && (
+              <div className="p-3.5 space-y-3">
+                {!form.id ? (
+                  <div className="py-6 text-center text-xs text-neutral-500">
+                    Save this process first before adding floor locations.
+                  </div>
+                ) : (
+                  <>
+                    {(canCreate || canUpdate) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end bg-neutral-50 border border-neutral-200 rounded-xl p-2.5">
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">Location Name *</label>
+                          <input
+                            type="text"
+                            placeholder={`e.g. ${form.name} Bench 2`}
+                            value={newLocForm.name}
+                            onChange={(e) => setNewLocForm((p) => ({ ...p, name: e.target.value }))}
+                            className="w-full px-2.5 py-1.5 border border-neutral-200 rounded-lg bg-white text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">Code</label>
+                          <input
+                            type="text"
+                            placeholder="LOC-02"
+                            value={newLocForm.code}
+                            onChange={(e) => setNewLocForm((p) => ({ ...p, code: e.target.value.toUpperCase() }))}
+                            className="w-full px-2.5 py-1.5 border border-neutral-200 rounded-lg bg-white font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold uppercase text-neutral-500 mb-1">Location HOD</label>
+                          <select
+                            value={newLocForm.hod_user_id}
+                            onChange={(e) => setNewLocForm((p) => ({ ...p, hod_user_id: e.target.value }))}
+                            className="w-full px-2.5 py-1.5 border border-neutral-200 rounded-lg bg-white text-xs"
+                          >
+                            <option value="">Inherit Process HOD</option>
+                            {effectiveUsers.map((u) => (
+                              <option key={u.id} value={u.id}>{u.full_name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <button
+                            type="button"
+                            disabled={savingLoc || !newLocForm.name.trim()}
+                            onClick={handleSaveLocation}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold text-xs cursor-pointer disabled:opacity-45"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> {savingLoc ? 'Adding...' : 'Add Location'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="overflow-x-auto border border-neutral-200 rounded-xl">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-neutral-50 text-[10px] uppercase text-neutral-500 border-b border-neutral-200">
+                            <th className="py-2 px-3">Location Name</th>
+                            <th className="py-2 px-3">Code</th>
+                            <th className="py-2 px-3">HOD</th>
+                            <th className="py-2 px-3">Status</th>
+                            <th className="py-2 px-3 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-100">
+                          {selectedProcessLocations.length === 0 ? (
+                            <tr>
+                              <td colSpan="5" className="py-5 text-center text-neutral-400">
+                                No process floor locations configured yet.
+                              </td>
+                            </tr>
+                          ) : (
+                            selectedProcessLocations.map((loc) => (
+                              <tr key={loc.id}>
+                                <td className="py-2 px-3 font-medium text-neutral-900">{loc.name}</td>
+                                <td className="py-2 px-3 font-mono text-neutral-600">{loc.code || '—'}</td>
+                                <td className="py-2 px-3 text-neutral-700">{loc.hod_name || 'Process Default'}</td>
+                                <td className="py-2 px-3">
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${loc.is_active ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-neutral-100 text-neutral-500'}`}>
+                                    {loc.is_active ? 'ACTIVE' : 'INACTIVE'}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 text-right">
+                                  {(canUpdate || canCreate) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleLocationActive(loc)}
+                                      className="px-2.5 py-1 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-[11px] font-medium cursor-pointer"
+                                    >
+                                      {loc.is_active ? 'Deactivate' : 'Activate'}
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </div>

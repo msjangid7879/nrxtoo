@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { apiRequest } from '../services/api.js';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { apiRequest, clearApiGetCache, getAuthToken, getPlatformToken } from '../services/api.js';
 import {
   checkTabPermission,
   checkClientNameReveal,
@@ -42,50 +42,92 @@ export const AuthProvider = ({ children }) => {
 
   const [isLoading, setIsLoading] = useState(true);
 
-  // Validate session on mount
+  const logout = useCallback(() => {
+    clearApiGetCache();
+    setToken(null);
+    setUser(null);
+    setActiveShop(null);
+    setRole(null);
+    setEnabledModules([]);
+
+    localStorage.removeItem('nrxtoo_token');
+    localStorage.removeItem('nrxtoo_user');
+    localStorage.removeItem('nrxtoo_shop');
+    localStorage.removeItem('nrxtoo_role');
+    localStorage.removeItem('nrxtoo_modules');
+  }, []);
+
+  const platformLogout = useCallback(() => {
+    clearApiGetCache();
+    setPlatformToken(null);
+    setPlatformUser(null);
+    localStorage.removeItem('nrxtoo_platform_token');
+    localStorage.removeItem('nrxtoo_platform_user');
+  }, []);
+
+  // Validate session on mount (apiRequest deduplicates /auth/me across React StrictMode double-mounts)
   useEffect(() => {
+    let cancelled = false;
+    const bootstrapTimeout = setTimeout(() => {
+      if (!cancelled) {
+        console.warn('Auth bootstrap timed out; releasing loading guard.');
+        setIsLoading(false);
+      }
+    }, 12000);
+
     const verifyAuth = async () => {
-      if (token) {
-        try {
-          const res = await apiRequest('/auth/me');
-          if (res.success) {
-            setUser(res.user);
-            setActiveShop(res.active_shop);
-            setRole(res.role);
-            setEnabledModules(res.enabled_modules || ['inventory']);
-            localStorage.setItem('nrxtoo_user', JSON.stringify(res.user));
-            localStorage.setItem('nrxtoo_shop', JSON.stringify(res.active_shop));
-            localStorage.setItem('nrxtoo_role', res.role);
-            localStorage.setItem('nrxtoo_modules', JSON.stringify(res.enabled_modules));
-          }
-        } catch (err) {
-          console.warn('Session verification failed, logging out:', err);
-          logout();
-        }
-      }
+      try {
+        const initToken = getAuthToken();
+        const initPlatformToken = getPlatformToken();
 
-      if (platformToken) {
-        try {
-          const pRes = await apiRequest('/platform-admin/me', {}, true);
-          if (pRes.success) {
-            setPlatformUser(pRes.platform_user);
-            localStorage.setItem('nrxtoo_platform_user', JSON.stringify(pRes.platform_user));
+        if (initToken) {
+          try {
+            const res = await apiRequest('/auth/me');
+            if (!cancelled && res.success) {
+              setUser(res.user);
+              setActiveShop(res.active_shop);
+              setRole(res.role);
+              setEnabledModules(res.enabled_modules || ['inventory']);
+              localStorage.setItem('nrxtoo_user', JSON.stringify(res.user));
+              localStorage.setItem('nrxtoo_shop', JSON.stringify(res.active_shop));
+              localStorage.setItem('nrxtoo_role', res.role);
+              localStorage.setItem('nrxtoo_modules', JSON.stringify(res.enabled_modules));
+            }
+          } catch (err) {
+            console.warn('Session verification failed, logging out:', err);
+            if (!cancelled) logout();
           }
-        } catch {
-          platformLogout();
         }
-      }
 
-      setIsLoading(false);
+        if (initPlatformToken) {
+          try {
+            const pRes = await apiRequest('/platform-admin/me', {}, true);
+            if (!cancelled && pRes.success) {
+              setPlatformUser(pRes.platform_user);
+              localStorage.setItem('nrxtoo_platform_user', JSON.stringify(pRes.platform_user));
+            }
+          } catch {
+            if (!cancelled) platformLogout();
+          }
+        }
+      } finally {
+        clearTimeout(bootstrapTimeout);
+        if (!cancelled) setIsLoading(false);
+      }
     };
 
     verifyAuth();
-  }, []);
+    return () => {
+      cancelled = true;
+      clearTimeout(bootstrapTimeout);
+    };
+  }, [logout, platformLogout]);
 
   /**
    * Login using unique User ID + Password for everyone
    */
-  const login = async (user_id, password) => {
+  const login = useCallback(async (user_id, password) => {
+    clearApiGetCache();
     setIsLoading(true);
     try {
       const res = await apiRequest('/auth/login', {
@@ -110,12 +152,13 @@ export const AuthProvider = ({ children }) => {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   /**
    * Signup Flow (Only Shop Owner / Admin)
    */
-  const signup = async (signupData) => {
+  const signup = useCallback(async (signupData) => {
+    clearApiGetCache();
     setIsLoading(true);
     try {
       const res = await apiRequest('/auth/signup', {
@@ -140,23 +183,10 @@ export const AuthProvider = ({ children }) => {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
-  const logout = () => {
-    setToken(null);
-    setUser(null);
-    setActiveShop(null);
-    setRole(null);
-    setEnabledModules([]);
-
-    localStorage.removeItem('nrxtoo_token');
-    localStorage.removeItem('nrxtoo_user');
-    localStorage.removeItem('nrxtoo_shop');
-    localStorage.removeItem('nrxtoo_role');
-    localStorage.removeItem('nrxtoo_modules');
-  };
-
-  const platformLogin = async (user_id, password) => {
+  const platformLogin = useCallback(async (user_id, password) => {
+    clearApiGetCache();
     setIsLoading(true);
     try {
       const res = await apiRequest('/platform-admin/login', {
@@ -174,18 +204,11 @@ export const AuthProvider = ({ children }) => {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
-  const platformLogout = () => {
-    setPlatformToken(null);
-    setPlatformUser(null);
-    localStorage.removeItem('nrxtoo_platform_token');
-    localStorage.removeItem('nrxtoo_platform_user');
-  };
-
-  const refreshUserProfile = async () => {
+  const refreshUserProfile = useCallback(async () => {
     try {
-      const res = await apiRequest('/auth/me');
+      const res = await apiRequest('/auth/me', { skipCache: true });
       if (res.success) {
         setUser(res.user);
         setActiveShop(res.active_shop);
@@ -199,62 +222,87 @@ export const AuthProvider = ({ children }) => {
     } catch (err) {
       console.error('Failed to refresh user profile:', err);
     }
-  };
+  }, []);
 
-  const updateActiveShop = (shop) => {
+  const updateActiveShop = useCallback((shop) => {
+    clearApiGetCache();
     setActiveShop(shop);
     localStorage.setItem('nrxtoo_shop', JSON.stringify(shop));
-  };
+  }, []);
 
-  const hasRole = (allowedRoles) => {
+  const hasRole = useCallback((allowedRoles) => {
     if (!role) return false;
     if (role === 'ADMIN' || role === 'PLATFORM_SUPER_ADMIN') return true;
     return allowedRoles.includes(role);
-  };
+  }, [role]);
 
-  const hasPermission = (permission) => {
+  const hasPermission = useCallback((permission) => {
     if (!user) return false;
     if (role === 'ADMIN' || role === 'PLATFORM_SUPER_ADMIN') return true;
     return user.permissions?.includes(permission) || false;
-  };
+  }, [user, role]);
 
-  const isModuleEnabled = (key) => {
+  const isModuleEnabled = useCallback((key) => {
     return enabledModules.includes(key);
-  };
+  }, [enabledModules]);
 
-  const canTabPermission = (moduleKey, tabKey, action = 'read') => {
+  const canTabPermission = useCallback((moduleKey, tabKey, action = 'read') => {
     return checkTabPermission({ user, moduleKey, tabKey, action });
-  };
+  }, [user]);
 
-  const canRevealClientNames = () => {
+  const canRevealClientNames = useCallback(() => {
     return checkClientNameReveal({ user });
-  };
+  }, [user]);
+
+  const contextValue = useMemo(
+    () => ({
+      user,
+      activeShop,
+      role,
+      enabledModules,
+      token,
+      isLoading,
+      platformUser,
+      platformToken,
+      login,
+      signup,
+      logout,
+      platformLogin,
+      platformLogout,
+      refreshUserProfile,
+      updateActiveShop,
+      hasRole,
+      hasPermission,
+      isModuleEnabled,
+      canTabPermission,
+      canRevealClientNames,
+    }),
+    [
+      user,
+      activeShop,
+      role,
+      enabledModules,
+      token,
+      isLoading,
+      platformUser,
+      platformToken,
+      login,
+      signup,
+      logout,
+      platformLogin,
+      platformLogout,
+      refreshUserProfile,
+      updateActiveShop,
+      hasRole,
+      hasPermission,
+      isModuleEnabled,
+      canTabPermission,
+      canRevealClientNames,
+    ]
+  );
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        activeShop,
-        role,
-        enabledModules,
-        token,
-        isLoading,
-        platformUser,
-        platformToken,
-        login,
-        signup,
-        logout,
-        platformLogin,
-        platformLogout,
-        refreshUserProfile,
-        updateActiveShop,
-        hasRole,
-        hasPermission,
-        isModuleEnabled,
-        canTabPermission,
-        canRevealClientNames,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

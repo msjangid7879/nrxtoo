@@ -116,10 +116,7 @@ export const buildDashboardSidebarItems = ({
       .map((t) => ({
         id: t.id,
         label: t.label,
-        path:
-          mod.key === 'production' && t.id === 'npd'
-            ? '/manufacturing/npd'
-            : `${mod.path}?tab=${encodeURIComponent(toTabQueryParam(mod.key, t.id))}`,
+        path: `${mod.path}?tab=${encodeURIComponent(toTabQueryParam(mod.key, t.id))}`,
       }));
 
     if (rawNavTabs.length > 0 && visibleSubTabs.length === 0) {

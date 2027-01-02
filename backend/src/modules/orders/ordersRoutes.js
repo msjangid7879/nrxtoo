@@ -9,6 +9,7 @@ import {
   listOrders,
   updateOrderEndpoint,
 } from './ordersController.js';
+import { openOrderToWorkshop } from '../production/workshopController.js';
 
 const router = Router();
 
@@ -43,6 +44,7 @@ router.get('/bootstrap', requireAnyTabPermission(READ_ORDER_PERMS), requireVouch
 router.get('/', requireAnyTabPermission(READ_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'read'), listOrders);
 router.get('/:id', requireAnyTabPermission(READ_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'read'), getOrderById);
 router.post('/', requireAnyTabPermission(CREATE_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'create'), createOrderEndpoint);
+router.post('/:id/open', requireAnyTabPermission(CREATE_ORDER_PERMS), openOrderToWorkshop);
 router.put('/:id', requireAnyTabPermission(UPDATE_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'update'), updateOrderEndpoint);
 router.delete('/:id', requireAnyTabPermission(DELETE_ORDER_PERMS), requireVoucherPermission('PRODUCTION_ORDER', 'delete'), deleteOrderEndpoint);
 

@@ -10,6 +10,7 @@ import { MAX_JOB_CARD_TEMPLATES_PER_SHOP, normalizeJobCardLayout } from '../../u
 import { checkLocationScope, redactCostingAndValuation } from '../../config/modulePermissionsConfig.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
 import { deriveTargetReadyDate, formatDateIso, normalizeStageSchedule } from '../../utils/productionScheduleUtils.js';
+import { createWorkshopJobCardTx } from './workshopController.js';
 
 let jobDefTablesEnsured = false;
 
@@ -1173,6 +1174,39 @@ export const saveJobDefinitionVoucher = async (req, res) => {
         stageSchedule: normSched.stageSchedule,
         actor,
       });
+
+      const existingJcChk = await dbExec(
+        `SELECT id FROM job_cards WHERE tenant_id = $1 AND job_no = $2 LIMIT 1`,
+        [shopId, jobNo]
+      );
+      if (existingJcChk.rowCount === 0) {
+        await createWorkshopJobCardTx({
+          dbExec,
+          tenantId: shopId,
+          actor,
+          orderId: oi.order_id,
+          orderItemId: oi.id,
+          productionJobId: newJobId,
+          orderNo: oi.order_no,
+          sku: oi.sku,
+          itemName: oi.item_name,
+          npdRequestId: oi.npd_request_id || null,
+          qtyPcs: numPcs,
+          grossWt: Number(r.gross_wt ?? oi.gross_wt ?? 0),
+          netWt: Number(r.net_wt ?? oi.net_wt ?? 0),
+          metalType: oi.metal,
+          purityTouch: oi.fineness,
+          clientId: oi.client_id,
+          clientCode: oi.client_code,
+          clientName: oi.client_name,
+          delDate: resolvedOrderDue,
+          prodDate: formatDateIso(r.prod_date) || null,
+          remarks: String(r.remarks || ''),
+          requestedJobNo: jobNo,
+          processCodes: normSched.processSequence,
+          locationVault: cleanLoc,
+        });
+      }
 
       await dbExec(
         `UPDATE production_order_items SET assigned_pcs = COALESCE(assigned_pcs, 0) + $1 WHERE id = $2 AND shop_id = $3`,

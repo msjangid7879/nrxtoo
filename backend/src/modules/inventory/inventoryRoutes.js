@@ -42,6 +42,8 @@ import {
   assignCadRequest,
   updateCadAssets,
   advanceDesignStage,
+  routeDesignStage,
+  updateDesignHoldCancelStatus,
   decideDesignApproval,
 } from './designRequestsController.js';
 import {
@@ -190,6 +192,8 @@ router.post(
 router.post('/design-requests/:id/cad-assign', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), assignCadRequest);
 router.patch('/design-requests/:id/cad-assets', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), updateCadAssets);
 router.post('/design-requests/:id/advance', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), advanceDesignStage);
+router.post('/design-requests/:id/route-stage', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), routeDesignStage);
+router.post('/design-requests/:id/hold-cancel', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), updateDesignHoldCancelStatus);
 router.post('/design-requests/:id/decision', requireTabPermission('inventory', 'DESIGN_MASTER', 'update'), decideDesignApproval);
 
 // Bidirectional Approval / Memo Workflows (mounted before /:id wildcard)

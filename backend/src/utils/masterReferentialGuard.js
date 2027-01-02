@@ -1084,6 +1084,17 @@ export const checkProcessMasterUsageBreakdown = async ({ shopId, code, name = ''
       [shopId, c]
     )
   );
+  pushCount(
+    'Workshop Job Stage(s)',
+    await safeTableCount(
+      'job_card_stages',
+      `SELECT COUNT(*)::int AS cnt
+       FROM job_card_stages s
+       JOIN production_processes p ON p.id = s.process_id
+       WHERE s.tenant_id = $1 AND UPPER(TRIM(COALESCE(p.code,''))) = UPPER($2)`,
+      [shopId, c]
+    )
+  );
 
   return buildUsageResult({ masterLabel: name || c, code: c, breakdown });
 };
@@ -1280,7 +1291,7 @@ const safeTableRows = async (tableName, sql, params = []) => {
 export const buildBulkProcessUsageMap = async (shopId, processes = []) => {
   if (!shopId || !Array.isArray(processes) || processes.length === 0) return new Map();
 
-  const [stages, jobs, boms, wipRoutes, vouchers] = await Promise.all([
+  const [stages, jobs, boms, wipRoutes, vouchers, workshopStages] = await Promise.all([
     safeTableRows(
       'production_job_stages',
       `SELECT UPPER(TRIM(COALESCE(process_code,''))) AS code, COUNT(*)::int AS cnt FROM production_job_stages WHERE shop_id = $1 GROUP BY 1`,
@@ -1306,6 +1317,14 @@ export const buildBulkProcessUsageMap = async (shopId, processes = []) => {
       `SELECT UPPER(TRIM(COALESCE(process_code,''))) AS code, COUNT(*)::int AS cnt FROM production_stage_vouchers WHERE shop_id = $1 GROUP BY 1`,
       [shopId]
     ),
+    safeTableRows(
+      'job_card_stages',
+      `SELECT UPPER(TRIM(COALESCE(p.code,''))) AS code, COUNT(*)::int AS cnt
+       FROM job_card_stages s
+       JOIN production_processes p ON p.id = s.process_id
+       WHERE s.tenant_id = $1 GROUP BY 1`,
+      [shopId]
+    ),
   ]);
 
   const mapBySource = [
@@ -1314,6 +1333,7 @@ export const buildBulkProcessUsageMap = async (shopId, processes = []) => {
     ['SKU BOM(s)', boms],
     ['WIP Route(s)', wipRoutes],
     ['Stage Voucher(s)', vouchers],
+    ['Workshop Job Stage(s)', workshopStages],
   ];
 
   const out = new Map();

@@ -1,10 +1,13 @@
 import crypto from 'crypto';
-import { query } from '../../database/db.js';
+import { getClient, query } from '../../database/db.js';
 import { ensureAuditColumnsForTables, getAuditActor } from '../../utils/auditTrail.js';
 import { isClientPiiAuthorized, maskClientNameForRole } from '../../utils/clientMasking.js';
 import {
+  computeDesignLifecycleStatus,
   computeDesignPipelineStages,
+  computeDesignPipelineStagesWithMatrix,
   DESIGN_STAGE_META,
+  ensureStoneCadStages,
   getNextDesignStage,
   MAX_REFERENCE_IMAGES,
 } from '../../utils/designPipeline.js';
@@ -12,7 +15,21 @@ import { ensureChatTables } from '../chats/chatsController.js';
 import { emitFmsDomainEvent, ensureFmsAutomationTables } from '../fms/fmsAutomationService.js';
 import { ensureStorefrontCustomerTables } from '../storefront/storefrontCustomerController.js';
 import { ensureSkuBomTables } from './skuBomController.js';
-import { ensureNpdSchema } from '../manufacturing/npdSchema.js';
+import { allocateNextNpdRequestCode, ensureNpdSchema } from '../manufacturing/npdSchema.js';
+import {
+  canUserDecideMatrixStep,
+  evaluateNpdApprovalTransition,
+  resolveSubmitCadState,
+  resolveSubmitDesignState,
+  sortActiveStageRules,
+} from '../manufacturing/npdApprovalEngine.js';
+import {
+  getNpdFieldPolicy,
+  hasExplicitNpdCostingRbac,
+  normalizeNpdRole,
+  redactNpdCostingFields,
+} from '../../utils/npdFieldPolicy.js';
+import { checkTabPermission } from '../../config/modulePermissionsConfig.js';
 import { routeClientPortalDesignToNpdAndPipeline } from '../manufacturing/npdClientIntake.js';
 
 let designRequestsEnsured = false;
@@ -46,14 +63,17 @@ const sendDesignPipelineError = (res, err, logTag, fallbackMessage) => {
     });
   }
   const status = Number(err?.statusCode || 500);
+  const realMessage = String(err?.message || fallbackMessage);
   const safeMessage =
-    isPgDatabaseError(err) || status >= 500
-      ? fallbackMessage
-      : String(err?.message || fallbackMessage);
+    isPgDatabaseError(err) && status >= 500
+      ? `${fallbackMessage}${realMessage ? ` (${realMessage})` : ''}`
+      : realMessage;
   return res.status(status).json({
     success: false,
+    error: realMessage,
     message: safeMessage,
-    code: 'DESIGN_PIPELINE_ERROR',
+    code: pgCode || 'DESIGN_PIPELINE_ERROR',
+    details: err?.detail || err?.hint || realMessage || '',
   });
 };
 
@@ -145,10 +165,25 @@ export const ensureDesignRequestTables = async () => {
       )
     `);
 
-    // Ensure source_channel + npd_request linkage columns exist on design_requests
+    // Ensure source_channel + npd_request linkage + lifecycle columns exist on design_requests
     await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS source_channel VARCHAR(40) DEFAULT 'INTERNAL'`);
     await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS npd_request_id VARCHAR(36)`);
     await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS npd_request_code VARCHAR(40)`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS lifecycle_status VARCHAR(40) DEFAULT 'IN_PROGRESS'`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS linked_order_id VARCHAR(36)`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS linked_order_no VARCHAR(60)`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS feasibility_notes TEXT DEFAULT ''`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS hold_reason TEXT DEFAULT ''`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS cancel_reason TEXT DEFAULT ''`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS status_requested_by VARCHAR(40) DEFAULT ''`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS status_changed_by VARCHAR(180) DEFAULT ''`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMPTZ`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS previous_stage VARCHAR(40)`);
+    await query(`ALTER TABLE design_requests ADD COLUMN IF NOT EXISTS previous_status VARCHAR(40)`);
+    // Ensure no legacy CHECK constraints block HOLD / CANCELLED / new lifecycle statuses
+    await query(`ALTER TABLE design_requests DROP CONSTRAINT IF EXISTS design_requests_status_check`).catch(() => {});
+    await query(`ALTER TABLE design_requests DROP CONSTRAINT IF EXISTS design_requests_lifecycle_status_check`).catch(() => {});
+    await query(`ALTER TABLE design_requests DROP CONSTRAINT IF EXISTS design_requests_current_stage_check`).catch(() => {});
 
     // Idempotent column + null-backfill migration BEFORE creating indexes on audit columns
     for (const tbl of ['design_requests', 'design_request_history']) {
@@ -412,93 +447,220 @@ const dispatchDesignPipelineAlert = async ({
   }
 };
 
-const formatRequestForResponse = (row, includeNames = true) =>
-  maskClientNameForRole(
-    {
-      ...row,
-      client_name: row.client_name || '',
-      target_gross_wt: Number(row.target_gross_wt || 0),
-      target_net_wt: Number(row.target_net_wt || 0),
-      rework_count: Number(row.rework_count || 0),
-      workflow_stages: Array.isArray(row.workflow_stages) ? row.workflow_stages : [],
-      reference_images: Array.isArray(row.reference_images) ? row.reference_images : [],
-      stone_specs: Array.isArray(row.stone_specs) ? row.stone_specs : [],
-      cad_files: Array.isArray(row.cad_files) ? row.cad_files : [],
-      render_images: Array.isArray(row.render_images) ? row.render_images : [],
-    },
-    includeNames
-  );
+const fetchTenantMatrixRules = async (shopId) => {
+  const res = await query(
+    `SELECT * FROM npd_approval_matrix_rules
+     WHERE tenant_id = $1
+     ORDER BY CASE stage WHEN 'DESIGN' THEN 1 WHEN 'CAD' THEN 2 ELSE 3 END, step_order ASC`,
+    [shopId]
+  ).catch(() => ({ rows: [] }));
+  return res.rows || [];
+};
+
+const computeDesignPolicyContext = (user, row = {}, rules = []) => {
+  const npdStatus = String(row.npd_status || '').trim().toUpperCase();
+  const drStage = String(row.current_stage || 'DESIGNER').trim().toUpperCase();
+  const drStatus = String(row.status || 'IN_PROGRESS').trim().toUpperCase();
+
+  let mappedStage = 'DESIGN';
+  let mappedStatus = 'DRAFT';
+
+  if (npdStatus === 'PENDING_DESIGN') {
+    mappedStage = 'DESIGN';
+    mappedStatus = 'PENDING_DESIGN';
+  } else if (npdStatus === 'PENDING_CAD' || drStage === 'APPROVAL') {
+    mappedStage = 'CAD';
+    mappedStatus = 'PENDING_CAD';
+  } else if (drStage === 'APPROVED' || npdStatus === 'APPROVED') {
+    mappedStage = 'COMPLETED';
+    mappedStatus = 'APPROVED';
+  } else if (drStage === 'STONE_DEPT' || npdStatus === 'PENDING_STONE') {
+    mappedStage = 'STONE';
+    mappedStatus = 'PENDING_STONE';
+  } else if (drStage === 'CAD_DEPT') {
+    mappedStage = 'CAD';
+    mappedStatus = drStatus === 'REWORK' || npdStatus === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'CAD_IN_PROGRESS';
+  } else {
+    mappedStage = 'DESIGN';
+    mappedStatus = drStatus === 'REWORK' || npdStatus === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'DRAFT';
+  }
+
+  const activeStageRules = sortActiveStageRules(rules, mappedStage === 'DESIGN' ? 'DESIGN' : 'CAD');
+  const stepOrder = row.npd_current_step_order ?? row.current_step_order ?? (activeStageRules[0]?.step_order || null);
+  const currentRule =
+    stepOrder !== null && stepOrder !== undefined
+      ? activeStageRules.find((r) => Number(r.step_order) === Number(stepOrder)) || null
+      : null;
+
+  let canDecide = false;
+  if (mappedStatus === 'PENDING_DESIGN' || mappedStatus === 'PENDING_CAD') {
+    if (currentRule) {
+      canDecide = canUserDecideMatrixStep(user, currentRule, { allowAdminOverride: true });
+    } else if (drStage === 'APPROVAL') {
+      canDecide =
+        user?.role === 'ADMIN' ||
+        user?.role === 'PLATFORM_SUPER_ADMIN' ||
+        checkTabPermission({ user, moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'update' });
+    }
+  }
+
+  const canViewCosting = hasExplicitNpdCostingRbac(user);
+  const policy = getNpdFieldPolicy(user, mappedStage, mappedStatus, {
+    isAssignedApprover: canDecide,
+    canViewCosting,
+    canEditCosting: canViewCosting && (user?.role === 'ADMIN' || user?.role === 'PLATFORM_SUPER_ADMIN'),
+    cadFlowMode: row.is_stone_based ? 'STONE_FIRST' : 'CAD_FIRST',
+    currentStepRequired: currentRule ? currentRule.required !== false : true,
+  });
+
+  return {
+    policy,
+    currentRule,
+    canActOnCurrentStep: canDecide,
+    activeStageRules,
+  };
+};
+
+const formatRequestForResponse = (row, includeNames = true, userOrPolicy = null) => {
+  const enriched = {
+    ...row,
+    client_name: row.client_name || '',
+    target_gross_wt: Number(row.target_gross_wt || 0),
+    target_net_wt: Number(row.target_net_wt || 0),
+    rework_count: Number(row.rework_count || 0),
+    workflow_stages: Array.isArray(row.workflow_stages) ? row.workflow_stages : [],
+    reference_images: Array.isArray(row.reference_images) ? row.reference_images : [],
+    stone_specs: Array.isArray(row.stone_specs) ? row.stone_specs : [],
+    cad_files: Array.isArray(row.cad_files) ? row.cad_files : [],
+    render_images: Array.isArray(row.render_images) ? row.render_images : [],
+    feasibility_notes: row.feasibility_notes || row.npd_feasibility_notes || '',
+  };
+  enriched.lifecycle_status = computeDesignLifecycleStatus(enriched);
+  const masked = maskClientNameForRole(enriched, includeNames);
+  return userOrPolicy ? redactNpdCostingFields(masked, userOrPolicy) : masked;
+};
 
 export const listDesignRequests = async (req, res) => {
   try {
+    if (!req.shopId) {
+      return res.json({
+        success: true,
+        requests: [],
+        can_view_names: false,
+        approval_matrix: { design_rules: [], cad_rules: [] },
+      });
+    }
     await ensureDesignRequestTables();
     const canSeeNames = isClientPiiAuthorized(req.user);
-    const { stage = 'ALL', request_type = 'ALL', q = '' } = req.query || {};
+    const { stage = 'ALL', request_type = 'ALL', lifecycle = 'ALL', q = '' } = req.query || {};
 
-    const rowsRes = await query(
-      `SELECT dr.*,
-              sc.client_code AS joined_client_code,
-              sc.account_name AS joined_client_name,
-              npd.request_code AS joined_npd_code,
-              npd.status AS npd_status,
-              npd.current_stage AS npd_stage,
-              npd.source_type AS npd_source_type
-       FROM design_requests dr
-       LEFT JOIN shop_accounts sc
-         ON sc.client_id = dr.client_id AND sc.shop_id = dr.shop_id
-       LEFT JOIN npd_requests npd
-         ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
-       WHERE dr.shop_id = $1
-       ORDER BY COALESCE(dr.updated_at, dr.created_at) DESC, dr.created_at DESC`,
-      [req.shopId]
-    );
-
-    const unlinkedNpdRes = await query(
-      `SELECT n.*,
-              sc.client_id AS joined_client_id,
-              sc.client_code AS joined_client_code,
-              sc.account_name AS joined_client_name,
-              COALESCE(
-                (SELECT jsonb_agg(rm.file_url ORDER BY rm.version_no ASC)
-                 FROM npd_request_media rm
-                 WHERE rm.request_id = n.id AND rm.kind = 'REFERENCE'),
-                '[]'::jsonb
-              ) AS ref_urls,
-              COALESCE(
-                (SELECT jsonb_agg(rm.file_url ORDER BY rm.version_no ASC)
-                 FROM npd_request_media rm
-                 WHERE rm.request_id = n.id AND rm.kind = 'RENDER'),
-                '[]'::jsonb
-              ) AS render_urls
-       FROM npd_requests n
-       LEFT JOIN shop_accounts sc
-         ON sc.shop_id = n.tenant_id
-        AND n.client_code <> ''
-        AND UPPER(COALESCE(sc.client_code, '')) = UPPER(n.client_code)
-       WHERE n.tenant_id = $1
-         AND NOT EXISTS (
-           SELECT 1 FROM design_requests dr
-           WHERE dr.shop_id = n.tenant_id AND dr.npd_request_id = n.id
-         )
-       ORDER BY n.created_at DESC`,
-      [req.shopId]
-    ).catch(() => ({ rows: [] }));
+    const [rowsRes, unlinkedNpdRes, rules] = await Promise.all([
+      query(
+        `SELECT dr.*,
+                sc.client_code AS joined_client_code,
+                sc.account_name AS joined_client_name,
+                npd.request_code AS joined_npd_code,
+                npd.status AS npd_status,
+                npd.current_stage AS npd_stage,
+                npd.current_step_order AS npd_current_step_order,
+                npd.cad_flow_mode AS npd_cad_flow_mode,
+                npd.feasibility_notes AS npd_feasibility_notes,
+                npd.raw_cost_estimate AS raw_cost_estimate,
+                npd.target_margin_pct AS target_margin_pct,
+                npd.source_type AS npd_source_type,
+                COALESCE(dr.linked_order_id::text, npd.linked_order_id::text, ord_match.id::text) AS resolved_order_id,
+                COALESCE(NULLIF(dr.linked_order_no::text, ''), ord_match.order_no::text) AS resolved_order_no
+         FROM design_requests dr
+         LEFT JOIN shop_accounts sc
+           ON sc.client_id = dr.client_id AND sc.shop_id = dr.shop_id
+         LEFT JOIN npd_requests npd
+           ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
+         LEFT JOIN LATERAL (
+           SELECT po.id, po.order_no
+           FROM production_orders po
+           JOIN production_order_items poi ON poi.order_id = po.id AND poi.shop_id = po.shop_id
+           WHERE po.shop_id = dr.shop_id
+             AND COALESCE(dr.resulting_sku, '') <> ''
+             AND UPPER(TRIM(poi.sku)) = UPPER(TRIM(dr.resulting_sku))
+           ORDER BY po.created_at DESC
+           LIMIT 1
+         ) ord_match ON TRUE
+         WHERE dr.shop_id = $1
+         ORDER BY COALESCE(dr.updated_at, dr.created_at) DESC, dr.created_at DESC`,
+        [req.shopId]
+      ).catch((qErr) => {
+        console.warn('[listDesignRequests primary query fallback]:', qErr.message);
+        return query(
+          `SELECT dr.* FROM design_requests dr WHERE dr.shop_id = $1 ORDER BY COALESCE(dr.updated_at, dr.created_at) DESC`,
+          [req.shopId]
+        );
+      }),
+      query(
+        `SELECT n.*,
+                sc.client_id AS joined_client_id,
+                sc.client_code AS joined_client_code,
+                sc.account_name AS joined_client_name,
+                po.order_no AS resolved_order_no,
+                s.sku AS resolved_sku_code,
+                COALESCE(
+                  (SELECT jsonb_agg(rm.file_url ORDER BY rm.version_no ASC)
+                   FROM npd_request_media rm
+                   WHERE rm.request_id = n.id AND rm.kind = 'REFERENCE'),
+                  '[]'::jsonb
+                ) AS ref_urls,
+                COALESCE(
+                  (SELECT jsonb_agg(rm.file_url ORDER BY rm.version_no ASC)
+                   FROM npd_request_media rm
+                   WHERE rm.request_id = n.id AND rm.kind = 'RENDER'),
+                  '[]'::jsonb
+                ) AS render_urls
+         FROM npd_requests n
+         LEFT JOIN shop_accounts sc
+           ON sc.shop_id = n.tenant_id
+          AND n.client_code <> ''
+          AND UPPER(COALESCE(sc.client_code, '')) = UPPER(n.client_code)
+         LEFT JOIN production_orders po
+           ON po.id = n.linked_order_id AND po.shop_id = n.tenant_id
+         LEFT JOIN production_sku_boms s
+           ON s.id = n.linked_sku_id AND s.shop_id = n.tenant_id
+         WHERE n.tenant_id = $1
+           AND NOT EXISTS (
+             SELECT 1 FROM design_requests dr
+             WHERE dr.shop_id = n.tenant_id AND dr.npd_request_id = n.id
+           )
+         ORDER BY n.created_at DESC`,
+        [req.shopId]
+      ).catch(() => ({ rows: [] })),
+      fetchTenantMatrixRules(req.shopId),
+    ]);
 
     const search = String(q || '').trim().toLowerCase();
-    const fromDesignRequests = (rowsRes.rows || []).map((r) =>
-      formatRequestForResponse(
+    const fromDesignRequests = (rowsRes.rows || []).map((r) => {
+      const merged = {
+        ...r,
+        client_code: r.joined_client_code || r.client_code || null,
+        client_name: r.joined_client_name || r.client_name || null,
+        npd_request_code: r.joined_npd_code || r.npd_request_code || null,
+        linked_order_id: r.resolved_order_id || r.linked_order_id || null,
+        linked_order_no: r.resolved_order_no || r.linked_order_no || null,
+        source_channel:
+          r.source_channel ||
+          (r.npd_source_type === 'CLIENT' || r.source_inquiry_id ? 'CLIENT_PORTAL' : 'INTERNAL'),
+      };
+      const { policy, currentRule, canActOnCurrentStep } = computeDesignPolicyContext(req.user, merged, rules);
+      return formatRequestForResponse(
         {
-          ...r,
-          client_code: r.joined_client_code || r.client_code || null,
-          client_name: r.joined_client_name || r.client_name || null,
-          npd_request_code: r.joined_npd_code || r.npd_request_code || null,
-          source_channel:
-            r.source_channel ||
-            (r.npd_source_type === 'CLIENT' || r.source_inquiry_id ? 'CLIENT_PORTAL' : 'INTERNAL'),
+          ...merged,
+          current_step_name: currentRule?.step_name || '',
+          current_step_type: currentRule?.step_type || '',
+          current_approver_target: currentRule?.approver_role_or_user || '',
+          can_act_on_current_step: canActOnCurrentStep,
+          policy,
         },
-        canSeeNames
-      )
-    );
+        canSeeNames,
+        policy
+      );
+    });
 
     const fromUnlinkedNpd = (unlinkedNpdRes.rows || []).map((n) => {
       const stageMapped =
@@ -511,52 +673,71 @@ export const listDesignRequests = async (req, res) => {
             : n.current_stage === 'STONE'
               ? 'STONE_DEPT'
               : 'DESIGNER';
+      const merged = {
+        id: n.id,
+        shop_id: n.tenant_id,
+        request_no: n.request_code,
+        npd_request_id: n.id,
+        npd_request_code: n.request_code,
+        npd_status: n.status,
+        npd_stage: n.current_stage,
+        npd_current_step_order: n.current_step_order,
+        npd_cad_flow_mode: n.cad_flow_mode,
+        npd_feasibility_notes: n.feasibility_notes,
+        npd_source_type: n.source_type,
+        source_channel: n.source_type === 'CLIENT' ? 'CLIENT_PORTAL' : 'INTERNAL',
+        title: n.title,
+        request_type: n.source_type === 'CLIENT' ? 'NEW_CLIENT' : 'NEW_INTERNAL',
+        base_sku_id: n.linked_sku_id || null,
+        base_sku: null,
+        resulting_sku_id: n.linked_sku_id || null,
+        resulting_sku: n.resolved_sku_code || null,
+        linked_order_id: n.linked_order_id || null,
+        linked_order_no: n.resolved_order_no || null,
+        client_id: n.joined_client_id || null,
+        client_code: n.joined_client_code || n.client_code || null,
+        client_name: n.joined_client_name || n.created_by_name || n.client_code || null,
+        is_stone_based: n.cad_flow_mode === 'STONE_FIRST',
+        workflow_stages:
+          n.cad_flow_mode === 'STONE_FIRST'
+            ? ['DESIGNER', 'STONE_DEPT', 'CAD_DEPT', 'APPROVAL']
+            : ['DESIGNER', 'CAD_DEPT', 'APPROVAL'],
+        current_stage: stageMapped,
+        status: n.status === 'CHANGES_REQUESTED' ? 'REWORK' : n.status,
+        category: n.category || 'Jewellery',
+        metal: n.metal_type || 'Gold',
+        fineness: n.purity || '22K (916)',
+        color: 'Yellow',
+        size: '',
+        target_gross_wt: 0,
+        target_net_wt: 0,
+        design_brief: n.description || n.design_notes || '',
+        reference_images: Array.isArray(n.ref_urls) ? n.ref_urls : [],
+        render_images: Array.isArray(n.render_urls) ? n.render_urls : [],
+        stone_specs: [],
+        cad_files: [],
+        rework_count: 0,
+        raw_cost_estimate: n.raw_cost_estimate,
+        target_margin_pct: n.target_margin_pct,
+        created_by_id: n.created_by_id,
+        created_by_name: n.created_by_name,
+        created_at: n.created_at,
+        updated_by_id: n.updated_by_id,
+        updated_by_name: n.updated_by_name,
+        updated_at: n.updated_at,
+      };
+      const { policy, currentRule, canActOnCurrentStep } = computeDesignPolicyContext(req.user, merged, rules);
       return formatRequestForResponse(
         {
-          id: n.id,
-          shop_id: n.tenant_id,
-          request_no: n.request_code,
-          npd_request_id: n.id,
-          npd_request_code: n.request_code,
-          npd_status: n.status,
-          npd_stage: n.current_stage,
-          npd_source_type: n.source_type,
-          source_channel: n.source_type === 'CLIENT' ? 'CLIENT_PORTAL' : 'INTERNAL',
-          title: n.title,
-          request_type: n.source_type === 'CLIENT' ? 'NEW_CLIENT' : 'NEW_INTERNAL',
-          base_sku_id: n.linked_sku_id || null,
-          base_sku: null,
-          client_id: n.joined_client_id || null,
-          client_code: n.joined_client_code || n.client_code || null,
-          client_name: n.joined_client_name || n.created_by_name || n.client_code || null,
-          is_stone_based: n.cad_flow_mode === 'STONE_FIRST',
-          workflow_stages:
-            n.cad_flow_mode === 'STONE_FIRST'
-              ? ['DESIGNER', 'STONE_DEPT', 'CAD_DEPT', 'APPROVAL']
-              : ['DESIGNER', 'CAD_DEPT', 'APPROVAL'],
-          current_stage: stageMapped,
-          status: n.status === 'CHANGES_REQUESTED' ? 'REWORK' : n.status,
-          category: n.category || 'Jewellery',
-          metal: n.metal_type || 'Gold',
-          fineness: n.purity || '22K (916)',
-          color: 'Yellow',
-          size: '',
-          target_gross_wt: 0,
-          target_net_wt: 0,
-          design_brief: n.description || n.design_notes || '',
-          reference_images: Array.isArray(n.ref_urls) ? n.ref_urls : [],
-          render_images: Array.isArray(n.render_urls) ? n.render_urls : [],
-          stone_specs: [],
-          cad_files: [],
-          rework_count: 0,
-          created_by_id: n.created_by_id,
-          created_by_name: n.created_by_name,
-          created_at: n.created_at,
-          updated_by_id: n.updated_by_id,
-          updated_by_name: n.updated_by_name,
-          updated_at: n.updated_at,
+          ...merged,
+          current_step_name: currentRule?.step_name || '',
+          current_step_type: currentRule?.step_type || '',
+          current_approver_target: currentRule?.approver_role_or_user || '',
+          can_act_on_current_step: canActOnCurrentStep,
+          policy,
         },
-        canSeeNames
+        canSeeNames,
+        policy
       );
     });
 
@@ -565,10 +746,17 @@ export const listDesignRequests = async (req, res) => {
       .filter((r) => {
         if (stage && stage !== 'ALL') {
           if (stage === 'REWORK') {
-            if (r.status !== 'REWORK') return false;
+            if (r.status !== 'REWORK' && r.lifecycle_status !== 'REWORK') return false;
+          } else if (
+            ['SKU_BOM_PENDING', 'ORDER_PENDING', 'DONE', 'HOLD', 'CANCELLED'].includes(stage)
+          ) {
+            if (r.lifecycle_status !== stage) return false;
           } else if (r.current_stage !== stage) {
             return false;
           }
+        }
+        if (lifecycle && lifecycle !== 'ALL' && r.lifecycle_status !== lifecycle) {
+          return false;
         }
         if (request_type && request_type !== 'ALL' && r.request_type !== request_type) {
           return false;
@@ -593,7 +781,15 @@ export const listDesignRequests = async (req, res) => {
         return true;
       });
 
-    res.json({ success: true, requests, can_view_names: canSeeNames });
+    res.json({
+      success: true,
+      requests,
+      can_view_names: canSeeNames,
+      approval_matrix: {
+        design_rules: rules.filter((r) => r.stage === 'DESIGN'),
+        cad_rules: rules.filter((r) => r.stage === 'CAD'),
+      },
+    });
   } catch (err) {
     return sendDesignPipelineError(
       res,
@@ -637,22 +833,43 @@ export const getDesignRequestDetail = async (req, res) => {
     const canSeeNames = isClientPiiAuthorized(req.user);
     const { id } = req.params;
 
-    const reqRes = await query(
-      `SELECT dr.*, sc.client_code AS joined_client_code, sc.account_name AS joined_client_name,
-              npd.request_code AS joined_npd_code, npd.status AS npd_status, npd.current_stage AS npd_stage, npd.source_type AS npd_source_type
-       FROM design_requests dr
-       LEFT JOIN shop_accounts sc ON sc.client_id = dr.client_id AND sc.shop_id = dr.shop_id
-       LEFT JOIN npd_requests npd ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
-       WHERE dr.id = $1 AND dr.shop_id = $2
-       LIMIT 1`,
-      [id, req.shopId]
-    );
+    const [reqRes, rules] = await Promise.all([
+      query(
+        `SELECT dr.*, sc.client_code AS joined_client_code, sc.account_name AS joined_client_name,
+                npd.request_code AS joined_npd_code, npd.status AS npd_status, npd.current_stage AS npd_stage,
+                npd.current_step_order AS npd_current_step_order, npd.cad_flow_mode AS npd_cad_flow_mode,
+                npd.feasibility_notes AS npd_feasibility_notes, npd.source_type AS npd_source_type,
+                npd.raw_cost_estimate AS raw_cost_estimate, npd.target_margin_pct AS target_margin_pct,
+                COALESCE(dr.linked_order_id::text, npd.linked_order_id::text, ord_match.id::text) AS resolved_order_id,
+                COALESCE(NULLIF(dr.linked_order_no::text, ''), ord_match.order_no::text) AS resolved_order_no
+         FROM design_requests dr
+         LEFT JOIN shop_accounts sc ON sc.client_id = dr.client_id AND sc.shop_id = dr.shop_id
+         LEFT JOIN npd_requests npd ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
+         LEFT JOIN LATERAL (
+           SELECT po.id, po.order_no
+           FROM production_orders po
+           JOIN production_order_items poi ON poi.order_id = po.id AND poi.shop_id = po.shop_id
+           WHERE po.shop_id = dr.shop_id
+             AND COALESCE(dr.resulting_sku, '') <> ''
+             AND UPPER(TRIM(poi.sku)) = UPPER(TRIM(dr.resulting_sku))
+           ORDER BY po.created_at DESC
+           LIMIT 1
+         ) ord_match ON TRUE
+         WHERE dr.id = $1 AND dr.shop_id = $2
+         LIMIT 1`,
+        [id, req.shopId]
+      ),
+      fetchTenantMatrixRules(req.shopId),
+    ]);
+
     if (reqRes.rowCount === 0) {
-      // Fallback: allow opening an unlinked npd_requests row directly inside Design Pipeline
       const npdRes = await query(
-        `SELECT n.*, sc.client_id AS joined_client_id, sc.client_code AS joined_client_code, sc.account_name AS joined_client_name
+        `SELECT n.*, sc.client_id AS joined_client_id, sc.client_code AS joined_client_code, sc.account_name AS joined_client_name,
+                po.order_no AS resolved_order_no, s.sku AS resolved_sku_code
          FROM npd_requests n
          LEFT JOIN shop_accounts sc ON sc.shop_id = n.tenant_id AND n.client_code <> '' AND UPPER(COALESCE(sc.client_code, '')) = UPPER(n.client_code)
+         LEFT JOIN production_orders po ON po.id = n.linked_order_id AND po.shop_id = n.tenant_id
+         LEFT JOIN production_sku_boms s ON s.id = n.linked_sku_id AND s.shop_id = n.tenant_id
          WHERE n.id = $1 AND n.tenant_id = $2
          LIMIT 1`,
         [id, req.shopId]
@@ -661,87 +878,148 @@ export const getDesignRequestDetail = async (req, res) => {
         return res.status(404).json({ success: false, message: 'Design request not found.' });
       }
       const n = npdRes.rows[0];
-      const medRes = await query(
-        `SELECT * FROM npd_request_media WHERE request_id = $1 AND tenant_id = $2 ORDER BY version_no ASC`,
-        [n.id, req.shopId]
-      );
+      const [medRes, actRes] = await Promise.all([
+        query(
+          `SELECT * FROM npd_request_media WHERE request_id = $1 AND tenant_id = $2 ORDER BY version_no ASC`,
+          [n.id, req.shopId]
+        ),
+        query(
+          `SELECT * FROM npd_approval_actions WHERE request_id = $1 AND tenant_id = $2 ORDER BY created_at ASC`,
+          [n.id, req.shopId]
+        ).catch(() => ({ rows: [] })),
+      ]);
       const refUrls = (medRes.rows || []).filter((m) => m.kind === 'REFERENCE').map((m) => m.file_url);
       const renderUrls = (medRes.rows || []).filter((m) => m.kind === 'RENDER').map((m) => m.file_url);
       const cadFiles = (medRes.rows || [])
         .filter((m) => m.kind === 'CAD_3D' || m.kind === 'COREL_SOURCE')
         .map((m) => ({ id: m.id, url: m.file_url, file_name: m.file_name || m.kind }));
 
+      const mergedUnlinked = {
+        id: n.id,
+        shop_id: n.tenant_id,
+        request_no: n.request_code,
+        npd_request_id: n.id,
+        npd_request_code: n.request_code,
+        npd_status: n.status,
+        npd_stage: n.current_stage,
+        npd_current_step_order: n.current_step_order,
+        npd_cad_flow_mode: n.cad_flow_mode,
+        npd_feasibility_notes: n.feasibility_notes,
+        npd_source_type: n.source_type,
+        source_channel: n.source_type === 'CLIENT' ? 'CLIENT_PORTAL' : 'INTERNAL',
+        title: n.title,
+        request_type: n.source_type === 'CLIENT' ? 'NEW_CLIENT' : 'NEW_INTERNAL',
+        client_id: n.joined_client_id || null,
+        client_code: n.joined_client_code || n.client_code || null,
+        client_name: n.joined_client_name || n.created_by_name || n.client_code || null,
+        resulting_sku_id: n.linked_sku_id || null,
+        resulting_sku: n.resolved_sku_code || null,
+        linked_order_id: n.linked_order_id || null,
+        linked_order_no: n.resolved_order_no || null,
+        is_stone_based: n.cad_flow_mode === 'STONE_FIRST',
+        workflow_stages:
+          n.cad_flow_mode === 'STONE_FIRST'
+            ? ['DESIGNER', 'STONE_DEPT', 'CAD_DEPT', 'APPROVAL']
+            : ['DESIGNER', 'CAD_DEPT', 'APPROVAL'],
+        current_stage: n.current_stage === 'COMPLETED' ? 'APPROVED' : 'DESIGNER',
+        status: n.status,
+        category: n.category || 'Jewellery',
+        metal: n.metal_type || 'Gold',
+        fineness: n.purity || '22K (916)',
+        design_brief: n.description || n.design_notes || '',
+        reference_images: refUrls,
+        render_images: renderUrls,
+        cad_files: cadFiles,
+        stone_specs: [],
+        rework_count: 0,
+        raw_cost_estimate: n.raw_cost_estimate,
+        target_margin_pct: n.target_margin_pct,
+        created_by_id: n.created_by_id,
+        created_by_name: n.created_by_name,
+        created_at: n.created_at,
+        updated_by_id: n.updated_by_id,
+        updated_by_name: n.updated_by_name,
+        updated_at: n.updated_at,
+      };
+      const { policy, currentRule, canActOnCurrentStep } = computeDesignPolicyContext(
+        req.user,
+        mergedUnlinked,
+        rules
+      );
+
       return res.json({
         success: true,
         request: formatRequestForResponse(
           {
-            id: n.id,
-            shop_id: n.tenant_id,
-            request_no: n.request_code,
-            npd_request_id: n.id,
-            npd_request_code: n.request_code,
-            npd_status: n.status,
-            npd_stage: n.current_stage,
-            npd_source_type: n.source_type,
-            source_channel: n.source_type === 'CLIENT' ? 'CLIENT_PORTAL' : 'INTERNAL',
-            title: n.title,
-            request_type: n.source_type === 'CLIENT' ? 'NEW_CLIENT' : 'NEW_INTERNAL',
-            client_id: n.joined_client_id || null,
-            client_code: n.joined_client_code || n.client_code || null,
-            client_name: n.joined_client_name || n.created_by_name || n.client_code || null,
-            is_stone_based: n.cad_flow_mode === 'STONE_FIRST',
-            workflow_stages:
-              n.cad_flow_mode === 'STONE_FIRST'
-                ? ['DESIGNER', 'STONE_DEPT', 'CAD_DEPT', 'APPROVAL']
-                : ['DESIGNER', 'CAD_DEPT', 'APPROVAL'],
-            current_stage: n.current_stage === 'COMPLETED' ? 'APPROVED' : 'DESIGNER',
-            status: n.status,
-            category: n.category || 'Jewellery',
-            metal: n.metal_type || 'Gold',
-            fineness: n.purity || '22K (916)',
-            design_brief: n.description || n.design_notes || '',
-            reference_images: refUrls,
-            render_images: renderUrls,
-            cad_files: cadFiles,
-            stone_specs: [],
-            rework_count: 0,
-            created_by_id: n.created_by_id,
-            created_by_name: n.created_by_name,
-            created_at: n.created_at,
-            updated_by_id: n.updated_by_id,
-            updated_by_name: n.updated_by_name,
-            updated_at: n.updated_at,
+            ...mergedUnlinked,
+            current_rule: currentRule,
+            can_act_on_current_step: canActOnCurrentStep,
+            policy,
           },
-          canSeeNames
+          canSeeNames,
+          policy
         ),
         history: [],
+        npd_actions: actRes.rows || [],
+        approval_matrix: {
+          design_rules: rules.filter((r) => r.stage === 'DESIGN'),
+          cad_rules: rules.filter((r) => r.stage === 'CAD'),
+        },
+        policy,
         can_view_names: canSeeNames,
       });
     }
 
-    const histRes = await query(
-      `SELECT * FROM design_request_history
-       WHERE request_id = $1 AND shop_id = $2
-       ORDER BY created_at ASC`,
-      [id, req.shopId]
-    );
-
     const row = reqRes.rows[0];
+    const [histRes, npdActRes] = await Promise.all([
+      query(
+        `SELECT * FROM design_request_history
+         WHERE request_id = $1 AND shop_id = $2
+         ORDER BY created_at ASC`,
+        [id, req.shopId]
+      ),
+      row.npd_request_id
+        ? query(
+            `SELECT * FROM npd_approval_actions
+             WHERE request_id = $1 AND tenant_id = $2
+             ORDER BY created_at ASC`,
+            [row.npd_request_id, req.shopId]
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
+    ]);
+
+    const merged = {
+      ...row,
+      client_code: row.joined_client_code || row.client_code || null,
+      client_name: row.joined_client_name || row.client_name || null,
+      npd_request_code: row.joined_npd_code || row.npd_request_code || null,
+      linked_order_id: row.resolved_order_id || row.linked_order_id || null,
+      linked_order_no: row.resolved_order_no || row.linked_order_no || null,
+      source_channel:
+        row.source_channel ||
+        (row.npd_source_type === 'CLIENT' || row.source_inquiry_id ? 'CLIENT_PORTAL' : 'INTERNAL'),
+    };
+    const { policy, currentRule, canActOnCurrentStep } = computeDesignPolicyContext(req.user, merged, rules);
+
     res.json({
       success: true,
       request: formatRequestForResponse(
         {
-          ...row,
-          client_code: row.joined_client_code || row.client_code || null,
-          client_name: row.joined_client_name || row.client_name || null,
-          npd_request_code: row.joined_npd_code || row.npd_request_code || null,
-          source_channel:
-            row.source_channel ||
-            (row.npd_source_type === 'CLIENT' || row.source_inquiry_id ? 'CLIENT_PORTAL' : 'INTERNAL'),
+          ...merged,
+          current_rule: currentRule,
+          can_act_on_current_step: canActOnCurrentStep,
+          policy,
         },
-        canSeeNames
+        canSeeNames,
+        policy
       ),
       history: histRes.rows || [],
+      npd_actions: npdActRes.rows || [],
+      approval_matrix: {
+        design_rules: rules.filter((r) => r.stage === 'DESIGN'),
+        cad_rules: rules.filter((r) => r.stage === 'CAD'),
+      },
+      policy,
       can_view_names: canSeeNames,
     });
   } catch (err) {
@@ -811,7 +1089,13 @@ export const createDesignRequest = async (req, res) => {
       }
     }
 
-    const stages = computeDesignPipelineStages({ request_type: requestType, is_stone_based: isStoneBased });
+    const rules = await fetchTenantMatrixRules(req.shopId);
+    const activeDesignRules = sortActiveStageRules(rules, 'DESIGN');
+    const stages = computeDesignPipelineStagesWithMatrix({
+      request_type: requestType,
+      is_stone_based: isStoneBased,
+      designRules: activeDesignRules,
+    });
     const initialStage = stages[0];
     const reqNo = await getNextDesignRequestNo(req.shopId);
     const id = crypto.randomUUID();
@@ -836,89 +1120,165 @@ export const createDesignRequest = async (req, res) => {
     const sourceChannel =
       String(b.source_channel || '').trim().toUpperCase() ||
       (b.source_inquiry_id || requestType === 'NEW_CLIENT' ? 'CLIENT_PORTAL' : 'INTERNAL');
+    const npdSourceType =
+      sourceChannel === 'CLIENT_PORTAL' || requestType === 'NEW_CLIENT' || clientId || clientCode
+        ? 'CLIENT'
+        : 'IN_HOUSE';
+    const cadFlowMode = isStoneBased ? 'STONE_FIRST' : 'CAD_FIRST';
 
-    const ins = await query(
-      `INSERT INTO design_requests (
-         id, shop_id, request_no, title, request_type, base_sku_id, base_sku,
-         client_id, client_code, client_name, source_inquiry_id, source_channel,
-         is_stone_based, workflow_stages, current_stage, status,
-         category, metal, fineness, color, size, target_gross_wt, target_net_wt,
-         design_brief, reference_images, stone_specs,
-         created_by_id, created_by_name, updated_by_id, updated_by_name
-       ) VALUES (
-         $1,$2,$3,$4,$5,$6,$7,
-         $8,$9,$10,$11,$12,
-         $13,$14::jsonb,$15,'IN_PROGRESS',
-         $16,$17,$18,$19,$20,$21,$22,
-         $23,$24::jsonb,$25::jsonb,
-         $26,$27,$26,$27
-       )
-       RETURNING *`,
-      [
-        id,
-        req.shopId,
-        reqNo,
-        cleanTitle.slice(0, 200),
-        requestType,
-        baseBom?.id || null,
-        baseBom?.sku || null,
-        clientId,
-        clientCode,
-        clientName,
-        b.source_inquiry_id ? String(b.source_inquiry_id).trim() : null,
-        sourceChannel,
-        isStoneBased,
-        JSON.stringify(stages),
-        initialStage,
-        String(b.category || baseBom?.category || 'Jewellery').trim(),
-        String(b.metal || baseBom?.metal || 'Gold').trim(),
-        String(b.fineness || baseBom?.fineness || '22K (916)').trim(),
-        String(b.color || baseBom?.color || 'Yellow').trim(),
-        String(b.size || baseBom?.size || '').trim(),
-        Number(b.target_gross_wt ?? baseBom?.gross_wt ?? 0),
-        Number(b.target_net_wt ?? baseBom?.net_wt ?? 0),
-        String(b.design_brief || '').trim(),
-        JSON.stringify(refImages),
-        JSON.stringify(stoneSpecs),
-        actor.id,
-        actor.name,
-      ]
-    );
+    const dbClient = await getClient();
+    let createdRow;
+    try {
+      await dbClient.query('BEGIN');
+      const { requestCode: npdCode } = await allocateNextNpdRequestCode(dbClient, req.shopId);
+      const npdId = crypto.randomUUID();
 
-    let createdRow = ins.rows[0];
-    if (requestType === 'NEW_CLIENT' || sourceChannel === 'CLIENT_PORTAL' || clientId || clientCode) {
-      try {
-        const syncedNpd = await routeClientPortalDesignToNpdAndPipeline({
-          shopId: req.shopId,
-          customer: clientId ? { id: clientId, client_code: clientCode, full_name: clientName } : null,
-          clientName: clientName || clientCode || actor.name || 'Client',
-          clientCode: clientCode || '',
-          title: cleanTitle,
-          brief: String(b.design_brief || '').trim(),
-          referenceImages: refImages,
-          baseBom,
-          inquiryId: b.source_inquiry_id || null,
-          category: createdRow.category,
-          metal: createdRow.metal,
-          fineness: createdRow.fineness,
-          color: createdRow.color,
-          size: createdRow.size,
-          isStoneBased,
-          sourceChannel,
-          createDesignPipelineRow: false,
-          existingDesignRequestId: createdRow.id,
-          actor,
-        });
-        if (syncedNpd?.npd_request) {
-          createdRow = {
-            ...createdRow,
-            npd_request_id: syncedNpd.npd_request.id,
-            npd_request_code: syncedNpd.npd_request.request_code,
-          };
-        }
-      } catch (npdSyncErr) {
-        console.warn('[createDesignRequest NPD sync warning]:', npdSyncErr.message);
+      let npdStage = 'DESIGN';
+      let npdStepOrder = null;
+      let npdStatus = 'DRAFT';
+      if (initialStage === 'STONE_DEPT') {
+        npdStage = 'STONE';
+        npdStatus = 'PENDING_STONE';
+      } else if (initialStage === 'CAD_DEPT') {
+        npdStage = 'CAD';
+        npdStatus = 'CAD_IN_PROGRESS';
+      } else if (Boolean(b.submit_for_review)) {
+        const nextNpd = resolveSubmitDesignState(rules, cadFlowMode);
+        npdStage = nextNpd.current_stage;
+        npdStepOrder = nextNpd.current_step_order;
+        npdStatus = nextNpd.status;
       }
+
+      const canEditCosting = hasExplicitNpdCostingRbac(req.user) && (req.user?.role === 'ADMIN' || req.user?.role === 'PLATFORM_SUPER_ADMIN');
+      await dbClient.query(
+        `INSERT INTO npd_requests (
+           id, tenant_id, request_code, title, description, source_type,
+           status, current_stage, current_step_order, cad_flow_mode,
+           linked_sku_id, client_code, category, metal_type, purity,
+           design_notes, raw_cost_estimate, target_margin_pct, created_by,
+           created_by_id, created_by_name, updated_by_id, updated_by_name
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,
+           $7,$8,$9,$10,
+           $11,$12,$13,$14,$15,
+           $16,$17,$18,$19,
+           $20,$21,$20,$21
+         )`,
+        [
+          npdId,
+          req.shopId,
+          npdCode,
+          cleanTitle.slice(0, 255),
+          String(b.design_brief || '').trim(),
+          npdSourceType,
+          npdStatus,
+          npdStage,
+          npdStepOrder,
+          cadFlowMode,
+          baseBom?.id || null,
+          clientCode || '',
+          String(b.category || baseBom?.category || 'Jewellery').trim(),
+          String(b.metal || baseBom?.metal || 'Gold').trim(),
+          String(b.fineness || baseBom?.fineness || '22K (916)').trim(),
+          String(b.design_brief || '').trim(),
+          canEditCosting && b.raw_cost_estimate !== undefined && b.raw_cost_estimate !== '' && b.raw_cost_estimate !== null
+            ? Number(b.raw_cost_estimate)
+            : null,
+          canEditCosting && b.target_margin_pct !== undefined && b.target_margin_pct !== '' && b.target_margin_pct !== null
+            ? Number(b.target_margin_pct)
+            : null,
+          String(actor.id || 'system').slice(0, 80),
+          actor.id,
+          actor.name,
+        ]
+      );
+
+      for (let i = 0; i < refImages.length; i += 1) {
+        const refUrl = refImages[i];
+        await dbClient.query(
+          `INSERT INTO npd_request_media (
+             id, tenant_id, request_id, kind, storage_provider,
+             file_url, file_name, version_no, notes, uploaded_by,
+             created_by_id, created_by_name, updated_by_id, updated_by_name
+           ) VALUES ($1,$2,$3,'REFERENCE','LOCAL_DEV',$4,$5,$6,'Initial reference image',$7,$8,$9,$8,$9)`,
+          [
+            crypto.randomUUID(),
+            req.shopId,
+            npdId,
+            refUrl,
+            String(refUrl).split('/').pop()?.split('?')[0] || `reference-${i + 1}`,
+            i + 1,
+            String(actor.id || 'system').slice(0, 80),
+            actor.id,
+            actor.name,
+          ]
+        );
+      }
+
+      const ins = await dbClient.query(
+        `INSERT INTO design_requests (
+           id, shop_id, request_no, title, request_type, base_sku_id, base_sku,
+           client_id, client_code, client_name, source_inquiry_id, source_channel,
+           npd_request_id, npd_request_code,
+           is_stone_based, workflow_stages, current_stage, status, lifecycle_status,
+           category, metal, fineness, color, size, target_gross_wt, target_net_wt,
+           design_brief, reference_images, stone_specs,
+           created_by_id, created_by_name, updated_by_id, updated_by_name
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,$7,
+           $8,$9,$10,$11,$12,
+           $13,$14,
+           $15,$16::jsonb,$17,'IN_PROGRESS','IN_PROGRESS',
+           $18,$19,$20,$21,$22,$23,$24,
+           $25,$26::jsonb,$27::jsonb,
+           $28,$29,$28,$29
+         )
+         RETURNING *`,
+        [
+          id,
+          req.shopId,
+          reqNo,
+          cleanTitle.slice(0, 200),
+          requestType,
+          baseBom?.id || null,
+          baseBom?.sku || null,
+          clientId,
+          clientCode,
+          clientName,
+          b.source_inquiry_id ? String(b.source_inquiry_id).trim() : null,
+          sourceChannel,
+          npdId,
+          npdCode,
+          isStoneBased,
+          JSON.stringify(stages),
+          initialStage,
+          String(b.category || baseBom?.category || 'Jewellery').trim(),
+          String(b.metal || baseBom?.metal || 'Gold').trim(),
+          String(b.fineness || baseBom?.fineness || '22K (916)').trim(),
+          String(b.color || baseBom?.color || 'Yellow').trim(),
+          String(b.size || baseBom?.size || '').trim(),
+          Number(b.target_gross_wt ?? baseBom?.gross_wt ?? 0),
+          Number(b.target_net_wt ?? baseBom?.net_wt ?? 0),
+          String(b.design_brief || '').trim(),
+          JSON.stringify(refImages),
+          JSON.stringify(stoneSpecs),
+          actor.id,
+          actor.name,
+        ]
+      );
+      createdRow = {
+        ...ins.rows[0],
+        npd_status: npdStatus,
+        npd_stage: npdStage,
+        npd_current_step_order: npdStepOrder,
+        npd_cad_flow_mode: cadFlowMode,
+      };
+      await dbClient.query('COMMIT');
+    } catch (txErr) {
+      await dbClient.query('ROLLBACK').catch(() => {});
+      throw txErr;
+    } finally {
+      dbClient.release();
     }
     const stageLabel = DESIGN_STAGE_META[initialStage]?.label || initialStage;
 
@@ -1075,6 +1435,106 @@ export const assignCadRequest = async (req, res) => {
   }
 };
 
+const syncNpdAssetsFromDesignRequest = async ({
+  shopId,
+  npdRequestId,
+  referenceImages = [],
+  cadFiles = [],
+  renderImages = [],
+  cadNotes = '',
+  designBrief = '',
+  metal = '',
+  fineness = '',
+  feasibilityNotes = undefined,
+  rawCostEstimate = undefined,
+  targetMarginPct = undefined,
+  actor = { id: null, name: null },
+}) => {
+  if (!npdRequestId) return;
+  const sets = [
+    `description = COALESCE(NULLIF($1, ''), description)`,
+    `metal_type = COALESCE(NULLIF($2, ''), metal_type)`,
+    `purity = COALESCE(NULLIF($3, ''), purity)`,
+    `cad_notes = COALESCE(NULLIF($4, ''), cad_notes)`,
+    `updated_by_id = $5`,
+    `updated_by_name = $6`,
+    `updated_at = NOW()`,
+  ];
+  const params = [
+    String(designBrief || '').trim(),
+    String(metal || '').trim(),
+    String(fineness || '').trim(),
+    String(cadNotes || '').trim(),
+    actor.id,
+    actor.name,
+  ];
+  if (feasibilityNotes !== undefined) {
+    params.push(String(feasibilityNotes || '').trim());
+    sets.push(`feasibility_notes = $${params.length}`);
+  }
+  if (rawCostEstimate !== undefined) {
+    params.push(rawCostEstimate === '' || rawCostEstimate === null ? null : Number(rawCostEstimate));
+    sets.push(`raw_cost_estimate = $${params.length}`);
+  }
+  if (targetMarginPct !== undefined) {
+    params.push(targetMarginPct === '' || targetMarginPct === null ? null : Number(targetMarginPct));
+    sets.push(`target_margin_pct = $${params.length}`);
+  }
+  params.push(npdRequestId, shopId);
+  await query(
+    `UPDATE npd_requests SET ${sets.join(', ')} WHERE id = $${params.length - 1} AND tenant_id = $${params.length}`,
+    params
+  ).catch(() => {});
+
+  const existingMediaRes = await query(
+    `SELECT kind, file_url, COALESCE(MAX(version_no), 0)::int AS max_ver
+     FROM npd_request_media
+     WHERE request_id = $1 AND tenant_id = $2
+     GROUP BY kind, file_url`,
+    [npdRequestId, shopId]
+  ).catch(() => ({ rows: [] }));
+  const seen = new Set((existingMediaRes.rows || []).map((m) => `${m.kind}:${m.file_url}`));
+  const maxByKind = new Map();
+  for (const m of existingMediaRes.rows || []) {
+    maxByKind.set(m.kind, Math.max(maxByKind.get(m.kind) || 0, Number(m.max_ver || 0)));
+  }
+
+  const appendMedia = async (kind, url, fileName) => {
+    const cleanUrl = String(url || '').trim();
+    if (!cleanUrl || seen.has(`${kind}:${cleanUrl}`)) return;
+    seen.add(`${kind}:${cleanUrl}`);
+    const nextVer = (maxByKind.get(kind) || 0) + 1;
+    maxByKind.set(kind, nextVer);
+    await query(
+      `INSERT INTO npd_request_media (
+         id, tenant_id, request_id, kind, storage_provider,
+         file_url, file_name, version_no, notes, uploaded_by,
+         created_by_id, created_by_name, updated_by_id, updated_by_name
+       ) VALUES ($1,$2,$3,$4,'LOCAL_DEV',$5,$6,$7,'Updated in Design Master Pipeline',$8,$9,$10,$9,$10)`,
+      [
+        crypto.randomUUID(),
+        shopId,
+        npdRequestId,
+        kind,
+        cleanUrl,
+        fileName || cleanUrl.split('/').pop()?.split('?')[0] || kind.toLowerCase(),
+        nextVer,
+        String(actor.id || 'staff').slice(0, 80),
+        actor.id,
+        actor.name,
+      ]
+    ).catch(() => {});
+  };
+
+  for (const u of referenceImages) await appendMedia('REFERENCE', u);
+  for (const cf of cadFiles) {
+    const ext = String(cf?.file_ext || '').toLowerCase();
+    const kind = ext === 'cdr' || ext === 'ai' || ext === 'svg' ? 'COREL_SOURCE' : 'CAD_3D';
+    await appendMedia(kind, cf?.url, cf?.file_name);
+  }
+  for (const r of renderImages) await appendMedia('RENDER', r);
+};
+
 export const updateCadAssets = async (req, res) => {
   try {
     await ensureDesignRequestTables();
@@ -1083,14 +1543,47 @@ export const updateCadAssets = async (req, res) => {
     const { id } = req.params;
     const b = req.body || {};
 
-    const curRes = await query(
-      `SELECT * FROM design_requests WHERE id = $1 AND shop_id = $2 LIMIT 1`,
-      [id, req.shopId]
-    );
+    const [curRes, rules] = await Promise.all([
+      query(
+        `SELECT dr.*, npd.status AS npd_status, npd.current_stage AS npd_stage,
+                npd.current_step_order AS npd_current_step_order,
+                npd.raw_cost_estimate AS raw_cost_estimate, npd.target_margin_pct AS target_margin_pct
+         FROM design_requests dr
+         LEFT JOIN npd_requests npd ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
+         WHERE dr.id = $1 AND dr.shop_id = $2
+         LIMIT 1`,
+        [id, req.shopId]
+      ),
+      fetchTenantMatrixRules(req.shopId),
+    ]);
     if (curRes.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Design request not found.' });
     }
     const prev = curRes.rows[0];
+    const { policy } = computeDesignPolicyContext(req.user, prev, rules);
+
+    if (
+      ('raw_cost_estimate' in b || 'target_margin_pct' in b) &&
+      !policy.actions.canEditRawCosting
+    ) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_NPD_COSTING',
+        message: 'Raw costing and margin controls require explicit tenant RBAC permission.',
+      });
+    }
+
+    if (['PRODUCTION_MANAGER', 'APPROVER'].includes(policy.effectiveRole) && req.user?.role !== 'ADMIN') {
+      const onlyFeasibility =
+        Object.keys(b).every((k) => ['feasibility_notes', 'update_remarks'].includes(k));
+      if (!onlyFeasibility) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_NPD_FIELD_POLICY',
+          message: `Role '${policy.effectiveRole}' can only record stage review & feasibility notes.`,
+        });
+      }
+    }
 
     const nextCadFiles = b.cad_files !== undefined ? normalizeFileEntries(b.cad_files) : prev.cad_files || [];
     const nextRenders = b.render_images !== undefined ? normalizeUrlList(b.render_images) : prev.render_images || [];
@@ -1106,6 +1599,8 @@ export const updateCadAssets = async (req, res) => {
       nextRefs = candidateRefs.slice(0, MAX_REFERENCE_IMAGES);
     }
     const nextStones = b.stone_specs !== undefined ? normalizeStoneSpecs(b.stone_specs) : prev.stone_specs || [];
+    const nextFeasibility =
+      b.feasibility_notes !== undefined ? String(b.feasibility_notes || '').trim() : prev.feasibility_notes || '';
 
     const upd = await query(
       `UPDATE design_requests
@@ -1121,10 +1616,11 @@ export const updateCadAssets = async (req, res) => {
            target_gross_wt = $10,
            target_net_wt = $11,
            design_brief = $12,
-           updated_by_id = $13,
-           updated_by_name = $14,
+           feasibility_notes = $13,
+           updated_by_id = $14,
+           updated_by_name = $15,
            updated_at = NOW()
-       WHERE id = $15 AND shop_id = $16
+       WHERE id = $16 AND shop_id = $17
        RETURNING *`,
       [
         JSON.stringify(nextCadFiles),
@@ -1139,13 +1635,41 @@ export const updateCadAssets = async (req, res) => {
         b.target_gross_wt !== undefined ? Number(b.target_gross_wt || 0) : Number(prev.target_gross_wt || 0),
         b.target_net_wt !== undefined ? Number(b.target_net_wt || 0) : Number(prev.target_net_wt || 0),
         b.design_brief !== undefined ? String(b.design_brief || '').trim() : prev.design_brief || '',
+        nextFeasibility,
         actor.id,
         actor.name,
         id,
         req.shopId,
       ]
     );
-    const updatedRow = upd.rows[0];
+    const updatedRow = {
+      ...upd.rows[0],
+      npd_status: prev.npd_status,
+      npd_stage: prev.npd_stage,
+      npd_current_step_order: prev.npd_current_step_order,
+      raw_cost_estimate:
+        'raw_cost_estimate' in b ? b.raw_cost_estimate : prev.raw_cost_estimate,
+      target_margin_pct:
+        'target_margin_pct' in b ? b.target_margin_pct : prev.target_margin_pct,
+    };
+
+    if (prev.npd_request_id) {
+      await syncNpdAssetsFromDesignRequest({
+        shopId: req.shopId,
+        npdRequestId: prev.npd_request_id,
+        referenceImages: nextRefs,
+        cadFiles: nextCadFiles,
+        renderImages: nextRenders,
+        cadNotes: updatedRow.cad_notes,
+        designBrief: updatedRow.design_brief,
+        metal: updatedRow.metal,
+        fineness: updatedRow.fineness,
+        feasibilityNotes: b.feasibility_notes !== undefined ? nextFeasibility : undefined,
+        rawCostEstimate: 'raw_cost_estimate' in b ? b.raw_cost_estimate : undefined,
+        targetMarginPct: 'target_margin_pct' in b ? b.target_margin_pct : undefined,
+        actor,
+      });
+    }
 
     await recordHistory({
       shopId: req.shopId,
@@ -1159,7 +1683,7 @@ export const updateCadAssets = async (req, res) => {
       actor,
     });
 
-    res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames) });
+    res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames, policy) });
   } catch (err) {
     return sendDesignPipelineError(
       res,
@@ -1178,10 +1702,18 @@ export const advanceDesignStage = async (req, res) => {
     const { id } = req.params;
     const b = req.body || {};
 
-    const curRes = await query(
-      `SELECT * FROM design_requests WHERE id = $1 AND shop_id = $2 LIMIT 1`,
-      [id, req.shopId]
-    );
+    const [curRes, rules] = await Promise.all([
+      query(
+        `SELECT dr.*, npd.status AS npd_status, npd.current_stage AS npd_stage,
+                npd.current_step_order AS npd_current_step_order
+         FROM design_requests dr
+         LEFT JOIN npd_requests npd ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
+         WHERE dr.id = $1 AND dr.shop_id = $2
+         LIMIT 1`,
+        [id, req.shopId]
+      ),
+      fetchTenantMatrixRules(req.shopId),
+    ]);
     if (curRes.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Design request not found.' });
     }
@@ -1195,11 +1727,6 @@ export const advanceDesignStage = async (req, res) => {
         success: false,
         message: 'Design request is already at Approval / Approved. Use Approve or Re-work action.',
       });
-    }
-
-    const nextStage = getNextDesignStage(stages, prev.current_stage);
-    if (!nextStage) {
-      return res.status(400).json({ success: false, message: 'No further pipeline stage available.' });
     }
 
     const nextCadFiles = b.cad_files !== undefined ? normalizeFileEntries(b.cad_files) : prev.cad_files || [];
@@ -1216,6 +1743,78 @@ export const advanceDesignStage = async (req, res) => {
       nextRefs = candidateRefs.slice(0, MAX_REFERENCE_IMAGES);
     }
     const nextStones = b.stone_specs !== undefined ? normalizeStoneSpecs(b.stone_specs) : prev.stone_specs || [];
+
+    const activeDesignRules = sortActiveStageRules(rules, 'DESIGN');
+    const activeCadRules = sortActiveStageRules(rules, 'CAD');
+
+    // If Designer is submitting into configured DESIGN approval matrix
+    if (
+      prev.current_stage === 'DESIGNER' &&
+      activeDesignRules.length > 0 &&
+      prev.npd_status !== 'DESIGN_APPROVED' &&
+      prev.npd_status !== 'PENDING_DESIGN'
+    ) {
+      const npdNext = resolveSubmitDesignState(rules, prev.is_stone_based ? 'STONE_FIRST' : 'CAD_FIRST');
+      const updDesignPending = await query(
+        `UPDATE design_requests
+         SET status = 'PENDING_APPROVAL',
+             stone_specs = $1::jsonb,
+             cad_files = $2::jsonb,
+             render_images = $3::jsonb,
+             reference_images = $4::jsonb,
+             cad_notes = $5,
+             design_brief = $6,
+             updated_by_id = $7,
+             updated_by_name = $8,
+             updated_at = NOW()
+         WHERE id = $9 AND shop_id = $10
+         RETURNING *`,
+        [
+          JSON.stringify(nextStones),
+          JSON.stringify(nextCadFiles),
+          JSON.stringify(nextRenders),
+          JSON.stringify(nextRefs),
+          b.cad_notes !== undefined ? String(b.cad_notes || '').trim() : prev.cad_notes || '',
+          b.design_brief !== undefined ? String(b.design_brief || '').trim() : prev.design_brief || '',
+          actor.id,
+          actor.name,
+          id,
+          req.shopId,
+        ]
+      );
+      if (prev.npd_request_id) {
+        await query(
+          `UPDATE npd_requests
+           SET current_stage = $1, current_step_order = $2, status = $3,
+               updated_by_id = $4, updated_by_name = $5, updated_at = NOW()
+           WHERE id = $6 AND tenant_id = $7`,
+          [npdNext.current_stage, npdNext.current_step_order, npdNext.status, actor.id, actor.name, prev.npd_request_id, req.shopId]
+        ).catch(() => {});
+      }
+      const updatedRow = {
+        ...updDesignPending.rows[0],
+        npd_status: npdNext.status,
+        npd_stage: npdNext.current_stage,
+        npd_current_step_order: npdNext.current_step_order,
+      };
+      await recordHistory({
+        shopId: req.shopId,
+        requestId: updatedRow.id,
+        actionType: 'SUBMITTED_DESIGN_REVIEW',
+        fromStage: 'DESIGNER',
+        toStage: 'DESIGNER',
+        reworkCycle: updatedRow.rework_count,
+        remarks: `Submitted to configured DESIGN approval matrix (Step #${npdNext.current_step_order}: ${activeDesignRules[0]?.step_name || 'Design Approval'})`,
+        actor,
+      });
+      const { policy } = computeDesignPolicyContext(req.user, updatedRow, rules);
+      return res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames, policy) });
+    }
+
+    const nextStage = getNextDesignStage(stages, prev.current_stage);
+    if (!nextStage) {
+      return res.status(400).json({ success: false, message: 'No further pipeline stage available.' });
+    }
 
     if (prev.current_stage === 'CAD_DEPT' && nextStage === 'APPROVAL') {
       if ((nextCadFiles || []).length === 0 && (nextRenders || []).length === 0) {
@@ -1258,6 +1857,52 @@ export const advanceDesignStage = async (req, res) => {
       ]
     );
     const updatedRow = upd.rows[0];
+
+    let npdStage = prev.npd_stage || 'DESIGN';
+    let npdStepOrder = prev.npd_current_step_order || null;
+    let npdStatus = prev.npd_status || 'DRAFT';
+    if (prev.npd_request_id) {
+      if (nextStage === 'STONE_DEPT') {
+        npdStage = 'STONE';
+        npdStepOrder = null;
+        npdStatus = 'PENDING_STONE';
+      } else if (nextStage === 'CAD_DEPT') {
+        npdStage = 'CAD';
+        npdStepOrder = null;
+        npdStatus = 'CAD_IN_PROGRESS';
+      } else if (nextStage === 'APPROVAL') {
+        if (activeCadRules.length > 0) {
+          const cadSub = resolveSubmitCadState(rules);
+          npdStage = cadSub.current_stage;
+          npdStepOrder = cadSub.current_step_order;
+          npdStatus = cadSub.status;
+        } else {
+          npdStage = 'CAD';
+          npdStepOrder = null;
+          npdStatus = 'PENDING_CAD';
+        }
+      }
+      await query(
+        `UPDATE npd_requests
+         SET current_stage = $1, current_step_order = $2, status = $3,
+             updated_by_id = $4, updated_by_name = $5, updated_at = NOW()
+         WHERE id = $6 AND tenant_id = $7`,
+        [npdStage, npdStepOrder, npdStatus, actor.id, actor.name, prev.npd_request_id, req.shopId]
+      ).catch(() => {});
+      await syncNpdAssetsFromDesignRequest({
+        shopId: req.shopId,
+        npdRequestId: prev.npd_request_id,
+        referenceImages: nextRefs,
+        cadFiles: nextCadFiles,
+        renderImages: nextRenders,
+        cadNotes: updatedRow.cad_notes,
+        designBrief: updatedRow.design_brief,
+        metal: updatedRow.metal,
+        fineness: updatedRow.fineness,
+        actor,
+      });
+    }
+
     const fromLabel = DESIGN_STAGE_META[prev.current_stage]?.label || prev.current_stage;
     const toLabel = DESIGN_STAGE_META[nextStage]?.label || nextStage;
 
@@ -1285,7 +1930,14 @@ export const advanceDesignStage = async (req, res) => {
       actor,
     });
 
-    res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames) });
+    const hydrated = {
+      ...updatedRow,
+      npd_stage: npdStage,
+      npd_current_step_order: npdStepOrder,
+      npd_status: npdStatus,
+    };
+    const { policy } = computeDesignPolicyContext(req.user, hydrated, rules);
+    res.json({ success: true, request: formatRequestForResponse(hydrated, canSeeNames, policy) });
   } catch (err) {
     return sendDesignPipelineError(
       res,
@@ -1296,27 +1948,341 @@ export const advanceDesignStage = async (req, res) => {
   }
 };
 
+/**
+ * Bidirectional Stone <-> CAD two-way loop inside Design Master -> Pipeline.
+ */
+export const routeDesignStage = async (req, res) => {
+  try {
+    await ensureDesignRequestTables();
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    const actor = getAuditActor(req);
+    const { id } = req.params;
+    const { target_stage = '', remarks = '' } = req.body || {};
+
+    const cleanTarget = String(target_stage || '').trim().toUpperCase();
+    if (!['STONE_DEPT', 'CAD_DEPT'].includes(cleanTarget)) {
+      return res.status(400).json({
+        success: false,
+        message: "Two-way loop target_stage must be 'STONE_DEPT' or 'CAD_DEPT'.",
+      });
+    }
+
+    const [curRes, rules] = await Promise.all([
+      query(
+        `SELECT dr.*, npd.status AS npd_status, npd.current_stage AS npd_stage
+         FROM design_requests dr
+         LEFT JOIN npd_requests npd ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
+         WHERE dr.id = $1 AND dr.shop_id = $2
+         LIMIT 1`,
+        [id, req.shopId]
+      ),
+      fetchTenantMatrixRules(req.shopId),
+    ]);
+    if (curRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Design request not found.' });
+    }
+    const prev = curRes.rows[0];
+
+    if (prev.current_stage === 'APPROVED') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot re-route an already Approved request.',
+      });
+    }
+
+    const nextStages = ensureStoneCadStages(prev.workflow_stages, true);
+    const upd = await query(
+      `UPDATE design_requests
+       SET current_stage = $1,
+           status = 'IN_PROGRESS',
+           is_stone_based = TRUE,
+           workflow_stages = $2::jsonb,
+           updated_by_id = $3,
+           updated_by_name = $4,
+           updated_at = NOW()
+       WHERE id = $5 AND shop_id = $6
+       RETURNING *`,
+      [cleanTarget, JSON.stringify(nextStages), actor.id, actor.name, id, req.shopId]
+    );
+    const updatedRow = upd.rows[0];
+
+    const npdStage = cleanTarget === 'STONE_DEPT' ? 'STONE' : 'CAD';
+    const npdStatus = cleanTarget === 'STONE_DEPT' ? 'PENDING_STONE' : 'CAD_IN_PROGRESS';
+    if (prev.npd_request_id) {
+      await query(
+        `UPDATE npd_requests
+         SET cad_flow_mode = 'STONE_FIRST',
+             current_stage = $1,
+             current_step_order = NULL,
+             status = $2,
+             updated_by_id = $3,
+             updated_by_name = $4,
+             updated_at = NOW()
+         WHERE id = $5 AND tenant_id = $6`,
+        [npdStage, npdStatus, actor.id, actor.name, prev.npd_request_id, req.shopId]
+      ).catch(() => {});
+    }
+
+    const fromLabel = DESIGN_STAGE_META[prev.current_stage]?.label || prev.current_stage;
+    const toLabel = DESIGN_STAGE_META[cleanTarget]?.label || cleanTarget;
+    const loopRemark =
+      String(remarks || '').trim() || `Stone <-> CAD Two-Way Loop: routed from ${fromLabel} to ${toLabel}`;
+
+    await recordHistory({
+      shopId: req.shopId,
+      requestId: updatedRow.id,
+      actionType: 'STONE_CAD_LOOP',
+      fromStage: prev.current_stage,
+      toStage: cleanTarget,
+      reworkCycle: updatedRow.rework_count,
+      remarks: loopRemark,
+      actor,
+    });
+
+    await dispatchDesignPipelineAlert({
+      shopId: req.shopId,
+      eventKey: `design-loop-${updatedRow.id}-${prev.current_stage}-${cleanTarget}-${Date.now()}`,
+      eventType: 'DESIGN_STAGE_HANDOFF',
+      title: `Stone <-> CAD Loop (${fromLabel} -> ${toLabel}): ${updatedRow.title}`,
+      summary: loopRemark,
+      targetUserIds: updatedRow.cad_assignee_id ? [updatedRow.cad_assignee_id] : [],
+      requestRow: updatedRow,
+      actor,
+    });
+
+    const hydrated = {
+      ...updatedRow,
+      npd_stage: npdStage,
+      npd_status: npdStatus,
+      npd_current_step_order: null,
+    };
+    const { policy } = computeDesignPolicyContext(req.user, hydrated, rules);
+    res.json({ success: true, request: formatRequestForResponse(hydrated, canSeeNames, policy) });
+  } catch (err) {
+    return sendDesignPipelineError(
+      res,
+      err,
+      'routeDesignStage',
+      'Unable to route between Stone Dept and CAD Dept right now.'
+    );
+  }
+};
+
 export const decideDesignApproval = async (req, res) => {
   try {
     await ensureDesignRequestTables();
     const canSeeNames = isClientPiiAuthorized(req.user);
     const actor = getAuditActor(req);
     const { id } = req.params;
-    const { decision = '', remarks = '' } = req.body || {};
+    const { decision = '', remarks = '', feasibility_notes = '', skip_optional = false } = req.body || {};
 
-    const cleanDecision = String(decision || '').trim().toUpperCase();
-    if (!['APPROVE', 'REWORK'].includes(cleanDecision)) {
-      return res.status(400).json({ success: false, message: "Decision must be 'APPROVE' or 'REWORK'." });
+    const cleanRaw = String(decision || '').trim().toUpperCase();
+    const mappedDecision =
+      cleanRaw === 'APPROVE' || cleanRaw === 'APPROVED'
+        ? 'APPROVED'
+        : cleanRaw === 'REWORK' || cleanRaw === 'CHANGES_REQUESTED'
+          ? 'CHANGES_REQUESTED'
+          : cleanRaw === 'REJECT' || cleanRaw === 'REJECTED'
+            ? 'REJECTED'
+            : '';
+    if (!skip_optional && !['APPROVED', 'CHANGES_REQUESTED', 'REJECTED'].includes(mappedDecision)) {
+      return res.status(400).json({
+        success: false,
+        message: "Decision must be 'APPROVE' / 'APPROVED', 'REWORK' / 'CHANGES_REQUESTED', or 'REJECTED'.",
+      });
     }
 
-    const curRes = await query(
-      `SELECT * FROM design_requests WHERE id = $1 AND shop_id = $2 LIMIT 1`,
-      [id, req.shopId]
-    );
+    const [curRes, rules] = await Promise.all([
+      query(
+        `SELECT dr.*, npd.status AS npd_status, npd.current_stage AS npd_stage,
+                npd.current_step_order AS npd_current_step_order, npd.cad_flow_mode AS npd_cad_flow_mode
+         FROM design_requests dr
+         LEFT JOIN npd_requests npd ON npd.id = dr.npd_request_id AND npd.tenant_id = dr.shop_id
+         WHERE dr.id = $1 AND dr.shop_id = $2
+         LIMIT 1`,
+        [id, req.shopId]
+      ),
+      fetchTenantMatrixRules(req.shopId),
+    ]);
     if (curRes.rowCount === 0) {
       return res.status(404).json({ success: false, message: 'Design request not found.' });
     }
     const prev = curRes.rows[0];
+    const cleanRemarks = String(feasibility_notes || remarks || '').trim();
+
+    // Check if governed by a configured DESIGN or CAD matrix step
+    const inMatrixDesign = prev.npd_status === 'PENDING_DESIGN';
+    const inMatrixCad =
+      prev.npd_status === 'PENDING_CAD' ||
+      (prev.current_stage === 'APPROVAL' && sortActiveStageRules(rules, 'CAD').length > 0);
+
+    if (inMatrixDesign || inMatrixCad) {
+      const stageForMatrix = inMatrixDesign ? 'DESIGN' : 'CAD';
+      const activeStageRules = sortActiveStageRules(rules, stageForMatrix);
+      const stepOrder = prev.npd_current_step_order || activeStageRules[0]?.step_order || 1;
+      const transition = evaluateNpdApprovalTransition({
+        request: {
+          current_stage: stageForMatrix,
+          current_step_order: stepOrder,
+          status: inMatrixDesign ? 'PENDING_DESIGN' : 'PENDING_CAD',
+          cad_flow_mode: prev.is_stone_based ? 'STONE_FIRST' : 'CAD_FIRST',
+        },
+        allTenantRules: rules,
+        decision: mappedDecision,
+        skipOptional: Boolean(skip_optional),
+      });
+
+      const allowAdminOverride = req.user?.role === 'ADMIN' || req.user?.role === 'PLATFORM_SUPER_ADMIN';
+      if (transition.activeRule && !canUserDecideMatrixStep(req.user, transition.activeRule, { allowAdminOverride })) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN_NPD_APPROVAL_STEP',
+          message: `Only assigned approver (${transition.activeRule.approver_role_or_user}) can decide ${stageForMatrix} Step #${stepOrder}.`,
+        });
+      }
+
+      if ((mappedDecision === 'CHANGES_REQUESTED' || mappedDecision === 'REJECTED') && !cleanRemarks && !skip_optional) {
+        return res.status(400).json({
+          success: false,
+          message: 'Remarks / feasibility notes are required when requesting re-work or rejecting.',
+        });
+      }
+
+      // Record in npd_approval_actions when paired with npd_requests
+      if (prev.npd_request_id && transition.recordedDecision) {
+        await query(
+          `INSERT INTO npd_approval_actions (
+             id, tenant_id, request_id, stage, step_order,
+             actor_id, actor_name, actor_role, decision, feasibility_notes,
+             created_by_id, created_by_name, updated_by_id, updated_by_name
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$11,$12)`,
+          [
+            crypto.randomUUID(),
+            req.shopId,
+            prev.npd_request_id,
+            stageForMatrix,
+            stepOrder,
+            String(req.user?.userId || actor.id || 'staff').slice(0, 80),
+            actor.name || '',
+            normalizeNpdRole(req.user),
+            transition.recordedDecision,
+            cleanRemarks,
+            actor.id,
+            actor.name,
+          ]
+        ).catch(() => {});
+      }
+
+      // Update npd_requests state
+      if (prev.npd_request_id) {
+        await query(
+          `UPDATE npd_requests
+           SET current_stage = $1,
+               current_step_order = $2,
+               status = $3,
+               feasibility_notes = CASE WHEN $4 <> '' THEN $4 ELSE feasibility_notes END,
+               updated_by_id = $5,
+               updated_by_name = $6,
+               updated_at = NOW()
+           WHERE id = $7 AND tenant_id = $8`,
+          [
+            transition.next_stage,
+            transition.next_step_order,
+            transition.next_status,
+            cleanRemarks,
+            actor.id,
+            actor.name,
+            prev.npd_request_id,
+            req.shopId,
+          ]
+        ).catch(() => {});
+      }
+
+      // Sync corresponding design_requests stage, lifecycle & rework
+      let nextDrStage = prev.current_stage;
+      let nextDrStatus = prev.status;
+      let nextRework = Number(prev.rework_count || 0);
+      let nextLifecycle = 'IN_PROGRESS';
+
+      if (transition.next_status === 'CHANGES_REQUESTED') {
+        nextDrStage = stageForMatrix === 'DESIGN' ? 'DESIGNER' : 'CAD_DEPT';
+        nextDrStatus = 'REWORK';
+        nextRework += 1;
+        nextLifecycle = 'REWORK';
+      } else if (transition.next_status === 'REJECTED') {
+        nextDrStatus = 'REJECTED';
+        nextLifecycle = 'REJECTED';
+      } else if (transition.next_status === 'PENDING_DESIGN' || transition.next_status === 'PENDING_CAD') {
+        nextDrStage = stageForMatrix === 'DESIGN' ? 'DESIGNER' : 'APPROVAL';
+        nextDrStatus = 'PENDING_APPROVAL';
+        nextLifecycle = 'IN_PROGRESS';
+      } else if (transition.next_status === 'PENDING_STONE') {
+        nextDrStage = 'STONE_DEPT';
+        nextDrStatus = 'IN_PROGRESS';
+      } else if (transition.next_status === 'CAD_IN_PROGRESS') {
+        nextDrStage = 'CAD_DEPT';
+        nextDrStatus = 'IN_PROGRESS';
+      } else if (transition.next_status === 'APPROVED') {
+        nextDrStage = 'APPROVED';
+        nextDrStatus = 'APPROVED';
+        nextLifecycle = prev.linked_order_id ? 'DONE' : prev.resulting_sku_id || prev.resulting_sku ? 'ORDER_PENDING' : 'SKU_BOM_PENDING';
+      }
+
+      const upd = await query(
+        `UPDATE design_requests
+         SET current_stage = $1::varchar,
+             status = $2::varchar,
+             lifecycle_status = $3::varchar,
+             rework_count = $4,
+             last_rejection_remarks = CASE WHEN $5::text IN ('CHANGES_REQUESTED','REJECTED') THEN $6::text ELSE last_rejection_remarks END,
+             feasibility_notes = CASE WHEN $6::text <> '' THEN $6::text ELSE feasibility_notes END,
+             approved_by_id = CASE WHEN $2::text = 'APPROVED' THEN $7::varchar ELSE approved_by_id END,
+             approved_by_name = CASE WHEN $2::text = 'APPROVED' THEN $8::varchar ELSE approved_by_name END,
+             approved_at = CASE WHEN $2::text = 'APPROVED' THEN NOW() ELSE approved_at END,
+             updated_by_id = $7::varchar,
+             updated_by_name = $8::varchar,
+             updated_at = NOW()
+         WHERE id = $9 AND shop_id = $10
+         RETURNING *`,
+        [
+          nextDrStage,
+          nextDrStatus,
+          nextLifecycle,
+          nextRework,
+          transition.next_status,
+          cleanRemarks,
+          actor.id,
+          actor.name,
+          id,
+          req.shopId,
+        ]
+      );
+      const updatedRow = {
+        ...upd.rows[0],
+        npd_stage: transition.next_stage,
+        npd_current_step_order: transition.next_step_order,
+        npd_status: transition.next_status,
+        feasibility_notes: cleanRemarks || upd.rows[0].feasibility_notes,
+      };
+
+      await recordHistory({
+        shopId: req.shopId,
+        requestId: updatedRow.id,
+        actionType: transition.recordedDecision || 'STEP_SKIPPED',
+        fromStage: prev.current_stage,
+        toStage: nextDrStage,
+        reworkCycle: nextRework,
+        remarks: `${stageForMatrix} Step #${stepOrder} (${transition.activeRule?.step_name || 'Review'}): ${
+          transition.recordedDecision || 'SKIPPED'
+        }${cleanRemarks ? ` — ${cleanRemarks}` : ''}`,
+        actor,
+      });
+
+      const { policy } = computeDesignPolicyContext(req.user, updatedRow, rules);
+      return res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames, policy) });
+    }
+
+    // Legacy / Zero-rule CAD final approval fallback
     if (prev.current_stage !== 'APPROVAL') {
       return res.status(400).json({
         success: false,
@@ -1324,8 +2290,7 @@ export const decideDesignApproval = async (req, res) => {
       });
     }
 
-    const cleanRemarks = String(remarks || '').trim();
-    if (cleanDecision === 'REWORK') {
+    if (mappedDecision === 'CHANGES_REQUESTED' || mappedDecision === 'REJECTED') {
       if (!cleanRemarks) {
         return res.status(400).json({
           success: false,
@@ -1334,27 +2299,41 @@ export const decideDesignApproval = async (req, res) => {
       }
 
       const nextRework = Number(prev.rework_count || 0) + 1;
+      const isReject = mappedDecision === 'REJECTED';
+      const nextStage = isReject ? 'APPROVAL' : 'CAD_DEPT';
+      const nextStatus = isReject ? 'REJECTED' : 'REWORK';
+      const nextLife = isReject ? 'REJECTED' : 'REWORK';
+
       const upd = await query(
         `UPDATE design_requests
-         SET current_stage = 'CAD_DEPT',
-             status = 'REWORK',
-             rework_count = $1,
-             last_rejection_remarks = $2,
-             updated_by_id = $3,
-             updated_by_name = $4,
+         SET current_stage = $1,
+             status = $2,
+             lifecycle_status = $3,
+             rework_count = $4,
+             last_rejection_remarks = $5,
+             feasibility_notes = $5,
+             updated_by_id = $6,
+             updated_by_name = $7,
              updated_at = NOW()
-         WHERE id = $5 AND shop_id = $6
+         WHERE id = $8 AND shop_id = $9
          RETURNING *`,
-        [nextRework, cleanRemarks, actor.id, actor.name, id, req.shopId]
+        [nextStage, nextStatus, nextLife, nextRework, cleanRemarks, actor.id, actor.name, id, req.shopId]
       );
       const updatedRow = upd.rows[0];
+      if (prev.npd_request_id) {
+        await query(
+          `UPDATE npd_requests SET current_stage = $1, status = $2, feasibility_notes = $3, updated_at = NOW()
+           WHERE id = $4 AND tenant_id = $5`,
+          [isReject ? 'REJECTED' : 'CAD', isReject ? 'REJECTED' : 'CHANGES_REQUESTED', cleanRemarks, prev.npd_request_id, req.shopId]
+        ).catch(() => {});
+      }
 
       await recordHistory({
         shopId: req.shopId,
         requestId: updatedRow.id,
-        actionType: 'REJECTED_REWORK',
+        actionType: isReject ? 'REJECTED' : 'REJECTED_REWORK',
         fromStage: 'APPROVAL',
-        toStage: 'CAD_DEPT',
+        toStage: nextStage,
         assigneeId: updatedRow.cad_assignee_id,
         assigneeName: updatedRow.cad_assignee_name,
         reworkCycle: nextRework,
@@ -1374,25 +2353,41 @@ export const decideDesignApproval = async (req, res) => {
         actor,
       });
 
-      return res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames) });
+      const { policy } = computeDesignPolicyContext(req.user, updatedRow, rules);
+      return res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames, policy) });
     }
 
-    // APPROVE
+    // FINAL APPROVE -> SKU_BOM_PENDING (or ORDER_PENDING / DONE if already linked)
+    const nextLife = prev.linked_order_id
+      ? 'DONE'
+      : prev.resulting_sku_id || prev.resulting_sku
+        ? 'ORDER_PENDING'
+        : 'SKU_BOM_PENDING';
     const upd = await query(
       `UPDATE design_requests
        SET current_stage = 'APPROVED',
            status = 'APPROVED',
-           approved_by_id = $1,
-           approved_by_name = $2,
+           lifecycle_status = $1,
+           feasibility_notes = CASE WHEN $2 <> '' THEN $2 ELSE feasibility_notes END,
+           approved_by_id = $3,
+           approved_by_name = $4,
            approved_at = NOW(),
-           updated_by_id = $1,
-           updated_by_name = $2,
+           updated_by_id = $3,
+           updated_by_name = $4,
            updated_at = NOW()
-       WHERE id = $3 AND shop_id = $4
+       WHERE id = $5 AND shop_id = $6
        RETURNING *`,
-      [actor.id, actor.name, id, req.shopId]
+      [nextLife, cleanRemarks, actor.id, actor.name, id, req.shopId]
     );
-    const updatedRow = upd.rows[0];
+    const updatedRow = { ...upd.rows[0], npd_stage: 'COMPLETED', npd_status: 'APPROVED' };
+    if (prev.npd_request_id) {
+      await query(
+        `UPDATE npd_requests SET current_stage = 'COMPLETED', status = 'APPROVED', current_step_order = NULL,
+                feasibility_notes = CASE WHEN $1 <> '' THEN $1 ELSE feasibility_notes END, updated_at = NOW()
+         WHERE id = $2 AND tenant_id = $3`,
+        [cleanRemarks, prev.npd_request_id, req.shopId]
+      ).catch(() => {});
+    }
 
     await recordHistory({
       shopId: req.shopId,
@@ -1401,7 +2396,7 @@ export const decideDesignApproval = async (req, res) => {
       fromStage: 'APPROVAL',
       toStage: 'APPROVED',
       reworkCycle: updatedRow.rework_count,
-      remarks: cleanRemarks || 'Design approved and unlocked for SKU & BOM creation',
+      remarks: cleanRemarks || `Design approved (${nextLife}) — ready for SKU & BOM creation`,
       actor,
     });
 
@@ -1410,19 +2405,185 @@ export const decideDesignApproval = async (req, res) => {
       eventKey: `design-approved-${updatedRow.id}`,
       eventType: 'DESIGN_APPROVED',
       title: `Design Approved: ${updatedRow.title}`,
-      summary: `Approved by ${actor.name || 'Approver'} • Ready for 1-click SKU & BOM creation`,
+      summary: `Approved by ${actor.name || 'Approver'} • Lifecycle: ${nextLife}`,
       targetUserIds: [updatedRow.created_by_id, updatedRow.cad_assignee_id].filter(Boolean),
       requestRow: updatedRow,
       actor,
     });
 
-    res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames) });
+    const { policy } = computeDesignPolicyContext(req.user, updatedRow, rules);
+    res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames, policy) });
   } catch (err) {
     return sendDesignPipelineError(
       res,
       err,
       'decideDesignApproval',
       'Unable to save design approval decision right now.'
+    );
+  }
+};
+
+export const updateDesignHoldCancelStatus = async (req, res) => {
+  try {
+    await ensureDesignRequestTables();
+    const canSeeNames = isClientPiiAuthorized(req.user);
+    const actor = getAuditActor(req);
+    const { id } = req.params;
+    const {
+      action = '',
+      reason = '',
+      remarks = '',
+      requested_by = '',
+      requestedBy = '',
+    } = req.body || {};
+
+    const cleanAction = String(action || '').trim().toUpperCase();
+    if (!['HOLD', 'CANCEL', 'RESUME', 'REOPEN'].includes(cleanAction)) {
+      return res.status(400).json({
+        success: false,
+        error: "Action must be one of: 'HOLD', 'CANCEL', 'RESUME', 'REOPEN'.",
+        message: "Action must be one of: 'HOLD', 'CANCEL', 'RESUME', 'REOPEN'.",
+        code: 'INVALID_STATUS_ACTION',
+      });
+    }
+
+    const cleanReason = String(reason || remarks || '').trim();
+    const rawRequestedBy = String(requested_by || requestedBy || 'CLIENT').trim().toUpperCase();
+    const cleanRequestedBy = rawRequestedBy === 'INTERNAL' ? 'INTERNAL' : 'CLIENT';
+
+    const curRes = await query(
+      `SELECT * FROM design_requests WHERE id = $1 AND shop_id = $2 LIMIT 1`,
+      [id, req.shopId]
+    );
+    if (curRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Design request not found.' });
+    }
+    const prev = curRes.rows[0];
+    const rules = await fetchTenantMatrixRules(req.shopId);
+
+    if (cleanAction === 'HOLD' || cleanAction === 'CANCEL') {
+      if (!cleanReason) {
+        return res.status(400).json({
+          success: false,
+          message: `A reason / remarks note is required to ${cleanAction === 'HOLD' ? 'put on hold' : 'cancel'} this design request.`,
+        });
+      }
+
+      const nextStatus = cleanAction === 'HOLD' ? 'HOLD' : 'CANCELLED';
+      const nextLifecycle = nextStatus;
+      const storePrevStage = ['HOLD', 'CANCELLED'].includes(String(prev.status || '').toUpperCase())
+        ? prev.previous_stage || prev.current_stage
+        : prev.current_stage;
+      const storePrevStatus = ['HOLD', 'CANCELLED'].includes(String(prev.status || '').toUpperCase())
+        ? prev.previous_status || 'IN_PROGRESS'
+        : prev.status;
+
+      const upd = await query(
+        `UPDATE design_requests
+         SET status = $1::varchar,
+             lifecycle_status = $2::varchar,
+             hold_reason = CASE WHEN $1::text = 'HOLD' THEN $3::text ELSE hold_reason END,
+             cancel_reason = CASE WHEN $1::text = 'CANCELLED' THEN $3::text ELSE cancel_reason END,
+             status_requested_by = $4::varchar,
+             status_changed_by = $5::varchar,
+             status_changed_at = NOW(),
+             previous_stage = $6::varchar,
+             previous_status = $7::varchar,
+             updated_by_id = $8::varchar,
+             updated_by_name = $5::varchar,
+             updated_at = NOW()
+         WHERE id = $9 AND shop_id = $10
+         RETURNING *`,
+        [
+          nextStatus,
+          nextLifecycle,
+          cleanReason,
+          cleanRequestedBy,
+          actor.name || actor.id || 'Staff',
+          storePrevStage,
+          storePrevStatus,
+          actor.id,
+          id,
+          req.shopId,
+        ]
+      );
+      const updatedRow = upd.rows[0];
+
+      try {
+        await recordHistory({
+          shopId: req.shopId,
+          requestId: updatedRow.id,
+          actionType: cleanAction === 'HOLD' ? 'PUT_ON_HOLD' : 'CANCELLED',
+          fromStage: prev.current_stage,
+          toStage: prev.current_stage,
+          reworkCycle: updatedRow.rework_count,
+          remarks: `[${cleanRequestedBy}] ${cleanAction === 'HOLD' ? 'Put on Hold' : 'Cancelled'}: ${cleanReason}`,
+          actor,
+        });
+      } catch (histErr) {
+        console.warn('[updateDesignHoldCancelStatus history warning]:', histErr.message);
+      }
+
+      const { policy } = computeDesignPolicyContext(req.user, updatedRow, rules);
+      return res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames, policy) });
+    }
+
+    // RESUME (from HOLD) or REOPEN (from CANCELLED)
+    if (cleanAction === 'REOPEN') {
+      const isAdminUser = req.user?.role === 'ADMIN' || req.user?.role === 'PLATFORM_SUPER_ADMIN';
+      if (!isAdminUser) {
+        return res.status(403).json({
+          success: false,
+          message: 'Only an Admin can re-open a cancelled design request.',
+        });
+      }
+    }
+
+    const restoreStage = prev.previous_stage || prev.current_stage || 'CAD_DEPT';
+    const restoreStatus =
+      prev.previous_status && !['HOLD', 'CANCELLED'].includes(String(prev.previous_status).toUpperCase())
+        ? prev.previous_status
+        : restoreStage === 'APPROVED'
+          ? 'APPROVED'
+          : 'IN_PROGRESS';
+
+    const upd = await query(
+      `UPDATE design_requests
+       SET current_stage = $1::varchar,
+           status = $2::varchar,
+           lifecycle_status = CASE WHEN $1::text = 'APPROVED' THEN 'SKU_BOM_PENDING' ELSE 'IN_PROGRESS' END,
+           status_changed_by = $3::varchar,
+           status_changed_at = NOW(),
+           updated_by_id = $4::varchar,
+           updated_by_name = $3::varchar,
+           updated_at = NOW()
+       WHERE id = $5 AND shop_id = $6
+       RETURNING *`,
+      [restoreStage, restoreStatus, actor.name || actor.id || 'Staff', actor.id, id, req.shopId]
+    );
+    const updatedRow = upd.rows[0];
+
+    await recordHistory({
+      shopId: req.shopId,
+      requestId: updatedRow.id,
+      actionType: cleanAction === 'RESUME' ? 'RESUMED_FROM_HOLD' : 'REOPENED_FROM_CANCELLED',
+      fromStage: prev.current_stage,
+      toStage: restoreStage,
+      reworkCycle: updatedRow.rework_count,
+      remarks:
+        cleanReason ||
+        `${cleanAction === 'RESUME' ? 'Resumed from Hold' : 'Re-opened by Admin'} back to ${DESIGN_STAGE_META[restoreStage]?.label || restoreStage}`,
+      actor,
+    });
+
+    const { policy } = computeDesignPolicyContext(req.user, updatedRow, rules);
+    return res.json({ success: true, request: formatRequestForResponse(updatedRow, canSeeNames, policy) });
+  } catch (err) {
+    return sendDesignPipelineError(
+      res,
+      err,
+      'updateDesignHoldCancelStatus',
+      'Unable to update hold/cancel status right now.'
     );
   }
 };
