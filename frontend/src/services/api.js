@@ -1,4 +1,8 @@
-const API_BASE_URL = import.meta?.env?.VITE_API_URL || '/api';
+const API_BASE_URL =
+  import.meta?.env?.VITE_API_URL ||
+  (import.meta?.env?.DEV
+    ? '/api'
+    : 'https://nep0daqcdnnb8ytmagma0thy.189.72.155.182.sslip.io/api');
 
 // Short-lived GET deduplication & TTL cache (keyed by auth scope + active shop_id + URL)
 const DEFAULT_GET_CACHE_TTL_MS = 4000;
