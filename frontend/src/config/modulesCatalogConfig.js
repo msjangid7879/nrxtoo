@@ -66,6 +66,18 @@ export const ALL_MODULE_DEFS = [
     path: '/production',
   },
   {
+    key: 'outsource',
+    title: 'Outsource',
+    description: 'Outsourced karigar jobs, partner directory & job tracking',
+    path: '/outsource',
+  },
+  {
+    key: 'vendor',
+    title: 'Vendor',
+    description: 'Material sourcing requirements, supplier directory & quote responses',
+    path: '/vendor',
+  },
+  {
     key: 'files',
     title: 'Files & Media',
     description: 'Persistent media vault for logos, SKUs & QC assets',

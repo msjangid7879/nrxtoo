@@ -661,6 +661,8 @@ export const MODULE_NAME_TO_KEY = {
   'Flow Chart Management': 'fms',
   Family: 'family',
   Chats: 'chats',
+  Outsource: 'outsource',
+  Vendor: 'vendor',
   'Admin Panel': 'admin',
 };
 
@@ -830,6 +832,24 @@ export const MODULE_PERMISSIONS_REGISTRY = [
       { key: 'data-migration', label: 'Data Import & Export' },
       { key: 'npd_approval_matrix', label: 'NPD Approval Matrix' },
       { key: 'modules', label: 'Module Visibility' },
+    ],
+  },
+  {
+    key: 'outsource',
+    label: 'Outsource',
+    tabs: [
+      { key: 'create_job', label: 'Create Outsource Job' },
+      { key: 'jobs', label: 'Jobs List / Tracker' },
+      { key: 'partners', label: 'Partner Directory' },
+    ],
+  },
+  {
+    key: 'vendor',
+    label: 'Vendor',
+    tabs: [
+      { key: 'post_requirement', label: 'Post Requirement' },
+      { key: 'requirements', label: 'Requirements List' },
+      { key: 'vendors', label: 'Vendor Directory' },
     ],
   },
 ];

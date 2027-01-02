@@ -38,6 +38,9 @@ import {
   Image,
   PackageCheck,
   Calculator,
+  Briefcase,
+  PlusCircle,
+  Store,
 } from 'lucide-react';
 import { checkTabPermission } from './modulePermissionsConfig.js';
 import { hasProductionModuleAccess } from '../utils/moduleAccess.js';
@@ -106,6 +109,16 @@ export const STATIC_DASHBOARD_SHORTCUTS = [
   // Chats
   { id: 'chats:threads', moduleKey: 'chats', moduleLabel: 'Chats', tabKey: 'threads', label: 'Team Threads', description: 'Internal staff direct messages & updates', path: '/chats?tab=threads', icon: MessageSquare },
   { id: 'chats:channels', moduleKey: 'chats', moduleLabel: 'Chats', tabKey: 'channels', label: 'Staff-Client Channels', description: 'Group channels & client escalation threads', path: '/chats?tab=channels', icon: Users },
+
+  // Outsource
+  { id: 'outsource:create_job', moduleKey: 'outsource', moduleLabel: 'Outsource', tabKey: 'create_job', label: 'Create Outsource Job', description: 'Post open or assigned karigar job requests', path: '/outsource?tab=create_job', icon: PlusCircle },
+  { id: 'outsource:jobs', moduleKey: 'outsource', moduleLabel: 'Outsource', tabKey: 'jobs', label: 'Outsource Jobs Tracker', description: 'Filter & monitor outsourced job progress', path: '/outsource?tab=jobs', icon: Briefcase },
+  { id: 'outsource:partners', moduleKey: 'outsource', moduleLabel: 'Outsource', tabKey: 'partners', label: 'Outsource Partners', description: 'Approve or block registered outsource karigars', path: '/outsource?tab=partners', icon: Users },
+
+  // Vendor
+  { id: 'vendor:post_requirement', moduleKey: 'vendor', moduleLabel: 'Vendor', tabKey: 'post_requirement', label: 'Post Material Requirement', description: 'Publish diamond, stone, or component sourcing requests', path: '/vendor?tab=post_requirement', icon: PlusCircle },
+  { id: 'vendor:requirements', moduleKey: 'vendor', moduleLabel: 'Vendor', tabKey: 'requirements', label: 'Vendor Requirements', description: 'Track open, quoted, fulfilled & closed sourcing items', path: '/vendor?tab=requirements', icon: ClipboardList },
+  { id: 'vendor:vendors', moduleKey: 'vendor', moduleLabel: 'Vendor', tabKey: 'vendors', label: 'Vendor Directory', description: 'Approve or block registered material suppliers', path: '/vendor?tab=vendors', icon: Store },
 
   // Admin Panel
   { id: 'admin:users', moduleKey: 'admin', moduleLabel: 'Admin Panel', tabKey: 'users', label: 'Users & Roles', description: 'Manage showroom staff logins & designations', path: '/admin?tab=users', icon: Users },

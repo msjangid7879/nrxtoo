@@ -18,6 +18,14 @@ import { SuperAdminPage } from './modules/superAdmin/SuperAdminPage.jsx';
 import { ChatsModulePage } from './modules/chats/ChatsModulePage.jsx';
 import { ProductionModulePage } from './modules/production/ProductionModulePage.jsx';
 import { FilesModulePage } from './modules/files/FilesModulePage.jsx';
+import { OutsourceModulePage } from './modules/outsource/OutsourceModulePage.jsx';
+import { OutsourceLoginPage } from './modules/outsource/OutsourceLoginPage.jsx';
+import { OutsourceRegisterPage } from './modules/outsource/OutsourceRegisterPage.jsx';
+import { OutsourcePartnerDashboardPage } from './modules/outsource/OutsourcePartnerDashboardPage.jsx';
+import { VendorModulePage } from './modules/vendor/VendorModulePage.jsx';
+import { VendorLoginPage } from './modules/vendor/VendorLoginPage.jsx';
+import { VendorRegisterPage } from './modules/vendor/VendorRegisterPage.jsx';
+import { VendorDashboardPage } from './modules/vendor/VendorDashboardPage.jsx';
 
 const LegacyNpdDetailRedirect = () => {
   const { id } = useParams();
@@ -68,6 +76,12 @@ export const App = () => {
         <Route path="/super-admin" element={<SuperAdminPage />} />
         <Route path="/chats" element={<ChatsModulePage />} />
         <Route path="/production" element={<ProductionModulePage />} />
+        <Route path="/outsource/login" element={<OutsourceLoginPage />} />
+        <Route path="/outsource/register" element={<OutsourceRegisterPage />} />
+        <Route path="/outsource/dashboard" element={<OutsourcePartnerDashboardPage />} />
+        <Route path="/vendor/login" element={<VendorLoginPage />} />
+        <Route path="/vendor/register" element={<VendorRegisterPage />} />
+        <Route path="/vendor/dashboard" element={<VendorDashboardPage />} />
 
           {/* Public Auth Routes */}
           <Route path="/login" element={<LoginPage />} />
@@ -204,6 +218,26 @@ export const App = () => {
             element={
               <ProtectedRoute requiredModule="files">
                 <FilesModulePage />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Module 9: Outsource */}
+          <Route
+            path="/outsource"
+            element={
+              <ProtectedRoute requiredModule="outsource">
+                <OutsourceModulePage />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Module 10: Vendor */}
+          <Route
+            path="/vendor"
+            element={
+              <ProtectedRoute requiredModule="vendor">
+                <VendorModulePage />
               </ProtectedRoute>
             }
           />

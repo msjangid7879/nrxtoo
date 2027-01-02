@@ -75,6 +75,8 @@ router.post(
     { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'create' },
     { moduleKey: 'inventory', tabKey: 'DESIGN_MASTER', action: 'update' },
     { moduleKey: 'production', tabKey: 'bom', action: 'create' },
+    { moduleKey: 'outsource', tabKey: 'create_job', action: 'create' },
+    { moduleKey: 'vendor', tabKey: 'post_requirement', action: 'create' },
   ]),
   handleMultipartUpload,
   uploadShopFiles

@@ -14,6 +14,8 @@ import {
   Factory,
   MessageSquare,
   UserCheck,
+  Briefcase,
+  Store,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { ALL_MODULE_DEFS } from '../config/modulesCatalogConfig.js';
@@ -44,6 +46,10 @@ export const renderModuleIcon = (key, className = 'w-5 h-5') => {
       return <Factory className={className} />;
     case 'files':
       return <FolderOpen className={className} />;
+    case 'outsource':
+      return <Briefcase className={className} />;
+    case 'vendor':
+      return <Store className={className} />;
     default:
       return <Gem className={className} />;
   }
@@ -61,6 +67,8 @@ const SHORT_LABELS = {
   chats: 'Chats',
   production: 'Production',
   files: 'Files',
+  outsource: 'Outsource',
+  vendor: 'Vendor',
 };
 
 export const AppLauncherModal = ({ isOpen, onClose }) => {

@@ -44,6 +44,9 @@ import {
   BellRing,
   ArrowUpDown,
   Fingerprint,
+  Briefcase,
+  PlusCircle,
+  Store,
 } from 'lucide-react';
 
 const resolveInventoryCategoryIcon = (typeObj) => {
@@ -163,6 +166,16 @@ export const MODULE_NAV_CONFIG = {
     { id: 'skus_inventory', label: 'SKU & Inventory', icon: Gem },
     { id: 'production', label: 'QC & Production', icon: Factory },
     { id: 'settings', label: 'Folder & Storage Settings', icon: HardDrive },
+  ],
+  outsource: [
+    { id: 'create_job', label: 'Create Outsource Job', icon: PlusCircle },
+    { id: 'jobs', label: 'Jobs List / Tracker', icon: ClipboardList },
+    { id: 'partners', label: 'Partner Directory', icon: Users },
+  ],
+  vendor: [
+    { id: 'post_requirement', label: 'Post Requirement', icon: PlusCircle },
+    { id: 'requirements', label: 'Requirements List', icon: ClipboardList },
+    { id: 'vendors', label: 'Vendor Directory', icon: Store },
   ],
   _utils: { SlidersHorizontal },
 };

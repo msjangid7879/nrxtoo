@@ -50,6 +50,10 @@ import dataMigrationRoutes from './modules/dataMigration/dataMigrationRoutes.js'
 import clientsRoutes from './modules/clients/clientsRoutes.js';
 import dashboardRoutes from './modules/dashboard/dashboardRoutes.js';
 import hrBiometricRoutes from './modules/hr/hrBiometricRoutes.js';
+import outsourceRoutes from './modules/outsource/outsourceRoutes.js';
+import { ensureOutsourceSchema } from './modules/outsource/outsourceSchema.js';
+import vendorRoutes from './modules/vendor/vendorRoutes.js';
+import { ensureVendorSchema } from './modules/vendor/vendorSchema.js';
 import { ensureCanonicalAccountsSchema } from './modules/accounts/accountsSchema.js';
 import { getPublicSharedCatalogue } from './modules/inventory/designCatalogueController.js';
 import { backfillAllShopsJewellerySkus } from './modules/inventory/skuBomController.js';
@@ -139,6 +143,8 @@ app.use('/api/clients', clientsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/data-migration', dataMigrationRoutes);
 app.use('/api/hr', hrBiometricRoutes);
+app.use('/api/outsource', outsourceRoutes);
+app.use('/api/vendor', vendorRoutes);
 app.get('/api/module-pricing', getModulePricing);
 app.get('/api/public/platform-legal', (_req, res) => {
   res.json({
@@ -164,6 +170,8 @@ app.listen(PORT, async () => {
     .then(() => ensureAllDomainAuditColumns())
     .then(() => ensureNpdSchema())
     .then(() => ensureWorkshopSchema())
+    .then(() => ensureOutsourceSchema())
+    .then(() => ensureVendorSchema())
     .catch((err) => console.warn('[Canonical Schema Init Warning]:', err.message));
   backfillAllShopsJewellerySkus().catch((err) =>
     console.warn('[SKU Backfill Warning]:', err.message)

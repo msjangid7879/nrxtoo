@@ -17,6 +17,8 @@ const MODULE_SHORT_TITLES = {
   family: 'Family',
   chats: 'Chats',
   files: 'Files & Media',
+  outsource: 'Outsource',
+  vendor: 'Vendor',
   admin: 'Admin Panel',
 };
 

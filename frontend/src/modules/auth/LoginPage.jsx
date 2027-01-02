@@ -147,6 +147,12 @@ export const LoginPage = () => {
 
         {/* Footer Links */}
         <div className="text-center flex flex-col items-center gap-2 text-xs text-neutral-500">
+          <Link to="/outsource/login" className="text-amber-700 hover:text-amber-800 font-medium transition-colors">
+            Outsource Partner / Karigar Portal &rarr;
+          </Link>
+          <Link to="/vendor/login" className="text-amber-700 hover:text-amber-800 font-medium transition-colors">
+            Material Vendor / Supplier Portal &rarr;
+          </Link>
           <Link to="/platform-admin/login" className="hover:text-neutral-800 transition-colors">
             Network Super Admin Portal &rarr;
           </Link>

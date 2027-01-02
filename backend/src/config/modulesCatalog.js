@@ -72,6 +72,20 @@ export const DEFAULT_SHOP_MODULES = [
     defaultEnabled: true,
   },
   {
+    key: 'outsource',
+    name: 'Outsource',
+    description: 'Outsourced karigar jobs, partner directory & job tracking',
+    icon: 'Briefcase',
+    defaultEnabled: true,
+  },
+  {
+    key: 'vendor',
+    name: 'Vendor',
+    description: 'Material sourcing requirements, supplier directory & quote responses',
+    icon: 'Store',
+    defaultEnabled: true,
+  },
+  {
     key: 'files',
     name: 'Files & Media',
     description: 'Persistent media storage for logos, banners, SKUs & QC assets',
@@ -112,7 +126,9 @@ export const MODULE_ORDER_SQL = `
     WHEN 'family' THEN 8 
     WHEN 'chats' THEN 9 
     WHEN 'files' THEN 10
-    ELSE 11 
+    WHEN 'outsource' THEN 11
+    WHEN 'vendor' THEN 12
+    ELSE 13 
   END
 `;
 

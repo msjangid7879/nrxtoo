@@ -27,6 +27,8 @@ export const ALLOWED_MODULES = [
   'inventory',
   'designs',
   'production',
+  'outsource',
+  'vendor',
   'hr',
   'employees',
   'accounts',
